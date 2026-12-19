@@ -315,13 +315,23 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
       return { success: true };
     },
 
-    // Step-up (audit C-3): "wrong-password" and the code 000000 are refused, as elsewhere here;
-    // the mock account has no second factor, so a password alone (code null) proves it.
+    // Step-up (audit C-3): "wrong-password" and the code 000000 are refused, as elsewhere here.
+    // Every mock account has a second factor (its token says `mfaEnabled: true`), so — as
+    // Cognito does (cognito-provider.ts confirmCurrentFactor) — a missing code is refused first,
+    // before the password is looked at (TASK-232, review A-13: the deletion route relies on the
+    // provider refusing it).
     async confirmCurrentFactor(
       _userId: string,
       password: string,
       totpCode: string | null
     ): Promise<{ success: boolean; error?: string; errorCode?: ErrorCode }> {
+      if (totpCode === null) {
+        return {
+          success: false,
+          error: "a second factor is enrolled: its code is needed",
+          errorCode: "auth.step_up_required",
+        };
+      }
       if (password === "wrong-password") {
         return {
           success: false,

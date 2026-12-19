@@ -45,6 +45,8 @@ jest.mock("@/platform/auth/middleware", () => {
           tenantId: "t",
           user: { sub: identity.sub, email: "x@test" },
         },
+        // How the session signed in (TASK-232: the deletion's path is the session's).
+        session: { method: "password" },
       };
     }),
   };
@@ -60,7 +62,11 @@ jest.mock("@/platform/auth/gdpr-deletion", () => ({
 }));
 const mockDeleteIdentity = jest.fn();
 jest.mock("@/platform/auth/config", () => ({
-  getAuthProvider: () => ({ deleteUser: mockDeleteIdentity }),
+  getAuthProvider: () => ({
+    deleteUser: mockDeleteIdentity,
+    // The deletion's step-up (TASK-232): the provider confirms the password.
+    confirmCurrentFactor: async () => ({ success: true }),
+  }),
   hasAuthProvider: () => true,
   registerAuthProvider: jest.fn(),
 }));
@@ -99,7 +105,7 @@ const exportAs = (caller: CallerName | "guest-token") =>
   exportGET(request("/api/account/export", caller));
 const deleteAs = (
   caller: CallerName | "guest-token",
-  body: unknown = { confirm: "DELETE" }
+  body: unknown = { confirm: "x@test", password: "the-password" }
 ) => deletePOST(request("/api/account/delete", caller, { method: "POST", body }));
 
 beforeEach(() => {
@@ -149,7 +155,7 @@ describe.each([
 });
 
 // hostile:id-spelling n/a: neither route reads an account id from the request: the account is the
-// signed-in caller's, from the verified token
+//   signed-in caller's, from the verified token
 describe("GET /api/account/export", () => {
   it("returns the caller's own data, uncached, as a download [hostile:self]", async () => {
     const res = await exportAs("free");

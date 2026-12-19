@@ -82,8 +82,29 @@ export const DEFAULT_RULES = {
   API_GLOBAL: { id: "api:global", maxRequests: 100, windowSeconds: 60 },
   /** AI endpoint: 20 requests per minute per user */
   AI_PER_USER: { id: "ai:per-user", maxRequests: 20, windowSeconds: 60 },
-  /** Credential attempts (sign-in and its challenges): 10 per 15 minutes per IP */
+  /**
+   * Credential attempts: 10 per 15 minutes — per IP for sign-in and its challenges; per identity
+   * (the subject) for every step-up of a signed-in account: the MFA routes, the account
+   * deletion's password check and an app's own (Playform's agent consent). Only a request that
+   * goes on to the identity provider is counted per identity.
+   */
   AUTH_LOGIN: { id: "auth:login", maxRequests: 10, windowSeconds: 900 },
+  /**
+   * An account's own deletion (POST /api/account/delete): 10 per hour per identity, before the
+   * body is read — address typos and single sign-on requests are counted here, never in
+   * AUTH_LOGIN (review R2-B L-7).
+   */
+  ACCOUNT_DELETE: { id: "account:delete", maxRequests: 10, windowSeconds: 3600 },
+  /**
+   * A child's account past its consent period that the two-approver floor keeps: its alert, once
+   * a day per account across every server instance (the store is the deployment's; TASK-232,
+   * review R8-B Nit-3). Not a route's limit.
+   */
+  ALERT_CONSENT_FLOOR: {
+    id: "alert:consent-floor",
+    maxRequests: 1,
+    windowSeconds: 86400,
+  },
   /** Account flows that send email or create accounts: 10 per hour per IP */
   AUTH_ACCOUNT: { id: "auth:account", maxRequests: 10, windowSeconds: 3600 },
   /** Guest token minting: 20 per hour per IP */

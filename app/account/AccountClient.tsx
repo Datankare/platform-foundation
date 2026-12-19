@@ -7,7 +7,15 @@
  *                        profile, SF-app-073: it had a page of its own, with its own header and
  *                        no way between the two)
  *   Sign-in and security change the password; two-step verification on or off (E-126)
- *   Your data            a copy of it; deleting the account (E-126)
+ *   Your data            a copy of it; deleting the account (E-126) — the dialog asks for what
+ *                        the account can prove itself with (TASK-232): how it signs in and
+ *                        whether two-step verification is on. The page reads it once from
+ *                        GET /api/account/security and hands the same read to "Sign-in and
+ *                        security" and to the deletion, read again when two-step verification
+ *                        changes (review A-1, A-2, B-2, B-10; tested in
+ *                        __tests__/account-security-reread.test.tsx, review R2 M-2/N-1) — only
+ *                        the latest read is shown (R2-A N-11); not readable, the dialog asks for
+ *                        a password and a code, and the server decides.
  *   Decisions            the decisions about the person's content, and their appeals (TASK-210)
  *   Signed-in devices    sign out everywhere (ADR-057 D6)
  *
@@ -18,7 +26,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/platform/auth/context";
 import { renderMessage, type MessageValues } from "@/platform/errors/messages";
 import { signInPath } from "@/platform/auth/return-path";
@@ -27,8 +35,14 @@ import { BUTTON, SURFACE, TEXT } from "@/components/admin/ui/tokens";
 import AppAccountSections, { APP_ACCOUNT_SECTIONS } from "@/platform/modules/app-account";
 import ModerationDecisions from "@/components/account/ModerationDecisions";
 import SignOutEverywhere from "@/components/account/SignOutEverywhere";
-import SignInSecurity from "@/components/account/SignInSecurity";
-import YourData, { type Deleted } from "@/components/account/YourData";
+import SignInSecurity, {
+  readSecurity,
+  type Read,
+} from "@/components/account/SignInSecurity";
+import YourData, {
+  type Deleted,
+  type DeletionSignInRead,
+} from "@/components/account/YourData";
 
 /** This screen's text, from the message catalog (ADR-051 D4). */
 const t = (key: string, values?: MessageValues) =>
@@ -87,6 +101,40 @@ function AccountDeleted({ deleted }: { readonly deleted: Deleted }) {
 export default function AccountClient() {
   const { user, isGuest } = useAuth();
   const [deleted, setDeleted] = useState<Deleted | null>(null);
+  const [security, setSecurity] = useState<Read>({ kind: "loading" });
+
+  // How the account signs in: read once for a signed-in account (a guest has none; signed out,
+  // the shell sends the person to sign-in), shared by both sections, read again on a change.
+  const hasAccount = Boolean(user) && !isGuest;
+  // Each read is numbered; an answer is shown only while its read is the latest, so two reads that
+  // answer out of order (a quick second change, a change during the first read) never leave the
+  // older answer on screen (review R2-A N-11, R2-B N-6). The first read is also dropped once the
+  // page stops showing an account; a reload's answer that comes after the page is gone sets state
+  // nothing shows (React ignores it) — no guard claims more (review R3-A Nit-7).
+  const latest = useRef(0);
+  const reload = useCallback(async () => {
+    const mine = ++latest.current;
+    setSecurity({ kind: "loading" });
+    const read = await readSecurity();
+    if (mine === latest.current) setSecurity(read);
+  }, []);
+  useEffect(() => {
+    if (!hasAccount) return;
+    let current = true;
+    const mine = ++latest.current;
+    void readSecurity().then((read) => {
+      if (current && mine === latest.current) setSecurity(read);
+    });
+    return () => {
+      current = false;
+    };
+  }, [hasAccount]);
+  const signIn: DeletionSignInRead =
+    security.kind === "ready"
+      ? security.state
+      : security.kind === "loading"
+        ? "loading"
+        : null;
 
   const links = [
     ...APP_ACCOUNT_SECTIONS.map((s) => ({ id: s.id, title: s.title })),
@@ -120,10 +168,10 @@ export default function AccountClient() {
           </nav>
           <AppAccountSections />
           <Section id="security" title={t("security.title")}>
-            <SignInSecurity />
+            <SignInSecurity read={security} onReload={() => void reload()} />
           </Section>
           <Section id="data" title={t("data.title")}>
-            <YourData email={user?.email ?? ""} onDeleted={setDeleted} />
+            <YourData email={user?.email ?? ""} signIn={signIn} onDeleted={setDeleted} />
           </Section>
           <Section id="decisions" title={t("decisions.title")}>
             <ModerationDecisions />

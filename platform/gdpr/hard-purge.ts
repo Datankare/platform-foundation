@@ -14,14 +14,15 @@
  * @module platform/gdpr
  */
 
-import type {
-  PurgeAuditEntry,
-  PurgeConfig,
-  PurgeHandler,
-  PurgeRequest,
-  PurgeResult,
-  PurgeStatus,
-  PurgeStepResult,
+import {
+  PurgeStepRefused,
+  type PurgeAuditEntry,
+  type PurgeConfig,
+  type PurgeHandler,
+  type PurgeRequest,
+  type PurgeResult,
+  type PurgeStatus,
+  type PurgeStepResult,
 } from "./types";
 import { generateId } from "@/platform/agents/utils";
 import { logger } from "@/lib/logger";
@@ -236,6 +237,23 @@ export class PurgePipeline {
           durationMs: Date.now() - start,
         });
       } catch (error) {
+        if (error instanceof PurgeStepRefused) {
+          // A coded refusal (nothing changed): an answer, not a failure (TASK-232).
+          logger.info("Hard purge handler refused", {
+            handler: handler.name,
+            errorCode: error.code,
+            route: "platform/gdpr/hard-purge",
+          });
+          steps.push({
+            handler: handler.name,
+            success: false,
+            deletedCount: 0,
+            error: error.code,
+            refusal: { code: error.code, params: error.params },
+            durationMs: Date.now() - start,
+          });
+          break;
+        }
         logCaught(logger, "Hard purge handler failed", error, {
           handler: handler.name,
           route: "platform/gdpr/hard-purge",

@@ -34,8 +34,24 @@ export interface PurgeStepResult {
   deletedCount: number;
   /** Error message if failed */
   error?: string;
+  /**
+   * A step that refused with a coded answer and changed nothing (the two-approver floor: TASK-232,
+   * review R4-A Nit-2) — its code and params, as the handler gave them.
+   */
+  refusal?: { readonly code: string; readonly params: Record<string, string | number> };
   /** Duration in ms */
   durationMs: number;
+}
+
+/** A handler's refusal: coded, nothing changed (not a failure of the store). */
+export class PurgeStepRefused extends Error {
+  constructor(
+    readonly code: string,
+    readonly params: Record<string, string | number>
+  ) {
+    super(`purge step refused: ${code}`);
+    this.name = "PurgeStepRefused";
+  }
 }
 
 /** Complete purge operation result */

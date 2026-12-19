@@ -122,8 +122,10 @@ async function steppedUp(
  * digits) from the enrolled authenticator, confirmed by the identity provider in a fresh sign-in
  * (AuthProvider.confirmCurrentFactor). `allowPasswordOnly`: an account with no second factor
  * proves itself with its password alone (the provider refuses a missing code when one is
- * enrolled). A missing or malformed proof is auth.step_up_required; a wrong one is the provider's
- * code, recorded as a failed sign-in (`login_failed`, method `mfa_step_up`, the purpose).
+ * enrolled). A missing or malformed proof is auth.step_up_required — also when the provider finds
+ * the code missing (or sent for an account with no factor), which is not recorded; a wrong one is
+ * the provider's code, recorded as a failed sign-in (`login_failed`, method `mfa_step_up`, the
+ * purpose).
  */
 export async function confirmStepUp(args: {
   readonly request: NextRequest;
@@ -153,6 +155,24 @@ export async function confirmStepUp(args: {
   );
   if (!called.ok) return { ok: false, response: called.response };
   if (!called.result.success) {
+    // A proof the provider found missing (a code needed for an enrolled factor, or one sent for
+    // none) is asked for again, not a failed sign-in: nothing was guessed (TASK-232, review B-9).
+    // So is a refusal the provider made before trying any password — a federated account with
+    // nothing to confirm (review R2-B N-9); one that tried the password stays recorded: a linked
+    // account may have a password, and the refusal may be a wrong one.
+    if (
+      called.result.errorCode === "auth.step_up_required" ||
+      (called.result.errorCode === "auth.step_up_unavailable" &&
+        called.result.passwordTried === false)
+    ) {
+      return {
+        ok: false,
+        response: errorFromResult(called.result, {
+          request,
+          context: "MFA step-up failed",
+        }),
+      };
+    }
     const actorId = await auditableAccountId(caller.sub);
     // Best effort: the refusal stands whether or not it is recorded.
     await recordAuthEvent(

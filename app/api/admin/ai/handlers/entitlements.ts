@@ -24,6 +24,7 @@ import {
   operatorOnly,
   refusal,
   runAudited,
+  underApproverFloor,
   type ActionResult,
 } from "./shared";
 
@@ -204,17 +205,21 @@ export async function handleSetEntitlementGroupActive(
             return coded("admin.target_not_found", { target: "entitlement_group" });
           const refusedNow = checkPermissionGrant(admin, now.permissions);
           if (refusedNow) return refusal(refusedNow);
-          await tx.query(
-            "update entitlement_groups set is_active = $2 where id = $1::uuid",
-            [now.id, isActive]
-          );
-          return {
-            success: true,
-            result: shown("screens.admin_console.results.entitlement_turned", {
-              code: now.code,
-              state: isActive ? "on" : "off",
-            }),
+          const turn = async (): Promise<ActionResult> => {
+            await tx.query(
+              "update entitlement_groups set is_active = $2 where id = $1::uuid",
+              [now.id, isActive]
+            );
+            return {
+              success: true,
+              result: shown("screens.admin_console.results.entitlement_turned", {
+                code: now.code,
+                state: isActive ? "on" : "off",
+              }),
+            };
           };
+          // On or off, under the floor's lock (TASK-232, R6: turned on, it can make approvers).
+          return underApproverFloor(tx, turn);
         })
       )
   );

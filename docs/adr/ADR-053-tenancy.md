@@ -156,3 +156,33 @@ wrong; none weakens it.
   directory kept an operator's new tenant, rename or address in one process while removing that
   address, or deleting the tenant, read the database and answered 404. Memory remains only for a
   process with no database (unit tests).
+- **A13 — The two-approver floor's readings across tenants (D4; TASK-232, migration 077; reviews
+  R7-A M-1, M-2, L-1–L-3, R7-B M-1, L-3, R8-A M-1, M-2, L-1–L-3, Nit-1, R8-B M-1, L-2, Nit-5).** D4
+  says an owner-rights function takes the tenant as an argument checked against the setting; 077
+  makes three that do not, each bounded instead:
+  - `public.erasure_floor_counts()` answers, per active tenant other than the caller's, its **id
+    and two numbers** — its lasting approvers and how many of them are lasting operators — never an
+    account, a permission or a list of staff. In a shared deployment a workspace's erasures count
+    other workspaces' operators, which its own transaction cannot see, and reading them on a second
+    connection while holding the floor's lock could starve the pool.
+  - `public.erasure_floor_settle()` holds for share only the other active tenants' lasting
+    operators' rows; no ids are passed.
+  - `public.erasure_floor_missing()` reads only the catalogue (`pg_proc`, `pg_roles`): which of
+    077's functions differ from what 077 made, or have an owner that does not bypass row-level
+    security.
+
+  The first two refuse unless the calling backend holds the floor's deployment lock
+  (`erasure_approvers:deployment`, exclusive, in `pg_locks` for its own pid). That bounds **when**
+  the application uses them — only under the lock, never in a single-tenant deployment, which
+  never takes that key — but it is not a credential: any `app_tenant` session able to run SQL of
+  its choosing can take the key and be answered. What it then learns (each active tenant's id and
+  two counts) is less than that role can already read by setting `app.tenant_id` itself.
+
+  What an account holds (`erasure_floor_effective()`) and who counts — lasting approver, lasting
+  operator (`erasure_floor_lasting()`) — are each written once, with invoker's rights (row-level
+  security still applies to its caller); the staff read and the readings above all use them, and
+  they read only candidates (accounts holding one of the floor's three permissions). All five are
+  owned by the role that pastes 077 and may be run by it and `app_tenant` only (every other grant
+  is taken away, PUBLIC's included); `search_path` is `pg_catalog, pg_temp`. Every staff read asks
+  `erasure_floor_missing()` first and refuses while it names anything, so a changed rule is never
+  read; readiness reports it. The replay runs TASK-137's checks again after the late migrations.

@@ -60,6 +60,16 @@ export function operatorError(
       return apiError("tenant.self_approval", { request });
     case "audit.unavailable":
       return apiError("service.unavailable", { params: { service: "audit" }, request });
+    case "approvals.approver_floor":
+      return apiError("approvals.approver_floor", {
+        params: {
+          left: Number(reason.params?.left ?? 0),
+          counted:
+            reason.params?.counted === "with_operators" ? "with_operators" : "tenant",
+          workspace: reason.params?.workspace === "another" ? "another" : "own",
+        },
+        request,
+      });
     case "roles.unavailable":
       return apiError("service.unavailable", { params: { service: "roles" }, request });
     case "approvals.no_eligible_approver":

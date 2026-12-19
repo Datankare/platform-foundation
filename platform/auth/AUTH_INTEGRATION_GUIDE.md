@@ -205,6 +205,17 @@ Every AuthProvider implementation must handle these correctly:
 
 - [ ] `getUserInfo` — returns email, userId, emailVerified
 - [ ] `deleteUser` — removes user from auth provider (GDPR)
+- [ ] `confirmCurrentFactor` — checks the password and, when a second factor is enrolled, its
+      current code, in a fresh challenge (never with the session's token); a missing code when
+      one is enrolled is refused (`auth.step_up_required`, before the password is looked at), and a
+      password from an account that has none here (federated) is `auth.step_up_unavailable` (the
+      deletion dialog then tells the person to sign in again through their provider). Say
+      `passwordTried: false` on a refusal made before any password was tried (an account with no
+      password at all): it is not recorded as a failed sign-in; leave it out when a password was
+      checked or you cannot tell, and the refusal is recorded. It is the step-up before a change of
+      second factor and before a person deletes their own account (TASK-232): the deletion route
+      asks for it with a password alone and relies on your provider to refuse a missing code, so it
+      must refuse it.
 
 ## Common Provider Examples
 

@@ -8,7 +8,10 @@
  *   1. no one changes their own role;
  *   2. a protected role (super_admin) is neither assigned nor taken away — it changes in the
  *      database only (ADR-013);
- *   3. the actor holds every permission of the new role and of the current one.
+ *   3. the actor holds every permission of the new role and of the current one;
+ *   4. the two-approver floor (platform/admin/erasure-approvers.ts keepApproverFloor): a change
+ *      that would leave a tenant fewer than two people who can approve an erasure is refused,
+ *      decided under the floor's lock after the update, which is then undone (TASK-232).
  *
  * Its callers: the Users screen (PATCH /api/admin/users), the command bar's change_user_role, and
  * an operator making a tenant's first administrator (platform/tenancy/admin.ts makeTenantAdmin).
@@ -36,6 +39,15 @@ import {
   type UserRef,
 } from "@/platform/auth/role-lookup";
 import { sameOptionalId } from "@/platform/auth/same-id";
+import {
+  floorParams,
+  isFloorRefusal,
+  keepApproverFloor,
+  withFloorOrder,
+  type FloorCounted,
+  type FloorWorkspace,
+  type FloorScope,
+} from "@/platform/admin/erasure-approvers";
 
 export type RoleAssignmentOutcome =
   | {
@@ -53,7 +65,16 @@ export type RoleAssignmentOutcome =
    * TASK-193, audit B-4: a held change applied only onto the role it was held against). Nothing
    * changed.
    */
-  | { readonly kind: "stale" };
+  | { readonly kind: "stale" }
+  /**
+   * The two-approver floor refused it (nothing changed): how many would remain, and how counted.
+   */
+  | {
+      readonly kind: "approver_floor";
+      readonly left: number;
+      readonly counted: FloorCounted;
+      readonly workspace: FloorWorkspace;
+    };
 
 export interface RoleAssignmentOptions {
   /**
@@ -61,6 +82,11 @@ export interface RoleAssignmentOptions {
    * snapshot of the user's role when it was requested. Omitted: no such check.
    */
   readonly expectCurrentRoleId?: string | null;
+  /**
+   * What `tx` reads of users (the floor's scope): "tenant" (default) or "deployment" (an owner
+   * transaction).
+   */
+  readonly scope?: FloorScope;
 }
 
 /**
@@ -74,6 +100,23 @@ export async function assignUserRole(
   identifier: string,
   role: { readonly id: string } | { readonly name: string },
   options: RoleAssignmentOptions = {}
+): Promise<RoleAssignmentOutcome> {
+  // One lock order (reviews R4-A L-3, R4-B L-2): the floor's lock before the user's row — an
+  // approver's role change waits for the floor first, as its erasure does, never the other way.
+  const found = await findUser(tx, identifier);
+  if (!found) return { kind: "not_found", what: "user" };
+  return withFloorOrder(tx, [found.id], options.scope ?? "tenant", () =>
+    assignLocked(tx, actor, found.id, role, options)
+  );
+}
+
+/** assignUserRole, its floor's lock (if any) taken: the user row locked, the rules, the change. */
+async function assignLocked(
+  tx: Tx,
+  actor: VerifiedAdmin,
+  identifier: string,
+  role: { readonly id: string } | { readonly name: string },
+  options: RoleAssignmentOptions
 ): Promise<RoleAssignmentOutcome> {
   const target = await findUser(tx, identifier, { forUpdate: true });
   if (!target) return { kind: "not_found", what: "user" };
@@ -90,9 +133,19 @@ export async function assignUserRole(
   ) {
     return { kind: "stale" };
   }
-  await tx.query("update users set role_id = $2::uuid where id = $1::uuid", [
-    target.id,
-    to.id,
-  ]);
+  try {
+    await keepApproverFloor(
+      tx,
+      { affected: [target.id], how: "changes", scope: options.scope },
+      () =>
+        tx.query("update users set role_id = $2::uuid where id = $1::uuid", [
+          target.id,
+          to.id,
+        ])
+    );
+  } catch (err) {
+    if (isFloorRefusal(err)) return { kind: "approver_floor", ...floorParams(err) };
+    throw err;
+  }
   return { kind: "changed", target, from, to };
 }

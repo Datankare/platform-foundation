@@ -20,6 +20,11 @@ import { logger } from "@/lib/logger";
 import { logCaught } from "@/platform/observability/caught-error";
 import { getConfig } from "@/platform/auth/platform-config";
 import { withTenantTx, type Tx } from "@/platform/data";
+import {
+  isFloorRefusal,
+  keepApproverFloor,
+  withFloorOrder,
+} from "@/platform/admin/erasure-approvers";
 import { audited, AuditWriteError } from "@/platform/auth/audit";
 import { getStrikeStore } from "./strikes";
 import { getReviewQueueStore } from "./review-store";
@@ -944,66 +949,82 @@ async function restoreAccountStatus(
   const decisionId = item.originalDecisionId ?? item.moderationResult.trajectoryId;
 
   try {
-    return await withTenantTx(async (tx): Promise<string | null> => {
-      let current: { account_status: AccountStatus } | undefined;
-      try {
-        ({
-          rows: [current],
-        } = await tx.query<{ account_status: AccountStatus }>(
-          "select account_status from users where id = $1::uuid for update",
-          [item.targetUserId]
-        ));
-      } catch (err) {
-        logCaught(logger, "Review: account status unreadable", err, {
-          userId: item.targetUserId,
-          route: "platform/moderation/review-service",
-        });
-        throw new RestoreFailure("account status unreadable (the detail is in the log)");
-      }
-      if (!current) return "account not found";
-
-      const change = await latestStatusChange(tx, item.targetUserId);
-      const inForce =
-        change !== null &&
-        sameId(change.guardianDecisionId, decisionId) &&
-        change.newStatus === current.account_status &&
-        typeof change.previousStatus === "string" &&
-        SEVERITY.includes(change.previousStatus as AccountStatus);
-      if (!inForce) {
-        logger.warn(
-          "Review: the overturned decision did not set the account's current status — left unchanged",
-          {
-            userId: item.targetUserId,
-            reviewerId,
-            reviewItemId: item.id,
-            current: current.account_status,
-            route: "platform/moderation/review-service",
+    return await withTenantTx((tx) =>
+      // One lock order (TASK-232, reviews R4-A L-3, R4-B L-2): the floor's lock before the row.
+      withFloorOrder(
+        tx,
+        [item.targetUserId],
+        "tenant",
+        async (): Promise<string | null> => {
+          let current: { account_status: AccountStatus } | undefined;
+          try {
+            ({
+              rows: [current],
+            } = await tx.query<{ account_status: AccountStatus }>(
+              "select account_status from users where id = $1::uuid for update",
+              [item.targetUserId]
+            ));
+          } catch (err) {
+            logCaught(logger, "Review: account status unreadable", err, {
+              userId: item.targetUserId,
+              route: "platform/moderation/review-service",
+            });
+            throw new RestoreFailure(
+              "account status unreadable (the detail is in the log)"
+            );
           }
-        );
-        return null;
-      }
-      const restoreTo = change.previousStatus as AccountStatus;
+          if (!current) return "account not found";
 
-      const now = SEVERITY.indexOf(current.account_status);
-      const to = SEVERITY.indexOf(restoreTo);
-      if (to < 0 || to >= now) {
-        logger.warn(
-          "Review: overturn would not lower the account's status — left unchanged",
-          {
-            userId: item.targetUserId,
-            reviewerId,
-            reviewItemId: item.id,
-            current: current.account_status,
-            recordedPrevious: restoreTo,
-            route: "platform/moderation/review-service",
+          const change = await latestStatusChange(tx, item.targetUserId);
+          const inForce =
+            change !== null &&
+            sameId(change.guardianDecisionId, decisionId) &&
+            change.newStatus === current.account_status &&
+            typeof change.previousStatus === "string" &&
+            SEVERITY.includes(change.previousStatus as AccountStatus);
+          if (!inForce) {
+            logger.warn(
+              "Review: the overturned decision did not set the account's current status — left unchanged",
+              {
+                userId: item.targetUserId,
+                reviewerId,
+                reviewItemId: item.id,
+                current: current.account_status,
+                route: "platform/moderation/review-service",
+              }
+            );
+            return null;
           }
-        );
-        return null;
-      }
+          const restoreTo = change.previousStatus as AccountStatus;
 
-      // A ban is lifted; a suspension or restriction end date stays only when restoring into it.
-      await tx.query(
-        `update users set
+          const now = SEVERITY.indexOf(current.account_status);
+          const to = SEVERITY.indexOf(restoreTo);
+          if (to < 0 || to >= now) {
+            logger.warn(
+              "Review: overturn would not lower the account's status — left unchanged",
+              {
+                userId: item.targetUserId,
+                reviewerId,
+                reviewItemId: item.id,
+                current: current.account_status,
+                recordedPrevious: restoreTo,
+                route: "platform/moderation/review-service",
+              }
+            );
+            return null;
+          }
+
+          // A ban is lifted; a suspension or restriction end date stays only when restoring into
+          // it. Restoring a restriction still in force can take an approver away (an ended
+          // suspension counts as good standing; review R4-A L-2): under the two-approver floor
+          // (TASK-232).
+          try {
+            await keepApproverFloor(
+              tx,
+              { affected: [item.targetUserId], how: "changes" },
+              () =>
+                tx.query(
+                  `update users set
             account_status = $2::account_status,
             banned_at = null,
             ban_reason = null,
@@ -1013,19 +1034,36 @@ async function restoreAccountStatus(
             suspended_until = case when $2::text = 'suspended' then suspended_until end,
             restricted_until = case when $2::text = 'restricted' then restricted_until end
           where id = $1::uuid`,
-        [item.targetUserId, restoreTo, reviewerId]
-      );
+                  [item.targetUserId, restoreTo, reviewerId]
+                )
+            );
+          } catch (err) {
+            if (!isFloorRefusal(err)) throw err;
+            logger.info("Review: overturn not applied at the two-approver floor", {
+              userId: item.targetUserId,
+              reviewerId,
+              reviewItemId: item.id,
+              restoredTo: restoreTo,
+              left: err.left,
+              route: "platform/moderation/review-service",
+            });
+            throw new RestoreFailure(
+              "the two-approver floor: restoring this status would leave too few people who can approve an erasure"
+            );
+          }
 
-      logger.info("Review: account status restored on overturn", {
-        userId: item.targetUserId,
-        reviewerId,
-        reviewItemId: item.id,
-        source: item.source,
-        restoredTo: restoreTo,
-        route: "platform/moderation/review-service",
-      });
-      return null;
-    });
+          logger.info("Review: account status restored on overturn", {
+            userId: item.targetUserId,
+            reviewerId,
+            reviewItemId: item.id,
+            source: item.source,
+            restoredTo: restoreTo,
+            route: "platform/moderation/review-service",
+          });
+          return null;
+        }
+      )
+    );
   } catch (err) {
     if (err instanceof RestoreFailure) return err.reason;
     logger.error("Review: account status restoration failed", {

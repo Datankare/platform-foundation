@@ -17,8 +17,14 @@
  *      claimed and released through the review route;
  *   4. the member's account page shows the appeal decided; the member may not read the queue
  *      (hostile:role);
- *   5. the member deletes their account from the account page (TASK-225, E-126): asked first, in
- *      red, nothing sent until ticked; the platform's one erasure route; the session gone.
+ *   5. the member deletes their account from the account page (TASK-225, E-126; TASK-232): asked
+ *      first, in red, at 390 px; a wrong address and then a wrong password are refused in their own
+ *      words and delete nothing (the session still live); at 1280 px a wrong password refused
+ *      again, then the right address, password and code (the test double's accounts all have
+ *      two-step verification) sent at 390 px — the platform's one erasure route; the session gone,
+ *      the page saying so at both widths. axe and no sideways scroll at every state, the fields
+ *      open (review B-19); with ADMIN_SCREENSHOTS_DIR set, each state is saved there as walk
+ *      evidence (never a baseline).
  *
  * Seeded once, through the owner connection: the moderator's role (assigned in the database, as
  * the console's first administrators are — ADR-013). The member records their date of birth
@@ -40,6 +46,10 @@ const REFRESH = "Read Review queue again";
 import { sessionFetch, signInPage } from "./helpers/session";
 
 const OWNER_URL = process.env.E2E_DATABASE_OWNER_URL;
+/**
+ * Walk evidence only (TASK-232, review E5: no baselines): each deletion state saved here when set.
+ */
+const SHOTS = process.env.ADMIN_SCREENSHOTS_DIR;
 const TENANT = "00000000-0000-4000-8000-000000000001";
 
 /** The test double's moderator and member (platform/auth/mock-provider.ts). */
@@ -391,7 +401,7 @@ test("4. the member sees the appeal decided, and may not read the queue (hostile
   expect(((await own.json()) as { decisions: unknown[] }).decisions).toEqual([]);
 });
 
-test("5. the member, done, deletes their account from the account page, through the one erasure route (TASK-225, E-126)", async ({
+test("5. the member, done, deletes their account from the account page — the address typed, then the password and code — through the one erasure route (TASK-225, E-126, TASK-232)", async ({
   page,
 }) => {
   // The last use of the member (no journey after this one signs in as them): their session,
@@ -401,28 +411,159 @@ test("5. the member, done, deletes their account from the account page, through 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Your account", {
     timeout: 30000,
   });
+  const shot = async (name: string) => {
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/account-delete-${name}.png` });
+  };
+  /** The account still serves its session: nothing was deleted. */
+  const stillSignedIn = async () => {
+    const session = await page.request.get("/api/auth/session");
+    expect(((await session.json()) as { authenticated?: boolean }).authenticated).toBe(
+      true
+    );
+  };
+  const deleteCall = () =>
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === "/api/account/delete" &&
+        r.request().method() === "POST"
+    );
+  /** The answer's status and code. */
+  const refused = async (r: APIResponse | import("@playwright/test").Response) => [
+    r.status(),
+    ((await r.json()) as { code?: string }).code,
+  ];
+  /** No sideways scroll with the dialog's fields open (review B-19). */
+  const fitsWidth = async () => {
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, "the page scrolls sideways").toBe(0);
+  };
+  /** Focus is inside the dialog (review B-1: a refusal never sends it elsewhere). */
+  const focusInDialog = async () =>
+    expect(
+      await page.evaluate(() => !!document.activeElement?.closest('[role="alertdialog"]'))
+    ).toBe(true);
+  /** The failed sign-ins the deletion recorded for the member (purpose account_delete). */
+  const failedTries = async (): Promise<number> => {
+    const db = new Client({ connectionString: OWNER_URL });
+    await db.connect();
+    try {
+      const { rows } = await db.query(
+        `select count(*)::int as n from audit_log
+          where action = 'login_failed' and details->>'purpose' = 'account_delete'
+            and (actor_id = $1::uuid or target_id = $1::uuid)`,
+        [MEMBER.id]
+      );
+      return (rows[0] as { n: number }).n;
+    } finally {
+      await db.end();
+    }
+  };
+
+  // 1. At 390 px: asked first, in red; the address field empty.
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Delete my account" }).click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("This cannot be undone.");
-  // Not ticked: nothing is sent.
-  await dialog.getByRole("button", { name: "Delete my account" }).click();
-  await expect(dialog.getByRole("alert")).toBeVisible();
-  await dialog
-    .getByRole("checkbox", { name: "I understand that this cannot be undone." })
-    .check();
-  const deleted = page.waitForResponse(
-    (r) =>
-      new URL(r.url()).pathname === "/api/account/delete" &&
-      r.request().method() === "POST"
+  await expect(dialog).toContainText("You cannot sign in to it again.");
+  await expect(dialog).toContainText("Confirm it is you");
+  const address = dialog.getByLabel(
+    "To confirm, type the email address you sign in with"
   );
+  await expect(address).toHaveValue("");
+  await expect(dialog.getByLabel("Code from your authenticator app")).toBeVisible();
+  await checkA11y(page);
+  await fitsWidth();
+  await shot("390-asked");
+
+  // 2. Another address: refused in its own words, nothing deleted.
+  await address.fill("someone-else@e2e.test");
+  await dialog.getByLabel("Your password").fill("e2e-journey-password");
+  let answer = deleteCall();
   await dialog.getByRole("button", { name: "Delete my account" }).click();
-  const answer = await deleted;
-  expect(answer.status()).toBe(200);
-  expect(await answer.json()).toMatchObject({ success: true });
+  expect(await refused(await answer)).toEqual([400, "account.delete_confirm_mismatch"]);
+  // Said at the address, read once with it: its error message, not its description while it has
+  // focus, and no second alert (reviews R2-B N-4, R3-B L-4; the walk asserted a description until
+  // round 10b, which the field stopped giving in round 4).
+  await expect(address).toHaveAccessibleErrorMessage(
+    "What you typed does not match. Nothing was deleted."
+  );
+  await expect(address).toHaveAccessibleDescription("");
+  await expect(address).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(address).toBeFocused();
+  await checkA11y(page);
+  await fitsWidth();
+  await shot("390-mismatch");
+  await stillSignedIn();
+
+  // 3. The right address, a wrong password: the provider's refusal, nothing deleted.
+  await address.fill(MEMBER.email);
+  const before = await failedTries();
+  await dialog.getByLabel("Your password").fill("wrong-password");
+  await dialog.getByLabel("Code from your authenticator app").fill("123456");
+  answer = deleteCall();
+  await dialog.getByRole("button", { name: "Delete my account" }).click();
+  expect(await refused(await answer)).toEqual([401, "auth.invalid_credentials"]);
+  // Said inside the dialog, in view, focus kept there (review A-15, B-1).
+  // Focused when it appears, so read once (no role="alert" too — review R2-B N-4).
+  const said = dialog.locator('[data-delete-problem="true"]');
+  await expect(said).toHaveText("Email or password is incorrect.");
+  await expect(said).toBeInViewport();
+  await expect(said).toBeFocused();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await focusInDialog();
+  await checkA11y(page);
+  await fitsWidth();
+  // Recorded as a failed sign-in for the deletion (review B-19).
+  expect(await failedTries()).toBe(before + 1);
+  await shot("390-wrong-password");
+  await stillSignedIn();
+
+  // 4. At 1280 px: a refusal said there too (review B-19) — a wrong password again, in the route's
+  //    words, in the dialog and in view, recorded, the page no wider than the window.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await dialog.getByLabel("Your password").fill("wrong-password");
+  await dialog.getByLabel("Code from your authenticator app").fill("123456");
+  answer = deleteCall();
+  await dialog.getByRole("button", { name: "Delete my account" }).click();
+  expect(await refused(await answer)).toEqual([401, "auth.invalid_credentials"]);
+  await expect(said).toHaveText("Email or password is incorrect.");
+  await expect(said).toBeInViewport();
+  await expect(said).toBeFocused();
+  await focusInDialog();
+  await checkA11y(page);
+  await fitsWidth();
+  expect(await failedTries()).toBe(before + 2);
+  await shot("1280-wrong-password");
+  await stillSignedIn();
+
+  // 5. The right password and code, given at 1280 px and sent at 390 px — deleted, through the one
+  //    erasure route; the page says so at both widths, never wider than the window (review B-19).
+  await dialog.getByLabel("Your password").fill("e2e-journey-password");
+  await dialog.getByLabel("Code from your authenticator app").fill("123456");
+  await checkA11y(page);
+  await fitsWidth();
+  await shot("1280-proof");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fitsWidth();
+  await shot("390-proof");
+  const deleted = deleteCall();
+  await dialog.getByRole("button", { name: "Delete my account" }).click();
+  const done = await deleted;
+  expect(done.status()).toBe(200);
+  expect(await done.json()).toMatchObject({ success: true });
   await expect(
     page.getByRole("heading", { name: "Your account is deleted" })
   ).toBeVisible();
   await checkA11y(page);
+  await fitsWidth();
+  await shot("390-deleted");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await checkA11y(page);
+  await fitsWidth();
+  await shot("1280-deleted");
   // The account no longer serves its session.
   const session = await page.request.get("/api/auth/session");
   expect(((await session.json()) as { authenticated?: boolean }).authenticated).not.toBe(

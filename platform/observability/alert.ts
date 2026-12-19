@@ -8,7 +8,13 @@
  *
  * Raised for: an approved run whose outcome is unknown (indeterminate, review 11 H-1), a run's
  * completion that conflicted with its claim (H-1), an agent's power reduced without a second
- * admin, and the emergency suspension of every agent (M-2).
+ * admin, the emergency suspension of every agent (M-2), a person's request that their account be
+ * deleted, which staff answer (`account.deletion_requested`, TASK-232), a change the two-approver
+ * floor kept from happening on its own (`moderation.approver_floor`: the moderation agent, a ban
+ * carried to a new address, a child's account past its consent period — once a day per account —
+ * TASK-232), and migration 077's functions not as it makes them, which every staff read asks
+ * first, in every mode — while they are not, every change the floor guards is refused
+ * (`approvals.floor_readings_missing`, reviews R7-A L-2, R8-B M-1, R9-B L-1).
  *
  * @module platform/observability
  */

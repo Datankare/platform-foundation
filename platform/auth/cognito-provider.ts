@@ -1183,11 +1183,16 @@ export class CognitoAuthProvider implements AuthProvider {
     error?: string;
     errorCode?: ErrorCode;
     errorParams?: MessageValues;
+    passwordTried?: boolean;
   }> {
-    const refused = (errorCode: ErrorCode, error: string) => ({
+    // `passwordTried`: whether the refusal came from checking the password (a refusal before the
+    // sign-in is tried guessed nothing, and the step-up does not record it as a failed sign-in —
+    // review R2-B N-9).
+    const refused = (errorCode: ErrorCode, error: string, passwordTried = true) => ({
       success: false as const,
       error,
       errorCode,
+      passwordTried,
     });
     try {
       const me = await callCognito(
@@ -1203,27 +1208,38 @@ export class CognitoAuthProvider implements AuthProvider {
         "SOFTWARE_TOKEN_MFA"
       );
       if (!username || !sub || !sameId(sub, userId))
-        return refused("auth.token_invalid", "session user unknown");
+        return refused("auth.token_invalid", "session user unknown", false);
       // A federated account (any provider in `identities`) may have no password in the pool to
       // confirm with: where the proof cannot be made, it is told so (auth.step_up_unavailable)
       // and how to recover — never let through without it.
       const federated =
         (identityProvidersFrom(username, attrs, this.identitiesReadable).identityProviders
           ?.length ?? 0) > 0;
+      // Made by its provider's first sign-in (UserStatus EXTERNAL_PROVIDER): it has no password in
+      // the pool at all, so none is tried — nothing a refusal could be a guess at (R2-B N-9).
+      if (federated && me.UserStatus === "EXTERNAL_PROVIDER") {
+        return refused(
+          "auth.step_up_unavailable",
+          "a federated account with no pool password has nothing to confirm",
+          false
+        );
+      }
       // A password alone proves only an account with no second factor (round 1, B1).
       if (totpCode === null && enrolled) {
         return refused(
           "auth.step_up_required",
-          "a second factor is enrolled: its code is needed"
+          "a second factor is enrolled: its code is needed",
+          false
         );
       }
       if (totpCode !== null && !enrolled) {
         return federated
           ? refused(
               "auth.step_up_unavailable",
-              "a federated account has no factor to confirm"
+              "a federated account has no factor to confirm",
+              false
             )
-          : refused("auth.step_up_required", "no second factor is enrolled");
+          : refused("auth.step_up_required", "no second factor is enrolled", false);
       }
       let started: Record<string, unknown>;
       try {
@@ -1238,9 +1254,12 @@ export class CognitoAuthProvider implements AuthProvider {
         });
       } catch (error) {
         if (federated && isNoPasswordSignIn(error)) {
+          // A linked account may have a pool password: this refusal can be a wrong one, so it
+          // stays a failed sign-in (passwordTried).
           return refused(
             "auth.step_up_unavailable",
-            "a federated account's password sign-in was refused"
+            "a federated account's password sign-in was refused",
+            true
           );
         }
         throw error;

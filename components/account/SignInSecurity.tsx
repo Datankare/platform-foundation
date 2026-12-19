@@ -69,7 +69,7 @@ export interface SecurityState {
   readonly signInMethod: "password" | "sso";
 }
 
-type Read =
+export type Read =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly refusal: Refusal }
   | { readonly kind: "ready"; readonly state: SecurityState };
@@ -560,29 +560,45 @@ function TwoStep({
   );
 }
 
-export default function SignInSecurity() {
+/**
+ * The section. `read` and `onReload` given together: the account page's one read of how the
+ * account signs in (TASK-232, review A-2, B-10 — the deletion dialog uses the same), read again
+ * through `onReload` after a change of two-step verification; neither given: the section reads it
+ * itself. One without the other does not compile (review R2-B M-2: a section shown from the
+ * page's read that could not ask for it again would keep showing the old state).
+ */
+export default function SignInSecurity({
+  read: given,
+  onReload,
+}:
+  | { readonly read: Read; readonly onReload: () => void }
+  | { readonly read?: undefined; readonly onReload?: undefined } = {}) {
   const { user } = useAuth();
-  const [read, setRead] = useState<Read>({ kind: "loading" });
+  const [own, setOwn] = useState<Read>({ kind: "loading" });
   const [outcomes, setOutcomes] = useState<OutcomeEntry[]>([]);
   const say = useCallback(
     (entry: OutcomeEntry) => setOutcomes((list) => [...list, entry]),
     []
   );
+  const controlled = given !== undefined;
+  const read = given ?? own;
 
   const load = useCallback(async () => {
-    setRead({ kind: "loading" });
-    setRead(await readSecurity());
-  }, []);
+    if (onReload) return onReload();
+    setOwn({ kind: "loading" });
+    setOwn(await readSecurity());
+  }, [onReload]);
 
   useEffect(() => {
+    if (controlled) return;
     let current = true;
     void readSecurity().then((next) => {
-      if (current) setRead(next);
+      if (current) setOwn(next);
     });
     return () => {
       current = false;
     };
-  }, []);
+  }, [controlled]);
 
   return (
     <div className="space-y-4">

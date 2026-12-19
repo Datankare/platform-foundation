@@ -144,7 +144,7 @@ See [GenAI-Native Roadmap](docs/GENAI_ROADMAP.md) for the complete capability ma
 
 ### Database (Supabase)
 
-- ✅ 77 migrations (001–076), tracked in `applied_migrations`; new databases start from the schema
+- ✅ 78 migrations (001–077), tracked in `applied_migrations`; new databases start from the schema
   baseline
 - ✅ Social (groups/memberships/invites), pgvector embeddings, review queue + appeals tables
 - ✅ Forced row-level security on every tenant-owned table; every server query runs through `platform/data` as `app_tenant`, which cannot bypass it (ADR-053)
@@ -216,7 +216,7 @@ platform-foundation/
 ├── hooks/                  ← React hooks (the assistant's stream)
 ├── app/api/                ← API routes (admin, auth, health, process, stream, review)
 ├── __tests__/contract/     ← Conformance kits (TCK) for all 26 abstractions (ADR-027)
-├── supabase/migrations/    ← 77 database migrations
+├── supabase/migrations/    ← 78 database migrations
 ├── docs/adr/               ← 60 ADRs
 ├── k6/                     ← Load test scripts
 └── shared/                 ← Shared components, types, utils

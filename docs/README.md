@@ -15,7 +15,11 @@ document is catalogued in [The full catalog](#the-full-catalog) with a one-line 
   [AGENT_ARCHITECTURE](AGENT_ARCHITECTURE.md).
 - **Understanding the architecture** → [TAD](TAD.md) →
   [PLATFORM_ARCHITECTURE](PLATFORM_ARCHITECTURE.md) → [adr/](adr/).
-- **Operating it** → [DEPLOY_CONTAINER](DEPLOY_CONTAINER.md) (any host but Vercel), [ROTATION_RUNBOOK](ROTATION_RUNBOOK.md), [runbooks/jobs](runbooks/jobs.md) (background jobs), [runbooks/approvals-and-agents](runbooks/approvals-and-agents.md) (undecided approvals, the agent kill switch), [SECURITY_DEBT](SECURITY_DEBT.md).
+- **Operating it** → [DEPLOY_CONTAINER](DEPLOY_CONTAINER.md) (any host but Vercel),
+  [ROTATION_RUNBOOK](ROTATION_RUNBOOK.md), [runbooks/jobs](runbooks/jobs.md) (background jobs),
+  [runbooks/approvals-and-agents](runbooks/approvals-and-agents.md) (undecided approvals, the agent
+  kill switch), [runbooks/accounts](runbooks/accounts.md) (a deletion request from a single sign-on
+  account), [SECURITY_DEBT](SECURITY_DEBT.md).
 - **What shipped** → [RELEASE_NOTES](RELEASE_NOTES.md), [GENAI_ROADMAP](GENAI_ROADMAP.md).
 
 ## Map
@@ -117,17 +121,18 @@ graph TD
 
 ### Developer Guides
 
-| Doc                                                                  | What it is                                                                                              |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| [AGENT_DELEGATION_GUIDE.md](AGENT_DELEGATION_GUIDE.md)               | Build agents that act on a user's behalf (PKCE flow, token lifetime, failure reference).                |
-| [ROTATION_RUNBOOK.md](ROTATION_RUNBOOK.md)                           | Operational runbook for key/secret rotation.                                                            |
-| [AUDIO_CONVERSION.md](AUDIO_CONVERSION.md)                           | Audio in the browser (ADR-061): the checked WAV, converting, browsers, every failure.                   |
-| [credential-register.json](credential-register.json)                 | Every credential this repository holds and when it expires (never a value); checked weekly (TASK-197).  |
-| [runbooks/jobs.md](runbooks/jobs.md)                                 | Background jobs (ADR-056): dead letters, stuck jobs, pausing a schedule, nothing runs.                  |
-| [runbooks/approvals-and-agents.md](runbooks/approvals-and-agents.md) | Undecided approvals (a run whose outcome is unknown) and the agent kill switch (review 11).             |
-| [PORTABILITY.md](PORTABILITY.md)                                     | What the platform and its tests assume about the machine: PostgreSQL 17, the stack, locks, core counts. |
-| [JSON_BOUND.md](JSON_BOUND.md)                                       | The bound on every stored JSON value: its one definition, its measurements, every jsonb column.         |
-| [templates/](templates/)                                             | A consuming app's sync workflow and config, in the form the workflow-hygiene check accepts (TASK-160).  |
+| Doc                                                                  | What it is                                                                                                         |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| [AGENT_DELEGATION_GUIDE.md](AGENT_DELEGATION_GUIDE.md)               | Build agents that act on a user's behalf (PKCE flow, token lifetime, failure reference).                           |
+| [ROTATION_RUNBOOK.md](ROTATION_RUNBOOK.md)                           | Operational runbook for key/secret rotation.                                                                       |
+| [AUDIO_CONVERSION.md](AUDIO_CONVERSION.md)                           | Audio in the browser (ADR-061): the checked WAV, converting, browsers, every failure.                              |
+| [credential-register.json](credential-register.json)                 | Every credential this repository holds and when it expires (never a value); checked weekly (TASK-197).             |
+| [runbooks/jobs.md](runbooks/jobs.md)                                 | Background jobs (ADR-056): dead letters, stuck jobs, pausing a schedule, nothing runs.                             |
+| [runbooks/approvals-and-agents.md](runbooks/approvals-and-agents.md) | Undecided approvals (a run whose outcome is unknown) and the agent kill switch (review 11).                        |
+| [runbooks/accounts.md](runbooks/accounts.md)                         | A deletion request from a single sign-on account: confirmed with the person, erased under dual control (TASK-232). |
+| [PORTABILITY.md](PORTABILITY.md)                                     | What the platform and its tests assume about the machine: PostgreSQL 17, the stack, locks, core counts.            |
+| [JSON_BOUND.md](JSON_BOUND.md)                                       | The bound on every stored JSON value: its one definition, its measurements, every jsonb column.                    |
+| [templates/](templates/)                                             | A consuming app's sync workflow and config, in the form the workflow-hygiene check accepts (TASK-160).             |
 
 ### Principles & Standards
 

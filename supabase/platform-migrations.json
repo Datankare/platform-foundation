@@ -77,6 +77,7 @@
     "073_retention_lifecycles.sql",
     "074_json_bound.sql",
     "075_json_bound_existing_rows.sql",
-    "076_trajectory_steps_as_rows.sql"
+    "076_trajectory_steps_as_rows.sql",
+    "077_account_deletion_request_action.sql"
   ]
 }

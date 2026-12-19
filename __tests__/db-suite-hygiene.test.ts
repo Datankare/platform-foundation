@@ -1,6 +1,6 @@
 /**
  * __tests__/db-suite-hygiene.test.ts — what a database suite may do to the database it shares
- * (TASK-198: D-14, D-15, D-18)
+ * (TASK-198: D-14, D-15, D-18; TASK-232: D-19)
  *
  * @guard a database suite that writes seeded rows, shortens timeouts or plans on sampled statistics
  *
@@ -24,6 +24,12 @@
  *   D-15  A suite that reads query plans (auto_explain, EXPLAIN) plans on statistics that are the
  *         same every run: it sets default_statistics_target (a sample larger than the table —
  *         `analyze` otherwise samples at random) in the transaction it measures.
+ *   D-19  A suite that writes rows at scale (an `insert into … generate_series(…, n)` with n, a
+ *         number or a `${CONSTANT}`, of SCALE_ROWS or more: the two-approver floor's 200 000
+ *         members, the job queue's 600 000 jobs) runs in the serial pass, alone: in a
+ *         parallel pass it slows every suite beside it, the time-bounded race tests among them
+ *         (TASK-232, review R9-B M-1). A serial suite is there for one of the two reasons — a
+ *         seeded key (D-18) or a write at scale — or it belongs back in the parallel passes.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { join, relative, sep } from "path";
@@ -32,6 +38,8 @@ import * as ts from "typescript";
 const ROOT = join(__dirname, "..");
 const DB_SUITES = join(ROOT, "__tests__/db");
 const SUITE_TIMEOUT_MS = 10_000;
+/** D-19: rows written in one suite from which it runs in the serial pass. */
+const SCALE_ROWS = 100_000;
 
 /** The serial pass's suites (TASK-204, N-19): run alone, so a seeded write races nothing. */
 const SERIAL_SUITES = join(ROOT, "__tests__/db-serial");
@@ -84,7 +92,7 @@ function stringValue(node: ts.Node, consts: Map<string, string>): string | undef
 
 export interface SuiteFinding {
   readonly line: number;
-  readonly kind: "seeded-write" | "short-timeout" | "sampled-plan";
+  readonly kind: "seeded-write" | "short-timeout" | "sampled-plan" | "scale-write";
   readonly text: string;
 }
 
@@ -266,6 +274,40 @@ export function suiteFindings(
   if (readsPlans && !/default_statistics_target/.test(source)) {
     out.push({ line: 1, kind: "sampled-plan", text: "reads plans" });
   }
+
+  // D-19: rows written at scale — an insert from generate_series up to SCALE_ROWS or more, the
+  // bound a number or a numeric constant of the suite's (`${MEMBERS}`).
+  const numbers = new Map<string, number>();
+  const sql: ts.Node[] = [];
+  const scan = (n: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer &&
+      ts.isNumericLiteral(n.initializer)
+    )
+      numbers.set(n.name.text, Number(n.initializer.text));
+    if (
+      ts.isStringLiteral(n) ||
+      ts.isNoSubstitutionTemplateLiteral(n) ||
+      ts.isTemplateExpression(n)
+    )
+      sql.push(n);
+    else ts.forEachChild(n, scan);
+  };
+  scan(sf);
+  for (const n of sql) {
+    const text = n.getText(sf);
+    if (!/\binsert\s+into\b/i.test(text)) continue;
+    for (const m of text.matchAll(
+      /\bgenerate_series\s*\([^,()]+,\s*(?:(\d[\d_]*)|\$\{\s*(\w+)\s*\})\s*\)/gi
+    )) {
+      const rows =
+        m[1] !== undefined ? Number(m[1].replace(/_/g, "")) : numbers.get(m[2]);
+      if (rows !== undefined && rows >= SCALE_ROWS)
+        out.push({ line: line(n), kind: "scale-write", text: m[0] });
+    }
+  }
   return out;
 }
 
@@ -348,6 +390,32 @@ describe("database suites on the shared database (TASK-198)", () => {
       [14, "signups_enabled"],
       [15, "<a key the guard cannot read>"],
     ]);
+    // TASK-232 (R9-B M-1, D-19): rows inserted at scale, the bound a number (`_` spelled or not)
+    // or a numeric constant; a series under the bound, a series that is a value (jsonb_agg, not
+    // rows inserted), a bound read from a parameter or an unknown name, is not. A placeholder in
+    // the fixture is built by ph, so the source holds no escaped one (source-hygiene).
+    const ph = (name: string) => "$" + "{" + name + "}";
+    expect(
+      suiteFindings(
+        `
+        const MEMBERS = 200_000;
+        const FEW = 10;
+        await q(\`insert into users select g from generate_series(1, ${ph("MEMBERS")}) g\`);
+        await q("insert into t select g from generate_series(1, 100000) g");
+        await q(\`insert into t select g from generate_series(0, 150_000) g\`);
+        await q(\`insert into t select g from generate_series(1, ${ph("FEW")}) g\`);
+        await q("insert into t select g from generate_series(1, 99999) g");
+        await q("select jsonb_agg(0) from generate_series(1, 2900000)");
+        await q("insert into t select g from generate_series(1, $2::int) g", [a, 1]);
+        await q(\`insert into t select g from generate_series(1, ${ph("UNKNOWN")}) g\`);
+      `,
+        seeded
+      ).map((f) => [f.line, f.kind])
+    ).toEqual([
+      [4, "scale-write"],
+      [5, "scale-write"],
+      [6, "scale-write"],
+    ]);
     // EXPLAIN only to type-check SQL is not reading a plan.
     expect(
       suiteFindings("await client.query(`explain (generic_plan) ${sql}`);", seeded)
@@ -389,8 +457,12 @@ describe("database suites on the shared database (TASK-198)", () => {
         seeded,
         file
       )) {
-        // The serial pass runs alone: its seeded writes race no other suite.
-        if (f.kind === "seeded-write" && file.startsWith("__tests__/db-serial/")) {
+        // The serial pass runs alone: its seeded writes race no other suite, and its writes at
+        // scale slow none (D-19).
+        if (
+          (f.kind === "seeded-write" || f.kind === "scale-write") &&
+          file.startsWith("__tests__/db-serial/")
+        ) {
           used.add(file);
           continue;
         }
@@ -399,12 +471,14 @@ describe("database suites on the shared database (TASK-198)", () => {
             "seeded-write": `${file}:${f.line} writes the seeded platform_config key "${f.text}", which other suites read in parallel — insert a key of the suite's own (test.<random>) instead (D-18)`,
             "short-timeout": `${file}:${f.line} sets ${f.text} for more than one test — the data layer kills a session idle that long on the shared database; keep the suites' ${SUITE_TIMEOUT_MS} ms and set a short one inside one test, restored in a finally (D-14)`,
             "sampled-plan": `${file} reads query plans without fixing the statistics they are planned on — set default_statistics_target above the table's size and analyze in the measuring transaction (D-15)`,
+            "scale-write": `${file}:${f.line} writes rows at scale (${f.text}) in a parallel pass — move it to the serial pass, __tests__/db-serial/*.serial.ts (D-19)`,
           }[f.kind]
         );
       }
     }
     expect(problems).toEqual([]);
-    // A serial suite that no longer writes a seeded key belongs back in the parallel passes.
+    // A serial suite that neither writes a seeded key nor writes at scale belongs back in the
+    // parallel passes.
     expect(serial.map(rel).filter((f) => !used.has(f))).toEqual([]);
   });
 });

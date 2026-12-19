@@ -23,7 +23,24 @@ import { sameId } from "@/platform/auth/same-id";
 /** Why a rule refused a change: a coded error (ADR-051) and its parameters. */
 export interface RoleRefusal {
   readonly code: ErrorCode;
-  readonly params: Readonly<Record<string, string>>;
+  /** The code's params (a number for approvals.approver_floor's `left`). */
+  readonly params: Readonly<Record<string, string | number>>;
+}
+
+/** The two-approver floor's refusal, as a role rule's (TASK-232): its code and params. */
+export function approverFloorRefusal(floor: {
+  readonly left: number;
+  readonly counted: string;
+  readonly workspace?: string;
+}): RoleRefusal {
+  return {
+    code: "approvals.approver_floor",
+    params: {
+      left: floor.left,
+      counted: floor.counted,
+      workspace: floor.workspace === "another" ? "another" : "own",
+    },
+  };
 }
 
 /** The admin a route verified (platform/auth/admin-guard.ts requireAdmin). */

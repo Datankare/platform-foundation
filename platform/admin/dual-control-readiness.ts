@@ -26,6 +26,11 @@
  * deployment, for an operator's. One is not ready: the action is named, with what its approver
  * must hold.
  *
+ * And the two-approver floor (TASK-232): every active tenant the floor counts below two — by the
+ * floor's own count (countedState: approvals with no end date, active tenants, one with only
+ * members included), so readiness and the floor never disagree (reviews R6-A L-1, R6-B L-3). A
+ * tenant whose second approver holds an approval that expires is named here before it lapses.
+ *
  * @module platform/admin
  */
 
@@ -36,6 +41,12 @@ import { PROTECTED_ROLES } from "@/platform/auth/role-governance";
 import { withOwnerTx } from "@/platform/data";
 import { sameId } from "@/platform/auth/same-id";
 import { ALWAYS_DUAL_CONTROLLED } from "./config-handlers";
+import {
+  ERASURE_APPROVER_PERMISSIONS,
+  countedState,
+  floorReadingsMissing,
+  floorShortfall,
+} from "./erasure-approvers";
 import {
   ADMIN_ACCESS,
   OPERATOR_ACCESS,
@@ -128,6 +139,10 @@ export async function platformDualControlledActions(): Promise<DualControlledAct
   return actions;
 }
 
+/** The two-approver floor's line: approvers counted toward it (no end date) below two. */
+export const FLOOR_ACTION =
+  "two-approver floor (purge_user_data, approvals with no end date)";
+
 /** One action no second account could approve, where. */
 export interface UnapprovableAction {
   readonly action: string;
@@ -188,22 +203,33 @@ export function unapprovable(
 }
 
 export interface DualControlReadiness {
+  /** Ready only when every held action has a second approver and the floor holds. */
   readonly state: "ready" | "not_ready" | "unknown";
+  /** The held actions' own line (dual control). */
   readonly detail: ShownText;
+  /** The held actions alone (operator readiness's `dual_control` check). */
+  readonly dualState: "ready" | "not_ready" | "unknown";
+  /** The two-approver floor's own check (`approver_floor`), in its own words. */
+  readonly floor: {
+    readonly state: "ready" | "not_ready" | "unknown";
+    readonly detail: ShownText;
+  };
   readonly unapprovable: readonly UnapprovableAction[];
 }
 
 /**
  * The actions without an approver, as the catalog's key and values (TASK-206, N-102): each
- * action's own line, then what to do.
+ * action's own line, then what to do. The two-approver floor's lines are not among them: they
+ * are the floor's own check, in its own words (describeFloor; review R7-B L-1).
  */
 export function describeUnapprovable(
   missing: readonly UnapprovableAction[],
   single: boolean
 ): ShownText {
-  if (missing.length === 0) return shown("screens.readiness.dual_ready");
+  const dual = missing.filter((m) => m.action !== FLOOR_ACTION);
+  if (dual.length === 0) return shown("screens.readiness.dual_ready");
   return shown("screens.readiness.dual_not_ready", {
-    actions: missing.map((m) =>
+    actions: dual.map((m) =>
       shown("screens.readiness.dual_action", {
         action: m.action,
         where: m.tenant && !single ? "tenant" : "here",
@@ -216,6 +242,39 @@ export function describeUnapprovable(
 }
 
 /**
+ * The two-approver floor's check, in its own words (review R7-B L-1): two people counted,
+ * approvals with no end date. 077's functions not as 077 makes them come first, in every mode:
+ * every staff read asks them, so until they are, every change the floor guards is refused,
+ * members' too (reviews R7-A L-2, R8-B M-1, R9-B L-1), and the counts it would report rest on them.
+ */
+export function describeFloor(
+  missing: readonly UnapprovableAction[],
+  single: boolean,
+  readings: readonly string[] = []
+): { readonly state: "ready" | "not_ready"; readonly detail: ShownText } {
+  if (readings.length > 0)
+    return {
+      state: "not_ready",
+      detail: shown("screens.readiness.floor_readings", { missing: [...readings] }),
+    };
+  const floor = missing.filter((m) => m.action === FLOOR_ACTION);
+  if (floor.length === 0)
+    return { state: "ready", detail: shown("screens.readiness.floor_ready") };
+  return {
+    state: "not_ready",
+    detail: shown("screens.readiness.floor_short", {
+      workspaces: floor.map((m) =>
+        shown("screens.readiness.floor_workspace", {
+          where: m.tenant && !single ? "tenant" : "here",
+          tenant: m.tenant ?? "",
+          counted: m.eligible,
+        })
+      ),
+    }),
+  };
+}
+
+/**
  * Whether every dual-controlled action has a second eligible approver. `extra`: an app's own held
  * actions (the routes pass PF's command bar). Never throws: a read failure is `unknown`.
  */
@@ -223,7 +282,23 @@ export async function checkDualControlReadiness(
   extra: () => Promise<readonly DualControlledAction[]> = async () => []
 ): Promise<DualControlReadiness> {
   try {
-    const [platform, app, staff, names] = await Promise.all([
+    const shared = getTenancySettings().mode === "shared";
+    // 077's functions first: every staff read counts through them and refuses while one is not as
+    // 077 makes it (reviews R7-A L-2, R8-B M-1) — named here, in the floor's words, and dual
+    // control is unknown until they are.
+    const readings = await withOwnerTx("operator", (tx) => floorReadingsMissing(tx));
+    if (readings.length > 0) {
+      return {
+        state: "not_ready",
+        detail: shown("screens.readiness.dual_unknown", {
+          error: "FloorReadingsMissing",
+        }),
+        dualState: "unknown",
+        floor: describeFloor([], !shared, readings),
+        unapprovable: [],
+      };
+    }
+    const [platform, app, staff, names, floor] = await Promise.all([
       platformDualControlledActions(),
       extra(),
       staffOfDeployment(),
@@ -232,13 +307,25 @@ export async function checkDualControlReadiness(
           "select id::text as id, slug from tenants"
         )
       ),
+      withOwnerTx("operator", (tx) => countedState(tx, "deployment", shared)),
     ]);
-    const tenantNames = new Map(names.rows.map((r) => [r.id, r.slug ?? r.id]));
-    const shared = getTenancySettings().mode === "shared";
-    const missing = unapprovable([...app, ...platform], staff, tenantNames, shared);
+    const tenantNames = new Map(
+      names.rows.map((r) => [r.id.toLowerCase(), r.slug ?? r.id])
+    );
+    const missing = [
+      ...unapprovable([...app, ...platform], staff, tenantNames, shared),
+      ...floorShortfall(floor, shared).map((f): UnapprovableAction => ({
+        action: FLOOR_ACTION,
+        permissions: [...ERASURE_APPROVER_PERMISSIONS],
+        tenant: tenantNames.get(f.tenantId) ?? f.tenantId,
+        eligible: f.counted,
+      })),
+    ];
     return {
       state: missing.length === 0 ? "ready" : "not_ready",
       detail: describeUnapprovable(missing, !shared),
+      dualState: missing.some((m) => m.action !== FLOOR_ACTION) ? "not_ready" : "ready",
+      floor: describeFloor(missing, !shared),
       unapprovable: missing,
     };
   } catch (err) {
@@ -247,6 +334,14 @@ export async function checkDualControlReadiness(
       detail: shown("screens.readiness.dual_unknown", {
         error: err instanceof Error ? err.name : "error",
       }),
+      dualState: "unknown",
+      floor: {
+        state: "unknown",
+        // The floor's own words when its count could not be read (review R8-B Nit-4).
+        detail: shown("screens.readiness.floor_unknown", {
+          error: err instanceof Error ? err.name : "error",
+        }),
+      },
       unapprovable: [],
     };
   }

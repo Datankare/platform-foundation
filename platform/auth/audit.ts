@@ -224,11 +224,31 @@ function reportsFailure(result: unknown): boolean {
  */
 export async function audited<T>(
   entry: AuditEntry,
-  act: () => Promise<T>,
+  act: (attempt: () => Promise<void>) => Promise<T>,
   options: {
     readonly recordSuccess?: boolean;
     /** The act reaches outside the database: refused inside a transaction (review 13 L5). */
     readonly external?: boolean;
+    /**
+     * The act records the attempt itself, by calling `attempt()` inside its own transaction before
+     * it changes anything — once a check it must pass first (under a lock it holds) has passed. The
+     * record is then written in that transaction, on its connection (review R4-A M-1, R4-B M1:
+     * never a second connection while the act holds one), and commits with the act or not at all.
+     * If the act ends without that record standing — it never called `attempt()`, or its
+     * transaction rolled back — the attempt and its failure are recorded after it, on their own
+     * (review R4-B N3: a failure before the check, an unreadable floor, a lock timeout, is still on
+     * file)…
+     */
+    readonly deferAttempt?: boolean;
+    /**
+     * …unless this says the act's outcome was a refusal that changed nothing and is left unrecorded
+     * (TASK-232, review R3-B N-3: an erasure refused at the two-approver floor leaves no
+     * `account_deleted` record).
+     */
+    readonly unrecorded?: (outcome: {
+      readonly result?: T;
+      readonly error?: unknown;
+    }) => boolean;
   } = {}
 ): Promise<T> {
   const joined = typeof inTransaction === "function" && inTransaction();
@@ -251,14 +271,46 @@ export async function audited<T>(
   // The attempt and the failure are records of what was tried: each in its own transaction, so
   // an action run inside a larger one (an atomic approved run, review 11 L-6) that rolls back
   // still leaves them — and the run's own failure is recorded after the rollback (tool-invoker).
-  await recordAudit(
-    { ...tagged, details: { ...tagged.details, outcome: "attempted" } },
-    { outsideTransaction: true }
-  );
+  let attempted = false;
+  const attemptRecord = {
+    ...tagged,
+    details: { ...tagged.details, outcome: "attempted" },
+  };
+  const attemptOnItsOwn = async () => {
+    if (attempted) return;
+    await recordAudit(attemptRecord, { outsideTransaction: true });
+    attempted = true;
+  };
+  const attempt = async () => {
+    if (attempted) return;
+    if (
+      options.deferAttempt &&
+      !joined &&
+      typeof inTransaction === "function" &&
+      inTransaction() &&
+      typeof onRollback === "function"
+    ) {
+      // In the act's own transaction, on its connection: it stands only if the act commits.
+      await recordAudit(attemptRecord);
+      attempted = true;
+      onRollback(async () => {
+        attempted = false;
+      });
+      return;
+    }
+    await attemptOnItsOwn();
+  };
+  if (!options.deferAttempt) await attempt();
   let result: T;
   try {
-    result = await act();
+    result = await act(attempt);
   } catch (err) {
+    if (!attempted) {
+      // A refusal that changed nothing leaves no record; any other failure is on file: the
+      // attempt, then its failure, each on its own now that the act's transaction is over.
+      if (!options.deferAttempt || options.unrecorded?.({ error: err })) throw err;
+      await attemptOnItsOwn();
+    }
     if (isIndeterminate(err)) {
       await recordOutcome(tagged, "indeterminate", INDETERMINATE_REASON);
     } else {
@@ -274,6 +326,10 @@ export async function audited<T>(
       await recordOutcome(tagged, "failed", ACT_RAISED_REASON);
     }
     throw err;
+  }
+  if (!attempted) {
+    if (!options.deferAttempt || options.unrecorded?.({ result })) return result;
+    await attemptOnItsOwn();
   }
   if (isIndeterminate(result)) {
     await recordOutcome(tagged, "indeterminate", INDETERMINATE_REASON);

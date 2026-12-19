@@ -48,6 +48,28 @@ export const PLATFORM_ERROR_CODES = {
     action:
       "Explain that a parent or guardian must give consent before this feature can be used; do not retry.",
   },
+  // TASK-232: the typed confirmation of an account's deletion is not the account's own address
+  // (or `DELETE`, for an account with none). Nothing was deleted or recorded.
+  "account.delete_confirm_mismatch": {
+    status: 400,
+    params: [],
+    action:
+      "Nothing was deleted: ask the person to type the address they sign in with (the word DELETE for an account with no address), then send it again.",
+  },
+  // TASK-232 (reviews R2-B L-8, R3): the account approves erasures, and its deletion would leave
+  // its tenant fewer than two people who can (the two-approver floor, platform/admin/
+  // erasure-approvers.ts). `left`: how many would remain; `counted`: tenant, or with_operators when
+  // other tenants' operators are counted. Nothing was deleted.
+  "account.delete_last_approver": {
+    status: 409,
+    params: [
+      { name: "left", kind: "number" },
+      { name: "counted", kind: "id" },
+      { name: "workspace", kind: "id" },
+    ],
+    action:
+      "Nothing was deleted: an erasure needs two different approvers. Ask the person to give the permission to approve erasures (admin_purge_user_data with the admin area), by a role or an entitlement with no end date — one that expires is not counted — to as many others as `left` falls short of two (two when it is 0), then delete the account. `workspace` says whether the workspace that would fall short is the person's own or another (an operator).",
+  },
   "account.export_too_large": {
     status: 413,
     params: [{ name: "limit", kind: "number" }],
@@ -250,6 +272,20 @@ export const PLATFORM_ERROR_CODES = {
   },
   // N-24 / N-85: a dual-controlled request that no account but the requester (and the account it
   // acts on) could approve — refused up front, nothing held (platform/admin/eligible-approvers.ts).
+  // TASK-232 (the two-approver floor, the owner's decision of 2026-11-21): a role change, a
+  // permission or entitlement removed, a suspension, restriction or ban, an erasure or a tenant's
+  // deletion that would leave a tenant fewer than two people who can approve an erasure. Nothing
+  // was changed. `left`, `counted`, `workspace` as account.delete_last_approver's.
+  "approvals.approver_floor": {
+    status: 409,
+    params: [
+      { name: "left", kind: "number" },
+      { name: "counted", kind: "id" },
+      { name: "workspace", kind: "id" },
+    ],
+    action:
+      "Nothing was changed: it would leave fewer than two people counted who can approve an erasure. Give admin_purge_user_data with the admin area, by a role or an entitlement with no end date (one that expires is not counted), to as many people as `left` falls short of two (two when it is 0) first (docs/runbooks/accounts.md), then make the change.",
+  },
   "approvals.no_eligible_approver": {
     status: 409,
     params: [

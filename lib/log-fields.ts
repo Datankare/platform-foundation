@@ -191,6 +191,7 @@ export const LOG_FIELDS: Readonly<Record<string, string>> = {
       "isEnforced",
       "lagMs",
       "latencyMs",
+      "left",
       "limit",
       "max",
       "maxRetries",

@@ -141,7 +141,13 @@ describe("operator readiness: erasure, client secret, dual control (N-22, N-52, 
       TENANCY_MODE: "single",
       TENANT_ID: "00000000-0000-4000-8000-000000000001",
     };
-    mockDual.mockResolvedValue({ state: "ready", detail: "fine", unapprovable: [] });
+    mockDual.mockResolvedValue({
+      state: "ready",
+      detail: "fine",
+      dualState: "ready",
+      floor: { state: "ready", detail: "floor fine" },
+      unapprovable: [],
+    });
   });
   afterAll(() => {
     process.env = ENV;
@@ -256,6 +262,8 @@ describe("operator readiness: erasure, client secret, dual control (N-22, N-52, 
     mockDual.mockResolvedValue({
       state: "not_ready",
       detail: "No second approver for: purge_user_data (…)",
+      dualState: "not_ready",
+      floor: { state: "ready", detail: "floor fine" },
       unapprovable: [],
     });
     const r = await checkTenancyReadiness();
@@ -264,6 +272,25 @@ describe("operator readiness: erasure, client secret, dual control (N-22, N-52, 
       name: "dual_control",
       state: "not_ready",
       detail: "No second approver for: purge_user_data (…)",
+    });
+  });
+
+  it("the two-approver floor is its own check: below two makes the deployment not ready, in the floor's words (R7-B L-1)", async () => {
+    mockProvider.current = {};
+    mockDual.mockResolvedValue({
+      state: "not_ready",
+      detail: "every held action has an approver",
+      dualState: "ready",
+      floor: { state: "not_ready", detail: "Fewer than two people are counted…" },
+      unapprovable: [],
+    });
+    const r = await checkTenancyReadiness();
+    expect(r.ready).toBe(false);
+    expect(r.checks.find((c) => c.name === "dual_control")?.state).toBe("ready");
+    expect(r.checks.find((c) => c.name === "approver_floor")).toEqual({
+      name: "approver_floor",
+      state: "not_ready",
+      detail: "Fewer than two people are counted…",
     });
   });
 

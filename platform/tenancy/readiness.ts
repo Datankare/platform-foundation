@@ -53,7 +53,8 @@ export interface ReadinessCheck {
     | "erasure"
     | "sessions"
     | "client_secret"
-    | "dual_control";
+    | "dual_control"
+    | "approver_floor";
   readonly state: CheckState;
   /** What the check found, as the catalog's key and values (TASK-206, N-102). */
   readonly detail: ShownText;
@@ -305,11 +306,14 @@ export async function checkTenancyReadiness(
     clientSecretCheck(provider),
     checkDualControlReadiness(options.heldActions),
   ]);
-  checks.push(erasure, sessions, clientSecret, {
-    name: "dual_control",
-    state: dual.state,
-    detail: dual.detail,
-  });
+  checks.push(
+    erasure,
+    sessions,
+    clientSecret,
+    { name: "dual_control", state: dual.dualState, detail: dual.detail },
+    // The two-approver floor, its own check and words (TASK-232, review R7-B L-1).
+    { name: "approver_floor", state: dual.floor.state, detail: dual.floor.detail }
+  );
 
   return {
     mode: settings.mode,

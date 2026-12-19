@@ -44,6 +44,28 @@ jest.mock("../config", () => ({
   }),
 }));
 
+/** The two-approver floor: passes the write through, or refuses it when `refuse` is set. */
+const mockFloor = { refuse: false, calls: [] as unknown[] };
+jest.mock("@/platform/admin/erasure-approvers", () => {
+  const actual = jest.requireActual("@/platform/admin/erasure-approvers");
+  return {
+    ...actual,
+    keepApproverFloor: async (
+      _tx: unknown,
+      change: unknown,
+      write: () => Promise<unknown>
+    ) => {
+      mockFloor.calls.push(change);
+      if (mockFloor.refuse) throw new actual.ApproverFloorRefused("t", 1, "tenant");
+      return write();
+    },
+  };
+});
+jest.mock("@/platform/observability/alert", () => ({
+  ...jest.requireActual("@/platform/observability/alert"),
+  raiseAlert: jest.fn(),
+}));
+
 jest.mock("../review-service", () => ({
   submitForReview: jest.fn().mockResolvedValue({ success: true }),
 }));
@@ -404,6 +426,47 @@ describe("account changes are recorded first (audit X-8)", () => {
     expect(
       changes.map((r: { details: { outcome: string } }) => r.details.outcome)
     ).toEqual(["attempted", "failed"]);
+  });
+});
+
+describe("the two-approver floor (TASK-232): a suspension or ban of one of the last two erasure approvers is not applied", () => {
+  afterEach(() => {
+    mockFloor.refuse = false;
+    mockFloor.calls.length = 0;
+  });
+
+  it("a suspension asks the floor with the account leaving, and is applied when it passes", async () => {
+    mockDb = mockFresh();
+    const sentinel = new Sentinel();
+    let r;
+    for (let i = 0; i < 6; i++) {
+      r = await sentinel.processBlock(makeBlockResult(), MOCK_USER, `req-f${i}`);
+      if (r.consequenceAction === "suspend") break;
+    }
+    expect(r?.consequenceAction).toBe("suspend");
+    expect(mockFloor.calls).toContainEqual({ affected: [MOCK_USER], how: "leaves" });
+    expect(mockDb.rows("users")[0].account_status).toBe("suspended");
+  });
+
+  it("refused at the floor: not applied, said as not applied, staff alerted", async () => {
+    mockDb = new MockFakeDatabase({
+      users: [{ id: MOCK_USER, account_status: "warned" }],
+      audit_log: [],
+    });
+    const sentinel = new Sentinel();
+    await sentinel.processBlock(makeBlockResult(), MOCK_USER, "req-g1");
+    await sentinel.processBlock(makeBlockResult(), MOCK_USER, "req-g2");
+    mockFloor.refuse = true;
+    const result = await sentinel.processBlock(makeBlockResult(), MOCK_USER, "req-g3");
+    expect(result.consequenceAction).toBe("suspend");
+    expect(result.reasoning).toContainEqual({ key: "screens.sentinel.incomplete" });
+    expect(mockDb.rows("users")[0].account_status).toBe("warned");
+    const { raiseAlert } = jest.requireMock<{ raiseAlert: jest.Mock }>(
+      "@/platform/observability/alert"
+    );
+    expect(raiseAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "moderation.approver_floor" })
+    );
   });
 });
 

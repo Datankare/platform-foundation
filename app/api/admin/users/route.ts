@@ -63,7 +63,11 @@ import { endSubjectSessions } from "@/platform/auth/session-revocation";
 import { NextRequest, NextResponse } from "next/server";
 import { withTenantTx } from "@/platform/data";
 import { adminGuard, requireAdmin } from "@/platform/auth/admin-guard";
-import { checkRoleAssignment, type RoleRefusal } from "@/platform/auth/role-governance";
+import {
+  approverFloorRefusal,
+  checkRoleAssignment,
+  type RoleRefusal,
+} from "@/platform/auth/role-governance";
 import { assignUserRole } from "@/platform/auth/role-assignment";
 import { findRole, findUser } from "@/platform/auth/role-lookup";
 import { auditedResponse } from "@/platform/auth/audit";
@@ -367,6 +371,9 @@ export const PATCH = tenantRoute(async function PATCH(request: NextRequest) {
             // "stale" only answers a held change's expected role, which this does not pass.
             if (now.kind === "not_found" || now.kind === "stale") return "gone";
             if (now.kind === "refused") return now.refusal;
+            // The two-approver floor (TASK-232): it would leave fewer than two who approve
+            // erasures.
+            if (now.kind === "approver_floor") return approverFloorRefusal(now);
             return "changed";
           }
         );

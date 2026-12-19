@@ -27,6 +27,9 @@ export const AUDIT_ACTIONS = [
   "device_removed",
   "account_created",
   "account_deleted",
+  // A member's own request that their account be deleted, answered by staff (TASK-232; migration
+  // 077 — under admin_action it read as an administrator's act, review B-22).
+  "account_deletion_requested",
   "account_converted_from_guest",
   "consent_granted",
   "consent_revoked",

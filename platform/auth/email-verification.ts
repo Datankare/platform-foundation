@@ -58,6 +58,8 @@
  * @module platform/auth
  */
 
+import { raiseAlert } from "@/platform/observability/alert";
+import { isFloorRefusal, keepApproverFloor } from "@/platform/admin/erasure-approvers";
 import { withTenantTx } from "@/platform/data";
 import { recordAudit } from "@/platform/auth/audit";
 import {
@@ -232,8 +234,11 @@ async function recordAddress(
   try {
     return await withTenantTx(async (tx) => {
       const banned = await banFollowsAddress(tx, decision.email, accountId);
-      const { rows } = await tx.query<{ id: string }>(
-        `update users set email = $2, email_verified = true,
+      // A ban that follows the address takes an approver away: under the two-approver floor
+      // (TASK-232) — refused, the address is not recorded and staff are told.
+      const update = () =>
+        tx.query<{ id: string }>(
+          `update users set email = $2, email_verified = true,
                 account_status = case when $4 then 'banned'::account_status else account_status end,
                 banned_at = case when $4 and account_status <> 'banned' then now() else banned_at end,
                 ban_reason = case when $4 and account_status <> 'banned' then null else ban_reason end,
@@ -246,15 +251,35 @@ async function recordAddress(
             and email is not distinct from $3
             and ($5 or account_status in ('active', 'warned'))
          returning id`,
-        [
+          [
+            accountId,
+            decision.email,
+            decision.previous,
+            banned,
+            decision.change === "absent",
+            JSON.stringify(CARRIED_BAN_NOTE),
+          ]
+        );
+      let rows: { id: string }[];
+      try {
+        ({ rows } = banned
+          ? await keepApproverFloor(tx, { affected: [accountId], how: "leaves" }, update)
+          : await update());
+      } catch (err) {
+        if (!isFloorRefusal(err)) throw err;
+        logger.warn("Ban carry-over not applied at the two-approver floor", {
           accountId,
-          decision.email,
-          decision.previous,
-          banned,
-          decision.change === "absent",
-          JSON.stringify(CARRIED_BAN_NOTE),
-        ]
-      );
+          left: err.left,
+          route: "platform/auth/email-verification",
+        });
+        raiseAlert({
+          name: "moderation.approver_floor",
+          message:
+            "A ban that follows an address was not carried to an account that approves erasures: too few others do (the two-approver floor). Give the permission to approve erasures — by a role or an entitlement with no end date — to enough others (two when no one else holds it), then apply the ban (docs/runbooks/accounts.md).",
+          tags: { userId: accountId },
+        });
+        return "unchanged" as const;
+      }
       if (rows.length === 0) return "unchanged" as const;
       await recordAudit({
         action: "profile_updated",

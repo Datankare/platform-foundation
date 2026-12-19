@@ -87,6 +87,16 @@ const calls = () =>
 
 const provider = () => new CognitoAuthProvider(CONFIG);
 
+/**
+ * The provider's declared answer names `passwordTried`, as AuthProvider declares it (review R3-A
+ * Nit-9). A type check: `npm run typecheck` fails here when the declaration drops it, which no
+ * run of the method can show (the value is returned either way).
+ */
+type FactorAnswer = Awaited<ReturnType<CognitoAuthProvider["confirmCurrentFactor"]>>;
+const declaresPasswordTried: "passwordTried" extends keyof FactorAnswer ? true : false =
+  true;
+void declaresPasswordTried;
+
 describe("confirmCurrentFactor", () => {
   it("proves the factor with the token user's own sign-in, then revokes that session", async () => {
     fetchMock
@@ -218,6 +228,17 @@ describe("confirmCurrentFactor", () => {
     expect(await provider().confirmCurrentFactor(SUB, "pw", "123456")).toMatchObject({
       success: false,
       errorCode: "auth.token_invalid",
+      // After the password was tried: said so, by default (review R3-B N-1 — never "not tried"
+      // unless a refusal says it before any password is sent).
+      passwordTried: true,
+    });
+  });
+
+  it("a refusal made before any password is sent says so (an enrolled factor, no code)", async () => {
+    fetchMock.mockResolvedValueOnce(user(["SOFTWARE_TOKEN_MFA"]));
+    expect(await provider().confirmCurrentFactor(SUB, "pw", null)).toMatchObject({
+      errorCode: "auth.step_up_required",
+      passwordTried: false,
     });
   });
 });
@@ -319,6 +340,37 @@ describe("confirmCurrentFactor — a password alone (code null)", () => {
       .mockResolvedValueOnce(ok({}));
     expect(await provider().confirmCurrentFactor(SUB, "pw", null)).toMatchObject({
       errorCode: "auth.token_invalid",
+    });
+  });
+
+  it("a federated account made by its provider (no pool password at all): told it cannot, no password tried (R2-B N-9)", async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        Username: "Google_1234567890",
+        UserStatus: "EXTERNAL_PROVIDER",
+        UserAttributes: [
+          { Name: "sub", Value: SUB },
+          { Name: "identities", Value: IDENTITIES },
+        ],
+        UserMFASettingList: [],
+      })
+    );
+    expect(await provider().confirmCurrentFactor(SUB, "anything", null)).toEqual({
+      success: false,
+      error: "a federated account with no pool password has nothing to confirm",
+      errorCode: "auth.step_up_unavailable",
+      passwordTried: false,
+    });
+    expect(calls().map((x) => x.op)).toEqual(["AdminGetUser"]);
+  });
+
+  it("a linked account's refused password sign-in says a password was tried (recorded as a failed sign-in)", async () => {
+    fetchMock
+      .mockResolvedValueOnce(federatedUser([]))
+      .mockResolvedValueOnce(err("NotAuthorizedException"));
+    expect(await provider().confirmCurrentFactor(SUB, "guess", null)).toMatchObject({
+      errorCode: "auth.step_up_unavailable",
+      passwordTried: true,
     });
   });
 

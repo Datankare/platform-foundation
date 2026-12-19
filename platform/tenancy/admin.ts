@@ -18,15 +18,24 @@
  * @module platform/tenancy
  */
 
+import {
+  isFloorRefusal,
+  keepApproverFloor,
+  withFloorOrder,
+} from "@/platform/admin/erasure-approvers";
 import { endSubjectSessions } from "@/platform/auth/session-revocation";
 import { randomUUID } from "node:crypto";
 import { audited, AuditWriteError } from "@/platform/auth/audit";
 import { DEFAULT_USER_ROLE } from "@/platform/auth/user-provisioning";
 import { invalidatePermissions } from "@/platform/auth/permissions-cache";
-import { withOwnerSnapshot, withOwnerTx } from "@/platform/data";
+import { withOwnerSnapshot, withOwnerTx, type Tx } from "@/platform/data";
 import { isTenantId } from "@/platform/providers/environment-contract";
 import { assignUserRole } from "@/platform/auth/role-assignment";
-import type { RoleRefusal, VerifiedAdmin } from "@/platform/auth/role-governance";
+import {
+  approverFloorRefusal,
+  type RoleRefusal,
+  type VerifiedAdmin,
+} from "@/platform/auth/role-governance";
 import { peekTenant, runWithTenant } from "./context";
 import { TENANT_PURGE_AFTER_DAYS } from "./postgres-directory";
 import {
@@ -79,6 +88,11 @@ export type OperatorFailure =
   | "tenant.role_refused"
   /** No operator but the requester could approve it (N-24): `needs` says what one must hold. */
   | "approvals.no_eligible_approver"
+  /**
+   * The two-approver floor (TASK-232): the tenant's operators leaving would take another tenant
+   * below two people who can approve an erasure. Nothing changed. Params `left`, `counted`.
+   */
+  | "approvals.approver_floor"
   /** Who could approve could not be read: nothing was asked. */
   | "roles.unavailable"
   | "audit.unavailable";
@@ -164,6 +178,46 @@ const fail = <T>(
   reason,
   ...(params ? { params } : {}),
 });
+
+/**
+ * `write` under the two-approver floor (platform/admin/erasure-approvers.ts, TASK-232) for every
+ * account of `tenantId` leaving — a tenant suspended or deleted: its operators no longer act for
+ * the other tenants that count them. In an owner transaction (joined by the directory's own);
+ * the tenant itself is not weighed. Its value, or the floor's failure (nothing changed).
+ */
+async function atTheFloor<T>(
+  tenantId: string,
+  write: () => Promise<T>
+): Promise<
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly failure: OperatorResult<never> }
+> {
+  try {
+    const value = await withOwnerTx("tenant-lifecycle", (tx) =>
+      keepApproverFloor(
+        tx,
+        {
+          affected: { tenant: tenantId },
+          how: "leaves",
+          scope: "deployment",
+          ignoreTenants: [tenantId],
+        },
+        write
+      )
+    );
+    return { ok: true, value };
+  } catch (err) {
+    if (!isFloorRefusal(err)) throw err;
+    return {
+      ok: false,
+      failure: fail<never>("approvals.approver_floor", "approver_floor", {
+        left: String(err.left),
+        counted: err.counted,
+        workspace: err.workspace,
+      }),
+    };
+  }
+}
 
 /** Record, then act; an unwritable record stops the action (audit X-8). */
 async function recorded<T>(
@@ -461,14 +515,19 @@ export async function suspendTenant(
     return fail("tenant.own_tenant", "own_suspend");
   }
   return recorded(operator, "tenant_suspended", { tenantId, reason: why }, async () => {
-    const t = await getTenantDirectory().setStatus({
-      tenantId,
-      from: ["active"],
-      to: "suspended",
-      by: operator.userId,
-      reason: why,
-    });
-    return t ? ok(t) : stateConflict(tenantId, "active");
+    // A suspended tenant's operators can no longer act: under the two-approver floor (TASK-232),
+    // weighed for the other tenants, which count them.
+    const floor = await atTheFloor(tenantId, () =>
+      getTenantDirectory().setStatus({
+        tenantId,
+        from: ["active"],
+        to: "suspended",
+        by: operator.userId,
+        reason: why,
+      })
+    );
+    if (!floor.ok) return floor.failure;
+    return floor.value ? ok(floor.value) : stateConflict(tenantId, "active");
   });
 }
 
@@ -627,15 +686,37 @@ export async function decideTenantDeletion(
           return fail<DeletionRequest>("tenant.own_tenant", "own_delete");
         }
         if (approve) {
-          // First, so a tenant not in a deletable state leaves the request as it was.
-          const deleted = await tx.query(
-            `update tenants
+          // First, so a tenant not in a deletable state leaves the request as it was. Its
+          // operators no longer act for the other tenants: under the two-approver floor
+          // (TASK-232) — refused, the request stays pending.
+          const deleted = await keepApproverFloor(
+            tx,
+            {
+              affected: { tenant: r.tenant_id },
+              how: "leaves",
+              scope: "deployment",
+              ignoreTenants: [r.tenant_id],
+            },
+            () =>
+              tx.query(
+                `update tenants
                 set status = 'deleted', status_changed_at = now(), status_changed_by = $2,
                     status_reason = $3, updated_at = now(),
                     purge_after = now() + make_interval(days => $4)
               where id = $1::uuid and status in ('active', 'suspended')`,
-            [r.tenant_id, operator.userId, r.reason, TENANT_PURGE_AFTER_DAYS]
-          );
+                [r.tenant_id, operator.userId, r.reason, TENANT_PURGE_AFTER_DAYS]
+              )
+          ).catch((err: unknown) => {
+            if (isFloorRefusal(err)) return err;
+            throw err;
+          });
+          if (isFloorRefusal(deleted)) {
+            return fail<DeletionRequest>("approvals.approver_floor", "approver_floor", {
+              left: String(deleted.left),
+              counted: deleted.counted,
+              workspace: deleted.workspace,
+            });
+          }
           if (deleted.rowCount !== 1) {
             return fail<DeletionRequest>("tenant.state_conflict", "not_active");
           }
@@ -897,7 +978,7 @@ export async function makeTenantAdmin(
     "tenant_admin_granted",
     { tenantId, found: candidates.length, ...(recordedId ? { userId: recordedId } : {}) },
     async () => {
-      const result = await withOwnerTx("tenant-lifecycle", async (tx) => {
+      const promoteLocked = async (tx: Tx) => {
         const { rows } = await tx.query<CandidateRow>(
           `select id, email_verified from users
             where tenant_id = $1::uuid and lower(email) = $2 and deleted_at is null
@@ -918,7 +999,14 @@ export async function makeTenantAdmin(
         if (!sameId(rows[0].id, recordedId)) {
           return fail<{ userId: string }>("tenant.state_conflict", "account_changed");
         }
-        const assigned = await assignUserRole(tx, actor, rows[0].id, { name: "admin" });
+        // An owner transaction: the floor reads every tenant.
+        const assigned = await assignUserRole(
+          tx,
+          actor,
+          rows[0].id,
+          { name: "admin" },
+          { scope: "deployment" }
+        );
         if (assigned.kind === "refused") {
           return {
             ok: false as const,
@@ -927,12 +1015,27 @@ export async function makeTenantAdmin(
             refusal: assigned.refusal,
           };
         }
+        // The two-approver floor (TASK-232): said as the role rule that refused it.
+        if (assigned.kind === "approver_floor") {
+          return {
+            ok: false as const,
+            code: "tenant.role_refused" as const,
+            reason: "approver_floor",
+            refusal: approverFloorRefusal(assigned),
+          };
+        }
         if (assigned.kind === "not_found" || assigned.kind === "stale") {
           return fail<{ userId: string }>("tenant.state_conflict", "role_changed");
         }
         promotedSub = assigned.target.cognitoSub;
         return ok({ userId: assigned.target.id });
-      });
+      };
+      const result = await withOwnerTx("tenant-lifecycle", (tx) =>
+        // One lock order (reviews R4-A L-3, R4-B L-2): the floor's lock before the account's row.
+        withFloorOrder(tx, recordedId ? [recordedId] : [], "deployment", () =>
+          promoteLocked(tx)
+        )
+      );
       if (promotedSub) await invalidatePermissions(promotedSub);
       // A session opened under the old role does not carry on under the new one (ADR-057 D6).
       // The account's sessions are its own tenant's rows — not the operator's, in whose tenant

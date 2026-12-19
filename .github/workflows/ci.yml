@@ -268,7 +268,9 @@ jobs:
       # TASK-204 (N-19): the suites that must act on a seeded key (__tests__/db-serial/*.serial.ts:
       # the kill switch's platform scope) run alone, after the parallel passes — jest's testMatch
       # leaves them out of those, so a seeded key they change is never read by another suite
-      # (each worker of the parallel passes has its own copy of the database: TASK-218).
+      # (each worker of the parallel passes has its own copy of the database: TASK-218). So do the
+      # suites that write rows at scale (the floor's 200 000 members, the job queue's 600 000
+      # jobs), which slowed every suite beside them (TASK-232, R9-B M-1; db-suite-hygiene D-19).
       - name: Layer 1 — Serial database suites
         run: npm run test:db-serial -- --json --outputFile=jest-results-serial.json
         env:

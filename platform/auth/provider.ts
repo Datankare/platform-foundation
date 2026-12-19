@@ -224,6 +224,13 @@ export interface AuthProvider {
     errorCode?: ErrorCode;
     /** The code's params (`service.unavailable`'s service, TASK-197). */
     errorParams?: MessageValues;
+    /**
+     * Whether a refusal came from checking the password. False for a refusal made before any
+     * password was tried — a federated account with nothing to confirm — which the step-up then
+     * does not record as a failed sign-in (TASK-232, review R2-B N-9). Absent: not known, and
+     * taken as tried (recorded). auth.step_up_required is never recorded either way (review B-9).
+     */
+    passwordTried?: boolean;
   }>;
 
   // ── SSO (Social Sign-In) ──────────────────────────────────────────

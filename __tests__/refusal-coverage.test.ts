@@ -207,7 +207,7 @@ const ADMIN_CALL_FILE = "components/admin/ui/admin-call.ts";
  */
 export function usesSharedHandler(text: string): boolean {
   return new RegExp(
-    `\\b(?:handleRefusal|readRefusal|adminCall|${SHARED_CALLERS.map((c) => c.name).join("|")})\\(`
+    `\\b(?:handleRefusal|readRefusal|adminCall|${DOWNLOAD_CALLER.name}|${SHARED_CALLERS.map((c) => c.name).join("|")})\\(`
   ).test(text);
 }
 
@@ -237,6 +237,19 @@ export const REQUESTED_BY: Readonly<Record<string, string>> = {
   "components/admin/ui/sections.ts": "components/admin/SectionConsole.tsx",
 };
 
+/**
+ * The download path (components/admin/ui/download.ts, TASK-225): it requests through the
+ * transport (apiFetch) and reads every refused answer with adminCall's own reader, refusalFrom —
+ * which calls handleRefusal — so a screen that downloads through it is covered as a caller of
+ * adminCall is (checked below, in its own file). TASK-232 made it visible: the account page's
+ * "Your data" was covered by its deletion's adminCall until the deletion moved to a file of its
+ * own.
+ */
+export const DOWNLOAD_CALLER = {
+  name: "adminDownload",
+  file: "components/admin/ui/download.ts",
+} as const;
+
 /** The source of the file that requests `file`'s routes ("" when it requests its own). */
 function requesterOf(file: string): string {
   const by = REQUESTED_BY[file];
@@ -255,7 +268,7 @@ export function usesTransportOnly(text: string): boolean {
   // (checked below).
   return (
     new RegExp(
-      `\\b(?:apiFetch|adminCall|${SHARED_CALLERS.map((c) => c.name).join("|")})\\(`
+      `\\b(?:apiFetch|adminCall|${DOWNLOAD_CALLER.name}|${SHARED_CALLERS.map((c) => c.name).join("|")})\\(`
     ).test(text) && !/(?<![\w.])fetch\(/.test(text)
   );
 }
@@ -445,6 +458,21 @@ describe("refusal coverage (TASK-181)", () => {
       expect(usesSharedHandler(`const x = ${name}("/api/admin/x");`)).toBe(true);
     }
     expect(usesSharedHandler('const x = runSomething("/api/admin/x");')).toBe(false);
+    // The download path: defined in its file, requesting through apiFetch only and reading every
+    // refusal with refusalFrom (handleRefusal), never a fetch of its own.
+    const download = read(join(ROOT, DOWNLOAD_CALLER.file));
+    expect(download).toMatch(
+      new RegExp(`export (?:async )?function ${DOWNLOAD_CALLER.name}\\b`)
+    );
+    expect(download).toMatch(/\bapiFetch\(/);
+    expect(download).toMatch(/\brefusalFrom\(/);
+    expect(download).not.toMatch(/(?<![\w.])fetch\(/);
+    expect(read(join(ROOT, ADMIN_CALL_FILE))).toMatch(
+      /export function refusalFrom[\s\S]*?handleRefusal\(/
+    );
+    expect(usesSharedHandler(`const x = ${DOWNLOAD_CALLER.name}("/api/x", "f");`)).toBe(
+      true
+    );
   });
 
   it("no screen or hook throws a refusal away for fixed text", () => {

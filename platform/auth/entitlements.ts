@@ -18,6 +18,7 @@
  * Sprint 3, Task 3.3
  */
 
+import { isFloorRefusal, keepApproverFloor } from "@/platform/admin/erasure-approvers";
 import { withTenantTx } from "@/platform/data";
 import { logger } from "@/lib/logger";
 import { WRITE_FAILED, logCaught } from "@/platform/observability/caught-error";
@@ -81,6 +82,9 @@ async function checkRules(
   if (refused) throw new EntitlementRuleError(refused);
 }
 
+/** The two-approver floor's refusal (TASK-232). */
+const FLOOR_REFUSAL = "approvals.approver_floor";
+
 /**
  * Run a write: undefined when it succeeded; a rule's refusal, its code; any other error is
  * logged and the result says WRITE_FAILED (R-77: a store's text never leaves).
@@ -91,6 +95,8 @@ async function failure(write: () => Promise<unknown>): Promise<string | undefine
     return undefined;
   } catch (err) {
     if (err instanceof EntitlementRuleError) return err.refusal.code;
+    // The two-approver floor (TASK-232): nothing was changed.
+    if (isFloorRefusal(err)) return FLOOR_REFUSAL;
     logCaught(logger, "Entitlement write failed", err, {
       route: "platform/auth/entitlements",
     });
@@ -121,38 +127,62 @@ export async function grantEntitlement(
           expiresAt: grant.expiresAt || null,
         },
       },
-      async () => {
+      async (attempt) => {
         const error = await failure(() =>
           withTenantTx(async (tx) => {
             await checkRules(tx, grant.grantedBy, grant.userId, grant.entitlementGroupId);
-            await tx.query(
-              `insert into user_entitlements
+            // A grant given again overwrites its expiry: an earlier or past one takes what the
+            // group granted away — under the two-approver floor (TASK-232, review R4-A L-2). The
+            // account's row is locked first: a deletion of it under way reads the grant, or the
+            // grant waits.
+            await keepApproverFloor(
+              tx,
+              { affected: [grant.userId], how: "changes" },
+              async () => {
+                await attempt();
+                await tx.query("select 1 from users where id = $1::uuid for update", [
+                  grant.userId,
+                ]);
+                await tx.query(
+                  `insert into user_entitlements
                  (user_id, entitlement_group_id, granted_by, expires_at, revoked_at)
                values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, null)
                on conflict (user_id, entitlement_group_id) do update
                  set granted_by = excluded.granted_by,
                      expires_at = excluded.expires_at,
                      revoked_at = null`,
-              [
-                grant.userId,
-                grant.entitlementGroupId,
-                grant.grantedBy.userId,
-                grant.expiresAt || null,
-              ]
+                  [
+                    grant.userId,
+                    grant.entitlementGroupId,
+                    grant.grantedBy.userId,
+                    grant.expiresAt || null,
+                  ]
+                );
+              }
             );
           })
         );
 
         if (error) {
-          logger.error("Failed to grant entitlement", {
-            error,
-            route: "platform/auth/entitlements",
-          });
+          // The floor's refusal is an answer, not a failure (review R4-A Nit-1).
+          if (error === FLOOR_REFUSAL)
+            logger.info("Entitlement not granted: the two-approver floor", {
+              error,
+              route: "platform/auth/entitlements",
+            });
+          else
+            logger.error("Entitlement not granted", {
+              error,
+              route: "platform/auth/entitlements",
+            });
           return { success: false, error };
         }
 
         return { success: true };
-      }
+      },
+      // Recorded in the grant's own transaction (one connection); a grant the floor refused
+      // changed nothing and leaves no record (TASK-232).
+      { deferAttempt: true, unrecorded: ({ result }) => result?.error === FLOOR_REFUSAL }
     );
   } catch (err) {
     if (err instanceof AuditWriteError)
@@ -186,7 +216,7 @@ export async function revokeEntitlement(
           entitlementGroupId: revoke.entitlementGroupId,
         },
       },
-      async () => {
+      async (attempt) => {
         const error = await failure(() =>
           withTenantTx(async (tx) => {
             await checkRules(
@@ -195,25 +225,43 @@ export async function revokeEntitlement(
               revoke.userId,
               revoke.entitlementGroupId
             );
-            await tx.query(
-              `update user_entitlements set revoked_at = now(), revoked_by = $3::uuid
-                where user_id = $1::uuid and entitlement_group_id = $2::uuid
-                  and revoked_at is null`,
-              [revoke.userId, revoke.entitlementGroupId, revoke.revokedBy.userId]
+            // What the group granted the account goes: under the two-approver floor (TASK-232).
+            await keepApproverFloor(
+              tx,
+              { affected: [revoke.userId], how: "changes" },
+              async () => {
+                await attempt();
+                return tx.query(
+                  `update user_entitlements set revoked_at = now(), revoked_by = $3::uuid
+                    where user_id = $1::uuid and entitlement_group_id = $2::uuid
+                      and revoked_at is null`,
+                  [revoke.userId, revoke.entitlementGroupId, revoke.revokedBy.userId]
+                );
+              }
             );
           })
         );
 
         if (error) {
-          logger.error("Failed to revoke entitlement", {
-            error,
-            route: "platform/auth/entitlements",
-          });
+          // The floor's refusal is an answer, not a failure (review R4-A Nit-1).
+          if (error === FLOOR_REFUSAL)
+            logger.info("Entitlement not revoked: the two-approver floor", {
+              error,
+              route: "platform/auth/entitlements",
+            });
+          else
+            logger.error("Entitlement not revoked", {
+              error,
+              route: "platform/auth/entitlements",
+            });
           return { success: false, error };
         }
 
         return { success: true };
-      }
+      },
+      // Recorded in the revoke's own transaction (one connection); a revoke the floor refused
+      // changed nothing and leaves no `entitlement_revoked` record (review R4-A Nit-1).
+      { deferAttempt: true, unrecorded: ({ result }) => result?.error === FLOOR_REFUSAL }
     );
   } catch (err) {
     if (err instanceof AuditWriteError)

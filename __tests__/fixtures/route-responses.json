@@ -3318,6 +3318,105 @@
       "error": "This service is unavailable right now. Try again shortly."
     }
   },
+  "POST /api/account/delete — refused (the typed address is not the account's)": {
+    "status": 400,
+    "body": {
+      "code": "account.delete_confirm_mismatch",
+      "message": "What you typed does not match. Nothing was deleted.",
+      "params": {},
+      "success": false,
+      "error": "What you typed does not match. Nothing was deleted."
+    }
+  },
+  "POST /api/account/delete — refused (no password given)": {
+    "status": 403,
+    "body": {
+      "code": "auth.step_up_required",
+      "message": "To change two-step verification, confirm it is you: enter your password and a current code from your authenticator app. If you sign in only through your organization's single sign-on and have no password here, ask an administrator to reset two-step verification for you.",
+      "params": {},
+      "success": false,
+      "error": "To change two-step verification, confirm it is you: enter your password and a current code from your authenticator app. If you sign in only through your organization's single sign-on and have no password here, ask an administrator to reset two-step verification for you."
+    }
+  },
+  "POST /api/account/delete — refused (the password is wrong)": {
+    "status": 401,
+    "body": {
+      "code": "auth.invalid_credentials",
+      "message": "Email or password is incorrect.",
+      "params": {},
+      "success": false,
+      "error": "Email or password is incorrect."
+    }
+  },
+  "POST /api/account/delete — refused (too many tries)": {
+    "status": 429,
+    "body": {
+      "code": "rate.limited",
+      "message": "Too many requests. Try again in a moment.",
+      "params": {
+        "retryAfterSeconds": 30
+      },
+      "success": false,
+      "error": "Too many requests. Try again in a moment."
+    }
+  },
+  "POST /api/account/delete — refused (signed out)": {
+    "status": 401,
+    "body": {
+      "code": "auth.required",
+      "message": "Sign in to continue.",
+      "params": {},
+      "success": false,
+      "error": "Sign in to continue."
+    }
+  },
+  "POST /api/account/delete — refused (an account that signs in only through a provider)": {
+    "status": 403,
+    "body": {
+      "code": "auth.step_up_unavailable",
+      "message": "Your account signs in through single sign-on, so two-step verification could not be confirmed with a password. If you set a password here, check it and try again; otherwise ask an administrator to reset two-step verification for you. Nothing was changed.",
+      "params": {},
+      "success": false,
+      "error": "Your account signs in through single sign-on, so two-step verification could not be confirmed with a password. If you set a password here, check it and try again; otherwise ask an administrator to reset two-step verification for you. Nothing was changed."
+    }
+  },
+  "POST /api/account/delete — refused (a code is needed)": {
+    "status": 403,
+    "body": {
+      "code": "auth.step_up_required",
+      "message": "To change two-step verification, confirm it is you: enter your password and a current code from your authenticator app. If you sign in only through your organization's single sign-on and have no password here, ask an administrator to reset two-step verification for you.",
+      "params": {},
+      "success": false,
+      "error": "To change two-step verification, confirm it is you: enter your password and a current code from your authenticator app. If you sign in only through your organization's single sign-on and have no password here, ask an administrator to reset two-step verification for you."
+    }
+  },
+  "POST /api/account/delete — refused (the last approvers of an erasure)": {
+    "status": 409,
+    "body": {
+      "code": "account.delete_last_approver",
+      "message": "Deleting your account would leave only one person counted among those who can approve deleting an account's data: that always takes two different people, and a permission to approve that expires is not counted. Give one more person the permission to approve erasures, by a role or an entitlement with no end date, first, then delete your account. Nothing was deleted.",
+      "params": {
+        "left": 1,
+        "counted": "tenant",
+        "workspace": "own"
+      },
+      "success": false,
+      "error": "Deleting your account would leave only one person counted among those who can approve deleting an account's data: that always takes two different people, and a permission to approve that expires is not counted. Give one more person the permission to approve erasures, by a role or an entitlement with no end date, first, then delete your account. Nothing was deleted."
+    }
+  },
+  "POST /api/account/delete — requested (an approver: the erasure waits for a hand-over)": {
+    "status": 202,
+    "body": {
+      "requested": true,
+      "handover": true
+    }
+  },
+  "POST /api/account/delete — requested (a single sign-on account)": {
+    "status": 202,
+    "body": {
+      "requested": true
+    }
+  },
   "POST /api/auth/mfa/setup — refused (proof needed first)": {
     "status": 403,
     "body": {
@@ -6604,6 +6703,16 @@
           "state": "unknown",
           "detail": {
             "key": "screens.readiness.dual_unknown",
+            "params": {
+              "error": "Error"
+            }
+          }
+        },
+        {
+          "name": "approver_floor",
+          "state": "unknown",
+          "detail": {
+            "key": "screens.readiness.floor_unknown",
             "params": {
               "error": "Error"
             }

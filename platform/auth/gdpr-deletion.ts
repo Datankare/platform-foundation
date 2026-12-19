@@ -24,6 +24,16 @@
 import { endSubjectSessions } from "@/platform/auth/session-revocation";
 import { withOwnerTx, withTenantTx } from "@/platform/data";
 import { AuditWriteError, audited } from "@/platform/auth/audit";
+import { ErasureRefused, refusedErasure } from "@/platform/auth/erasure-refusal";
+import {
+  LAST_ERASURE_APPROVERS,
+  floorParams,
+  isFloorRefusal,
+  keepApproverFloor,
+  type FloorCounted,
+  type FloorWorkspace,
+} from "@/platform/admin/erasure-approvers";
+import { FloorReadingsMissing } from "@/platform/admin/eligible-approvers";
 import { logger } from "@/lib/logger";
 import {
   CALL_FAILED,
@@ -105,9 +115,16 @@ class NoSuchUser extends Error {}
 const NO_SUCH_USER = "no such user";
 
 /**
+ * The erasure's own words when who approves cannot be read (077's functions not as it makes them).
+ */
+export const FLOOR_READINGS_UNREADABLE =
+  "refused: who approves cannot be read — migration 077's functions are not as it makes them; paste 077 again (docs/MIGRATION_v5_to_v6.md)";
+
+/**
  * Run a write: undefined when it succeeded; otherwise its error is logged with the erasure's
- * `step` and WRITE_FAILED is returned — erasure results and records are read on the admin
- * console, so a store's own text never goes into them (R-77).
+ * `step` and WRITE_FAILED is returned (FLOOR_READINGS_UNREADABLE when who approves cannot be
+ * read) — erasure results and records are read on the admin console, so a store's own text never
+ * goes into them (R-77).
  */
 async function failure(
   step: string,
@@ -120,6 +137,10 @@ async function failure(
     // The account is not there: the result says so in this module's words (the delete route
     // answers it as not found), never a store's text.
     if (err instanceof NoSuchUser) return NO_SUCH_USER;
+    // The two-approver floor refused it (nothing was written; the caller says why).
+    if (isFloorRefusal(err)) return `refused: ${LAST_ERASURE_APPROVERS}`;
+    // A guard of the caller's refused it (its own words; nothing was written).
+    if (err instanceof ErasureRefused) return `refused: ${err.reason}`;
     // The erasure's functions are not 074's (TASK-229): said in this module's words, and logged
     // as an error for the operator (alerted by requireErasureFunctions; readiness says it too).
     if (err instanceof ErasureSchemaMissing) {
@@ -133,6 +154,18 @@ async function failure(
         }
       );
       return ERASURE_SCHEMA_MISSING;
+    }
+    // Who approves cannot be read: 077's functions are not as it makes them (alerted by
+    // requireFloorReadings; readiness says it too). Said as such, never a generic write failure
+    // (review R9-B L-1).
+    if (err instanceof FloorReadingsMissing) {
+      logger.error("Erasure refused: who approves cannot be read (migration 077)", {
+        step,
+        error: FLOOR_READINGS_UNREADABLE,
+        what: err.missing.slice(0, 10),
+        route: "platform/auth/gdpr-deletion",
+      });
+      return FLOOR_READINGS_UNREADABLE;
     }
     logCaught(logger, "Erasure write failed", err, {
       step,
@@ -207,6 +240,16 @@ export interface SoftDeleteOptions {
 export interface SoftDeleteResult {
   readonly success: boolean;
   readonly errors: string[];
+  /**
+   * Refused at the two-approver floor (errors: refusedErasure(LAST_ERASURE_APPROVERS)): how many
+   * approvers the tenant would keep, and whether other tenants' operators were counted. Nothing
+   * was erased and nothing recorded.
+   */
+  readonly floor?: {
+    readonly left: number;
+    readonly counted: FloorCounted;
+    readonly workspace: FloorWorkspace;
+  };
   /** The external stores (platform/gdpr/external-erasure.ts) not yet erased; retried by the job. */
   readonly externalPending?: readonly string[];
 }
@@ -263,7 +306,15 @@ export async function softDeleteUser(
   const purgeAfterDays = Math.max(0, options.purgeAfterDays ?? ERASURE_RETENTION_DAYS);
   try {
     // Recorded before anything is deleted; no record, no deletion (Adversarial Validation, 6).
-    // A partial deletion reports failure, which audited() records as a follow-up.
+    // A partial deletion reports failure, which audited() records as a follow-up. The record is
+    // written once the two-approver floor has passed, inside the transaction that closes the
+    // account and on its connection (deferAttempt): one connection per erasure, at any pool size
+    // (review R4-A M-1, R4-B M1) and in either deployment mode — the floor's readings of other
+    // tenants run on it too, through 077's erasure_floor_counts (reviews R6-A M-2, R7-A M-1). It
+    // commits with the erasure or not at all. An erasure the floor refuses leaves no record
+    // (review R3-B N-3); any other failure is recorded after it (R4-B N3).
+    let floor: SoftDeleteResult["floor"];
+    let attemptFailed: unknown;
     return await audited(
       {
         action: "account_deleted",
@@ -275,7 +326,7 @@ export async function softDeleteUser(
           ...(options.trigger ? { trigger: options.trigger } : {}),
         },
       },
-      async (): Promise<SoftDeleteResult> => {
+      async (attempt): Promise<SoftDeleteResult> => {
         const errors: string[] = [];
 
         // 1. Anonymise the user record and record the erasure, in one transaction (B-6). Again is
@@ -284,48 +335,61 @@ export async function softDeleteUser(
         //    new identity and erasing the account does not lift it (audit A-11).
         let subject: string | null = null;
         const userError = await failure("soft delete: the account's rows", () =>
-          withTenantTx(async (tx) => {
-            // The rewrites below call 074's jsonb_erase_address_text: refused before anything is
-            // written when it is missing or not as 074 made it (TASK-229, erasure-schema.ts).
-            await requireErasureFunctions(tx, "Account erasure (soft delete)");
-            const before = await tx.query<{
-              email: string | null;
-              status: string;
-              sub: string | null;
-            }>(
-              "select email, account_status::text as status, cognito_sub as sub from users where id = $1::uuid for update",
-              [userId]
-            );
-            if (before.rowCount === 0) throw new NoSuchUser();
-            const standing = before.rows[0]?.status ?? null;
-            subject = before.rows[0]?.sub ?? null;
-            const email = before.rows[0]?.email;
-            const addressHash = standing === "banned" && email ? emailHash(email) : null;
-            // A held action or a run may name the account by its address (change_user_role takes
-            // an email or an id): the address becomes the id here, while it is still known, so
-            // the hard purge finds every mention by the id (review 7 M4). Only a JSON string value
-            // equal to the address (ignoring case) is replaced — review 8 H-C: a substring replace
-            // corrupted another account's "joann@…" into "jo<id>", which the purge then deleted.
-            // The prefilter looks for the address as a JSON string (quoted, escaped as jsonb
-            // prints it), so it selects exactly the documents that hold such a value.
-            if (email) {
-              for (const text of ADDRESS_REPLACEMENTS)
-                await tx.query(text, [email, userId]);
-            }
-            await tx.query(
-              `update users
+          withTenantTx((tx) =>
+            // The two-approver floor (platform/admin/erasure-approvers.ts): the account's going may
+            // not leave a tenant fewer than two people who can approve an erasure — decided under
+            // the floor's lock, held until this transaction commits; an account that approves
+            // nothing takes no lock. Every erasure comes here: the account's own, an admin's, a
+            // consent's expiry.
+            keepApproverFloor(tx, { affected: [userId], how: "leaves" }, async () => {
+              try {
+                await attempt();
+              } catch (err) {
+                attemptFailed = err;
+                throw err;
+              }
+              // The rewrites below call 074's jsonb_erase_address_text: refused before anything is
+              // written when it is missing or not as 074 made it (TASK-229, erasure-schema.ts).
+              await requireErasureFunctions(tx, "Account erasure (soft delete)");
+              const before = await tx.query<{
+                email: string | null;
+                status: string;
+                sub: string | null;
+              }>(
+                "select email, account_status::text as status, cognito_sub as sub from users where id = $1::uuid for update",
+                [userId]
+              );
+              if (before.rowCount === 0) throw new NoSuchUser();
+              const standing = before.rows[0]?.status ?? null;
+              subject = before.rows[0]?.sub ?? null;
+              const email = before.rows[0]?.email;
+              const addressHash =
+                standing === "banned" && email ? emailHash(email) : null;
+              // A held action or a run may name the account by its address (change_user_role takes
+              // an email or an id): the address becomes the id here, while it is still known, so
+              // the hard purge finds every mention by the id (review 7 M4). Only a JSON string
+              // value equal to the address (ignoring case) is replaced — review 8 H-C: a substring
+              // replace corrupted another account's "joann@…" into "jo<id>", which the purge then
+              // deleted. The prefilter looks for the address as a JSON string (quoted, escaped as
+              // jsonb prints it), so it selects exactly the documents that hold such a value.
+              if (email) {
+                for (const text of ADDRESS_REPLACEMENTS)
+                  await tx.query(text, [email, userId]);
+              }
+              await tx.query(
+                `update users
                   set email = null, display_name = '[deleted]', real_name = null,
                       avatar_url = null, date_of_birth = null, parental_consent_email = null,
                       ban_reason = null, ban_note = null, timezone = 'UTC',
                       language_preference = 'en',
                       last_login_at = null, deleted_at = now()
                 where id = $1::uuid and deleted_at is null`,
-              [userId]
-            );
-            // The record the hard purge works from — in the same transaction: no anonymised
-            // account without it, and no record of an erasure that did not happen.
-            await tx.query(
-              `insert into user_deletions (user_id, requested_by, modules, standing, email_hash, email_hash_key, email_hash_scheme, cognito_sub, purge_after)
+                [userId]
+              );
+              // The record the hard purge works from — in the same transaction: no anonymised
+              // account without it, and no record of an erasure that did not happen.
+              await tx.query(
+                `insert into user_deletions (user_id, requested_by, modules, standing, email_hash, email_hash_key, email_hash_scheme, cognito_sub, purge_after)
                values ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8, now() + make_interval(days => $9::int))
                on conflict (tenant_id, user_id) do update
                  set requested_by = excluded.requested_by, modules = excluded.modules,
@@ -337,22 +401,35 @@ export async function softDeleteUser(
                      email_hash_key = case when excluded.email_hash is null then user_deletions.email_hash_key else excluded.email_hash_key end,
                      email_hash_scheme = case when excluded.email_hash is null then user_deletions.email_hash_scheme else excluded.email_hash_scheme end,
                      email_hash = coalesce(excluded.email_hash, user_deletions.email_hash)`,
-              [
-                userId,
-                requestedBy,
-                JSON.stringify(registeredModules.map((m) => m.moduleName)),
-                standing,
-                addressHash?.hash ?? null,
-                addressHash?.keyId ?? null,
-                addressHash?.scheme ?? null,
-                // The identity, so it is never given a fresh account — kept for an account
-                // re-linked to a new pool, whose subject is not its id (TASK-174, migration 054).
-                subject,
-                purgeAfterDays,
-              ]
-            );
-          })
+                [
+                  userId,
+                  requestedBy,
+                  JSON.stringify(registeredModules.map((m) => m.moduleName)),
+                  standing,
+                  addressHash?.hash ?? null,
+                  addressHash?.keyId ?? null,
+                  addressHash?.scheme ?? null,
+                  // The identity, so it is never given a fresh account — kept for an account
+                  // re-linked to a new pool, whose subject is not its id (TASK-174, migration 054).
+                  subject,
+                  purgeAfterDays,
+                ]
+              );
+            }).catch((err: unknown) => {
+              if (isFloorRefusal(err)) floor = floorParams(err);
+              throw err;
+            })
+          )
         );
+        // The attempt could not be recorded: no record, no deletion (and nothing was written).
+        if (attemptFailed) throw attemptFailed;
+        if (floor) {
+          return {
+            success: false,
+            errors: [refusedErasure(LAST_ERASURE_APPROVERS)],
+            floor,
+          };
+        }
 
         if (userError) {
           // Nothing to erase is not an erasure; an erasure not recorded did not happen.
@@ -400,7 +477,11 @@ export async function softDeleteUser(
       // The registered modules and the external stores reach outside the database (an identity
       // provider, a file store): never inside a caller's transaction, whose rollback could not
       // undo them (review 13 L5).
-      { external: true }
+      {
+        external: true,
+        deferAttempt: true,
+        unrecorded: ({ result }) => result?.floor !== undefined,
+      }
     );
   } catch (err) {
     if (err instanceof AuditWriteError)

@@ -507,3 +507,56 @@ dbDescribe("moderation account-status SQL", () => {
     });
   });
 });
+
+dbDescribe(
+  "moderation account-status SQL: an overturn under the two-approver floor",
+  () => {
+    beforeAll(async () => {
+      await connectTestDatabase();
+      registerPlatformAgents();
+    });
+    beforeEach(async () => {
+      t = await createTestTenant();
+      target = await t.user("target", "safety_approver");
+      reviewer = await t.user("reviewer");
+      setReviewQueueStore(new PostgresReviewQueueStore());
+      setStrikeStore(new PostgresStrikeStore());
+    });
+    afterEach(() => {
+      clearFaults();
+      resetReviewQueueStore();
+      resetStrikeStore();
+    });
+    afterAll(async () => {
+      await dropTestTenants();
+      await disconnectTestDatabase();
+    });
+
+    it("an overturn that would restore a restriction still in force to one of the last two erasure approvers: not applied (TASK-232, review R4-A L-2)", async () => {
+      // The target and one other approve erasures. The target was restricted until next month, then
+      // suspended for a day by the decision under review; the suspension has ended, so the target
+      // counts again. Restoring the restriction in force would take it away: refused.
+      await t.user("second", "safety_approver");
+      await inT(() =>
+        withTenantTx((tx) =>
+          tx.query(
+            `update users set account_status = 'suspended',
+              suspended_until = now() - interval '1 hour',
+              restricted_until = now() + interval '30 days'
+            where id = $1::uuid`,
+            [target]
+          )
+        )
+      );
+      await recordChange({
+        decision: DECISION,
+        from: "restricted",
+        to: "suspended",
+        at: "2026-10-01T00:00:00Z",
+      });
+      const res = await overturn(await submitAndClaim());
+      expect(res).toMatchObject({ success: false });
+      expect((await account()).account_status).toBe("suspended");
+    });
+  }
+);

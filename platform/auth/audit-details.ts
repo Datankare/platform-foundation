@@ -69,6 +69,8 @@ export const PLATFORM_AUDIT_DETAIL_KINDS: Readonly<Record<string, DetailKind>> =
   // Accounts and sign-in.
   role: "code",
   via: "code",
+  // A deletion request that waits for an approver's hand-over (TASK-232, review R3-B L-3).
+  handover: "boolean",
   banCarriedOver: "boolean",
   phase: "code",
   moduleCount: "number",
@@ -216,6 +218,7 @@ export const COMMON_DETAIL_KEYS: readonly string[] = [
 export const PLATFORM_AUDIT_DETAILS_SCHEMA: DetailsSchema = {
   account_created: ["role", "via", "banCarriedOver"],
   account_deleted: ["phase", "moduleCount", "trigger", "by"],
+  account_deletion_requested: ["via", "handover"],
   gdpr_purge_executed: ["phase", "trigger", "purgeReason"],
   gdpr_purge_dry_run: ["purgeReason"],
   login_success: ["method"],

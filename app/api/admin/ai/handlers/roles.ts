@@ -20,6 +20,7 @@ import {
   invalidatePermissions,
 } from "@/platform/auth/permissions-cache";
 import {
+  approverFloorRefusal,
   checkDefaultRoleGrant,
   checkPermissionGrant,
   checkRoleAssignment,
@@ -49,6 +50,7 @@ import {
   operatorOnly,
   refusal,
   runAudited,
+  underApproverFloor,
   type ActionResult,
   type ApproverRule,
 } from "./shared";
@@ -392,16 +394,19 @@ export async function handleDeleteRole(
           if (!role) return coded("admin.target_not_found", { target: "role" });
           const now = deletionRefused(admin, role, await holdersOf(tx, role.id));
           if (now) return now;
-          await tx.query("delete from role_permissions where role_id = $1::uuid", [
-            role.id,
-          ]);
-          await tx.query("delete from roles where id = $1::uuid", [role.id]);
-          return {
-            success: true,
-            result: shown("screens.admin_console.results.role_deleted", {
-              name: role_name,
-            }),
-          };
+          // A role others inherit takes its permissions with it: under the two-approver floor.
+          return underApproverFloor(tx, async () => {
+            await tx.query("delete from role_permissions where role_id = $1::uuid", [
+              role.id,
+            ]);
+            await tx.query("delete from roles where id = $1::uuid", [role.id]);
+            return {
+              success: true,
+              result: shown("screens.admin_console.results.role_deleted", {
+                name: role_name,
+              }),
+            };
+          });
         })
       )
   );
@@ -514,47 +519,53 @@ export async function handleAssignPermissions(
           if (!role) return coded("admin.target_not_found", { target: "role" });
           const now = check(role);
           if (now) return now;
-
-          let addedCount = 0;
-          let removedCount = 0;
-          if (adding.length > 0) {
-            // Counts each named permission that exists, as before: re-adding one is a no-op.
-            const { rows } = await tx.query<{ n: number }>(
-              `with p as (select id from permissions where code = any($2::text[])),
+          // A permission removed from a role its holders approve with: the whole change under the
+          // two-approver floor (TASK-232) — refused, additions and removals are undone together.
+          const roleId = role.id;
+          const change = async (): Promise<ActionResult> => {
+            let addedCount = 0;
+            let removedCount = 0;
+            if (adding.length > 0) {
+              // Counts each named permission that exists, as before: re-adding one is a no-op.
+              const { rows } = await tx.query<{ n: number }>(
+                `with p as (select id from permissions where code = any($2::text[])),
                     added as (
                       insert into role_permissions (role_id, permission_id)
                       select $1::uuid, p.id from p
                       on conflict (role_id, permission_id) do nothing
                     )
                select count(*)::int as n from p`,
-              [role.id, adding]
-            );
-            addedCount = rows[0]?.n ?? 0;
-          }
-          if (removing.length > 0) {
-            const { rows } = await tx.query<{ n: number }>(
-              `with p as (select id from permissions where code = any($2::text[])),
+                [roleId, adding]
+              );
+              addedCount = rows[0]?.n ?? 0;
+            }
+            if (removing.length > 0) {
+              const { rows } = await tx.query<{ n: number }>(
+                `with p as (select id from permissions where code = any($2::text[])),
                     removed as (
                       delete from role_permissions
                        where role_id = $1::uuid and permission_id in (select id from p)
                     )
                select count(*)::int as n from p`,
-              [role.id, removing]
-            );
-            removedCount = rows[0]?.n ?? 0;
-          }
+                [roleId, removing]
+              );
+              removedCount = rows[0]?.n ?? 0;
+            }
 
-          // What the role holds now: a feature permission it lost is said (A7).
-          const after = await findRole(tx, { id: role.id });
-          return {
-            success: true,
-            result: shown("screens.admin_console.results.role_permissions_changed", {
-              name: role_name,
-              added: addedCount,
-              removed: removedCount,
-              ...featureGap(after?.permissions ?? []),
-            }),
+            // What the role holds now: a feature permission it lost is said (A7).
+            const after = await findRole(tx, { id: roleId });
+            return {
+              success: true,
+              result: shown("screens.admin_console.results.role_permissions_changed", {
+                name: role_name,
+                added: addedCount,
+                removed: removedCount,
+                ...featureGap(after?.permissions ?? []),
+              }),
+            };
           };
+          // Granted or removed, under the floor's lock (TASK-232, R6: a grant is serialised too).
+          return underApproverFloor(tx, change);
         })
       )
   );
@@ -699,6 +710,8 @@ export async function handleChangeUserRole(
               : {}
           );
           if (now.kind === "refused") return refusal(now.refusal);
+          // The two-approver floor (TASK-232): it would leave fewer than two who approve erasures.
+          if (now.kind === "approver_floor") return refusal(approverFloorRefusal(now));
           if (now.kind === "stale") {
             // Stale (approvals.stale): its decision withdraws it when the withdrawal lands; asked
             // again against now.

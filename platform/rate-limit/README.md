@@ -51,7 +51,9 @@ the current tenant in every key.
 
 | Rule                  | Limit        | Counted by                                     |
 | --------------------- | ------------ | ---------------------------------------------- |
-| `AUTH_LOGIN`          | 10 / 15 min  | address                                        |
+| `AUTH_LOGIN`          | 10 / 15 min  | address; identity, for a signed-in step-up     |
+| `ACCOUNT_DELETE`      | 10 / hour    | identity                                       |
+| `ALERT_CONSENT_FLOOR` | 1 / day      | account (an alert, not a route)                |
 | `AUTH_ACCOUNT`        | 10 / hour    | address                                        |
 | `AUTH_GUEST`          | 20 / hour    | address                                        |
 | `AUTH_SESSION`        | 30 / minute  | address                                        |

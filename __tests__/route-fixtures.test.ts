@@ -281,7 +281,7 @@ import { GET as erasuresGET } from "@/app/api/operator/erasures/route";
 import { POST as attestationPOST } from "@/app/api/operator/tenants/[id]/erasures/[userId]/attestation/route";
 import { resetProposalStore } from "@/platform/agents/proposal-store";
 import type { EnhancedConfigEntry } from "@/platform/admin/types";
-import { fakeData } from "@/__tests__/helpers/fake-data";
+import { FAKE_SECOND_APPROVER, fakeData } from "@/__tests__/helpers/fake-data";
 import { identityWithRole } from "@/__tests__/helpers/test-identities";
 import { GET as sessionGET } from "@/app/api/admin/session/route";
 import { GET as usersGET } from "@/app/api/admin/users/route";
@@ -1932,7 +1932,9 @@ const ACCOUNT_OWNER = identityFor("free", { name: "account_page_owner" });
  */
 async function withAccountData(
   set: typeof mockAccountData,
-  run: () => Promise<Response>
+  run: () => Promise<Response>,
+  /** How the session signed in (TASK-232: a single sign-on session's deletion is a request). */
+  method = "password"
 ): Promise<RouteFixture> {
   Object.assign(mockAccountData, set);
   const middleware = jest.requireMock<{ requireActor: unknown }>(
@@ -1948,7 +1950,7 @@ async function withAccountData(
     },
     session: await jest
       .requireActual("@/__tests__/helpers/session")
-      .liveTestSession(free.sub, { token: "test" }),
+      .liveTestSession(free.sub, { token: "test", method }),
   });
   try {
     return await record(await run());
@@ -1956,6 +1958,33 @@ async function withAccountData(
     middleware.requireActor = realActor;
     delete mockAccountData.exportUserData;
     delete mockAccountData.softDeleteUser;
+  }
+}
+
+/**
+ * The account page's deletion as the dialog sends it (TASK-232): the account's own address typed,
+ * its password and current code, confirmed by the provider as `confirmed` answers. A field given
+ * as undefined is not sent.
+ */
+async function deleteOwnAccount(
+  body: Partial<Record<"confirm" | "password" | "currentCode", string | undefined>> = {},
+  confirmed: Awaited<ReturnType<AuthProvider["confirmCurrentFactor"]>> = { success: true }
+): Promise<Response> {
+  provider({ confirmCurrentFactor: async () => confirmed } as Partial<AuthProvider>);
+  const sent = Object.fromEntries(
+    Object.entries({
+      confirm: `${ACCOUNT_OWNER.name}@test`,
+      password: "the-password",
+      currentCode: "123456",
+      ...body,
+    }).filter(([, v]) => v !== undefined)
+  );
+  try {
+    return await accountDeletePOST(
+      req("/api/account/delete", "POST", ACCOUNT_OWNER, sent)
+    );
+  } finally {
+    realProvider();
   }
 }
 
@@ -1988,10 +2017,7 @@ const ACCOUNT_PAGE: Readonly<Record<string, () => Promise<RouteFixture>>> = {
       {
         softDeleteUser: async () => ({ success: true, errors: [], externalPending: [] }),
       },
-      () =>
-        accountDeletePOST(
-          req("/api/account/delete", "POST", ACCOUNT_OWNER, { confirm: "DELETE" })
-        )
+      () => deleteOwnAccount()
     ),
   "POST /api/account/delete — deleted, its sign-in still being removed": () =>
     withAccountData(
@@ -2002,21 +2028,156 @@ const ACCOUNT_PAGE: Readonly<Record<string, () => Promise<RouteFixture>>> = {
           externalPending: ["identity-provider"],
         }),
       },
-      () =>
-        accountDeletePOST(
-          req("/api/account/delete", "POST", ACCOUNT_OWNER, { confirm: "DELETE" })
-        )
+      () => deleteOwnAccount()
     ),
   "POST /api/account/delete — refused (the audit could not be written)": () =>
     withAccountData(
       {
         softDeleteUser: async () => ({ success: false, errors: ["audit unavailable"] }),
       },
-      () =>
-        accountDeletePOST(
-          req("/api/account/delete", "POST", ACCOUNT_OWNER, { confirm: "DELETE" })
-        )
+      () => deleteOwnAccount()
     ),
+  // TASK-232: the typed address, the step-up, and a single sign-on account's request.
+  "POST /api/account/delete — refused (the typed address is not the account's)": () =>
+    withAccountData({}, () => deleteOwnAccount({ confirm: "someone-else@test" })),
+  "POST /api/account/delete — refused (no password given)": () =>
+    withAccountData({}, () => deleteOwnAccount({ password: undefined })),
+  "POST /api/account/delete — refused (the password is wrong)": () =>
+    withAccountData({}, () =>
+      deleteOwnAccount(
+        { password: "wrong" },
+        {
+          success: false,
+          error: "Incorrect username or password.",
+          errorCode: "auth.invalid_credentials",
+        }
+      )
+    ),
+  "POST /api/account/delete — refused (too many tries)": () => {
+    // The account's own limit reached while the dialog is open (TASK-232's chaos case; the
+    // second check — the address's global limit passes first): nothing deleted.
+    jest
+      .requireMock<{ enforceRateLimit: jest.Mock }>("@/platform/rate-limit")
+      .enforceRateLimit.mockImplementationOnce(async () => null);
+    limitedOnce();
+    return withAccountData({}, () => deleteOwnAccount());
+  },
+  "POST /api/account/delete — refused (signed out)": async () =>
+    record(
+      await accountDeletePOST(
+        req("/api/account/delete", "POST", "anonymous", { confirm: "x", password: "p" })
+      )
+    ),
+  "POST /api/account/delete — refused (an account that signs in only through a provider)":
+    () =>
+      withAccountData({}, () =>
+        deleteOwnAccount(
+          { currentCode: undefined },
+          {
+            success: false,
+            error: "a federated account has no password to confirm",
+            errorCode: "auth.step_up_unavailable",
+          }
+        )
+      ),
+  "POST /api/account/delete — refused (a code is needed)": () =>
+    withAccountData({}, () =>
+      deleteOwnAccount(
+        { currentCode: undefined },
+        {
+          success: false,
+          error: "a second factor is enrolled: its code is needed",
+          errorCode: "auth.step_up_required",
+        }
+      )
+    ),
+  "POST /api/account/delete — refused (the last approvers of an erasure)": () => {
+    // The account approves erasures, and only one other account does (review R2-B L-8): its
+    // going would leave one, and dual control needs two. Nothing asked, nothing deleted.
+    rows((sql) =>
+      /from users where cognito_sub/.test(sql)
+        ? [
+            {
+              id: ACCOUNT_OWNER.userId,
+              cognito_sub: ACCOUNT_OWNER.sub,
+              email: `${ACCOUNT_OWNER.name}@test`,
+              email_verified: true,
+              account_status: "active",
+              deleted: false,
+            },
+          ]
+        : []
+    );
+    fakeData().approvers = [
+      {
+        id: ACCOUNT_OWNER.userId,
+        tenant_id: FAKE_SECOND_APPROVER.tenant_id,
+        sub: ACCOUNT_OWNER.sub,
+        email: `${ACCOUNT_OWNER.name}@test`,
+        role_name: "super_admin",
+        permissions: ["*"],
+      },
+      FAKE_SECOND_APPROVER,
+    ];
+    return withAccountData({}, () => deleteOwnAccount());
+  },
+  "POST /api/account/delete — requested (an approver: the erasure waits for a hand-over)":
+    () => {
+      // A single sign-on account that approves erasures, with one other approver (review R3-B L-3):
+      // the request is recorded all the same, marked for a hand-over, and said so (202).
+      rows((sql) =>
+        /from users where cognito_sub/.test(sql)
+          ? [
+              {
+                id: ACCOUNT_OWNER.userId,
+                cognito_sub: ACCOUNT_OWNER.sub,
+                email: `${ACCOUNT_OWNER.name}@test`,
+                email_verified: true,
+                account_status: "active",
+                deleted: false,
+              },
+            ]
+          : []
+      );
+      fakeData().approvers = [
+        {
+          id: ACCOUNT_OWNER.userId,
+          tenant_id: FAKE_SECOND_APPROVER.tenant_id,
+          sub: ACCOUNT_OWNER.sub,
+          email: `${ACCOUNT_OWNER.name}@test`,
+          role_name: "super_admin",
+          permissions: ["*"],
+        },
+        FAKE_SECOND_APPROVER,
+      ];
+      return withAccountData(
+        {},
+        () => deleteOwnAccount({ password: undefined, currentCode: undefined }),
+        "sso"
+      );
+    },
+  "POST /api/account/delete — requested (a single sign-on account)": () => {
+    // The account is found, and the request's audit record is written (the data layer answers).
+    rows((sql) =>
+      /from users where cognito_sub/.test(sql)
+        ? [
+            {
+              id: ACCOUNT_OWNER.userId,
+              cognito_sub: ACCOUNT_OWNER.sub,
+              email: `${ACCOUNT_OWNER.name}@test`,
+              email_verified: true,
+              account_status: "active",
+              deleted: false,
+            },
+          ]
+        : []
+    );
+    return withAccountData(
+      {},
+      () => deleteOwnAccount({ password: undefined, currentCode: undefined }),
+      "sso"
+    );
+  },
   "POST /api/auth/mfa/setup — refused (proof needed first)": async () =>
     // A caller who may already have a factor: the set-up asks for the step-up (audit C-3).
     record(await mfaSetupPOST(req("/api/auth/mfa/setup", "POST", ACCOUNT_OWNER))),

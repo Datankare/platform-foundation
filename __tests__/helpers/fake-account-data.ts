@@ -6,7 +6,8 @@
  *   .fakeAccountData(() => mockDb))` runs each statement those paths issue against the
  * FakeDatabase's `users` and `audit_log` rows, through its client — so its injected failures
  * (failReads / failWrites) and its write log apply, in order with writes other modules make
- * through the same FakeDatabase. Any other statement is an error: the real SQL is proved by
+ * through the same FakeDatabase. The two-approver floor's reads find no staff (the floor is proved
+ * on Postgres). Any other statement is an error: the real SQL is proved by
  * __tests__/db/moderation-account-status.db.test.ts, not here.
  */
 
@@ -51,6 +52,18 @@ export function fakeAccountData(db: () => FakeDatabase): Partial<DataModule> {
     let rows: Row[];
 
     if (
+      sql.startsWith("/* eligible-approvers */") ||
+      // 077's readiness before every staff read (R8-B M-1): as 077 makes them, nothing missing.
+      sql.startsWith("/* approver-floor readings */") ||
+      /^(?:savepoint|release savepoint|rollback to savepoint) approver_floor\w*$/.test(
+        sql
+      )
+    ) {
+      // The two-approver floor (TASK-232): no staff in these accounts, so it reads no approver,
+      // takes no lock and lets the change through; the floor itself is proved on Postgres
+      // (__tests__/db/approver-floor.db.test.ts, moderation-account-status.db.test.ts).
+      rows = [];
+    } else if (
       /^select account_status from users where id = \$1::uuid(?: for update)?$/.test(sql)
     ) {
       rows = await run(from("users").select("account_status").eq("id", values[0]));

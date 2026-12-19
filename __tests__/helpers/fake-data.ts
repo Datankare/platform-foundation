@@ -38,6 +38,9 @@ export interface FakeStaffRow {
   email: string | null;
   role_name: string | null;
   permissions: string[];
+  /** Whether 077's erasure_floor_lasting() counts it; absent: as its permissions say (below). */
+  floor_approver?: boolean;
+  floor_operator?: boolean;
 }
 
 /** The second staff account a fake database has unless a test says otherwise. */
@@ -107,7 +110,23 @@ async function query(text: string, values: readonly unknown[] = []) {
   s.statements.push({ sql, values });
   if (sql.startsWith("/* eligible-approvers */")) {
     if (s.approvers === "fail") throw new Error("users is unavailable");
-    return { rows: s.approvers, rowCount: s.approvers.length };
+    // The staff read's floor flags (077's erasure_floor_lasting) for a row a test gives without
+    // them: what its permissions, held with no end date, would make it — the floor refuses a
+    // reading without the flags (R8), so the fake answers them explicitly.
+    const holds = (r: FakeStaffRow, p: string) =>
+      r.permissions.includes("*") || r.permissions.includes(p);
+    const rows = s.approvers.map((r) => ({
+      ...r,
+      floor_approver:
+        r.floor_approver ??
+        (holds(r, "admin_purge_user_data") && holds(r, "can_access_admin")),
+      floor_operator:
+        r.floor_operator ??
+        (holds(r, "admin_purge_user_data") &&
+          holds(r, "can_access_admin") &&
+          holds(r, "platform_operate")),
+    }));
+    return { rows, rowCount: rows.length };
   }
   const rows = s.answer(sql, values) ?? [];
   return { rows, rowCount: rows.length };

@@ -1524,6 +1524,8 @@ dbDescribe(`${SUITE} GET /api/operator/readiness`, () => {
       "sessions",
       "client_secret",
       "dual_control",
+      // The two-approver floor, its own check (TASK-232, review R7-B L-1).
+      "approver_floor",
     ]);
     for (const c of body.checks) {
       expect(c).toEqual({

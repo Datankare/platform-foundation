@@ -253,6 +253,98 @@ describe("disable records the change with its step-up", () => {
 });
 
 // TASK-194 round 1, B1: the step-up other routes reuse (the delegation consent).
+describe("the test double's step-up, as the identity provider's (TASK-232, review A-13)", () => {
+  // Every mock account has a second factor (its token says mfaEnabled: true): a missing code is
+  // refused first, as Cognito refuses it — the deletion route relies on the provider doing so.
+  const mock = () =>
+    jest
+      .requireActual<typeof import("@/platform/auth/mock-provider")>(
+        "@/platform/auth/mock-provider"
+      )
+      .createMockAuthProvider();
+
+  it("a missing code is refused auth.step_up_required, whatever the password", async () => {
+    for (const password of ["pw", "wrong-password"]) {
+      expect(await mock().confirmCurrentFactor(USER, password, null)).toMatchObject({
+        success: false,
+        errorCode: "auth.step_up_required",
+      });
+    }
+  });
+
+  it("with a code: a right password passes, a wrong one or the code 000000 is refused", async () => {
+    expect(await mock().confirmCurrentFactor(USER, "pw", "123456")).toEqual({
+      success: true,
+    });
+    expect(
+      await mock().confirmCurrentFactor(USER, "wrong-password", "123456")
+    ).toMatchObject({
+      errorCode: "auth.invalid_credentials",
+    });
+    expect(await mock().confirmCurrentFactor(USER, "pw", "000000")).toMatchObject({
+      errorCode: "auth.code_invalid",
+    });
+  });
+});
+
+describe("confirmStepUp: a code the provider finds missing is asked for again, not a failed sign-in (review B-9)", () => {
+  it("auth.step_up_required from the provider: refused so, nothing recorded", async () => {
+    provider.confirmCurrentFactor.mockResolvedValue({
+      success: false,
+      error: "a second factor is enrolled: its code is needed",
+      errorCode: "auth.step_up_required",
+    });
+    mockRecordAudit.mockClear();
+    const r = await confirmStepUp({
+      request: await req("/api/account/delete"),
+      caller: { sub: USER },
+      purpose: "account_delete",
+      password: "pw",
+      currentCode: undefined,
+      allowPasswordOnly: true,
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect((await r.response.json()).code).toBe("auth.step_up_required");
+    expect(mockRecordAudit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, "not recorded: refused before any password was tried (R2-B N-9)", 0],
+    [
+      true,
+      "recorded: a password was tried and refused — a linked account's may be wrong",
+      1,
+    ],
+    [undefined, "recorded: the provider did not say (taken as tried)", 1],
+  ] as const)(
+    "auth.step_up_unavailable with passwordTried %s: %s",
+    async (passwordTried, _l, records) => {
+      provider.confirmCurrentFactor.mockResolvedValue({
+        success: false,
+        error: "a federated account has nothing to confirm",
+        errorCode: "auth.step_up_unavailable",
+        ...(passwordTried === undefined ? {} : { passwordTried }),
+      });
+      mockRecordAudit.mockClear();
+      const r = await confirmStepUp({
+        request: await req("/api/account/delete"),
+        caller: { sub: USER },
+        purpose: "account_delete",
+        password: "pw",
+        currentCode: undefined,
+        allowPasswordOnly: true,
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect((await r.response.json()).code).toBe("auth.step_up_unavailable");
+      expect(
+        mockRecordAudit.mock.calls.filter(
+          ([e]) => (e as { action: string }).action === "login_failed"
+        )
+      ).toHaveLength(records);
+    }
+  );
+});
+
 describe("confirmStepUp, reused", () => {
   const caller = { sub: USER };
   const call = async (over: Record<string, unknown>) =>

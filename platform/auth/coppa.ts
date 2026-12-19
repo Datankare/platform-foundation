@@ -18,6 +18,7 @@
 import { withTenantTx } from "@/platform/data";
 import { AuditWriteError, audited } from "@/platform/auth/audit";
 import { logger } from "@/lib/logger";
+import { raiseAlert } from "@/platform/observability/alert";
 import { WRITE_FAILED, logCaught } from "@/platform/observability/caught-error";
 
 export type ParentalConsentStatus = "not_required" | "pending" | "granted" | "denied";
@@ -304,6 +305,7 @@ export async function expireParentalConsent(
   let erased = 0;
   let failed = 0;
   let stopped = false;
+  const floorHeld: string[] = [];
   for (const { id } of rows) {
     if (signal?.aborted) {
       stopped = true;
@@ -315,7 +317,22 @@ export async function expireParentalConsent(
       trigger: "parental_consent_expired",
     });
     if (r.success) erased++;
-    else {
+    else if (r.floor) {
+      // Refused at the two-approver floor (TASK-232, review R6-B N-6): the account approves
+      // erasures and too few others do — an answer, not a store failure, logged at info. Staff are
+      // told once per account a day (below), not on every run while the hand-over is pending
+      // (review R7-B Nit-5); the next run tries again once the permission is handed over.
+      failed++;
+      logger.info(
+        "A child's account past its consent period not erased: the two-approver floor",
+        {
+          userId: id,
+          left: r.floor.left,
+          route: "platform/auth/coppa",
+        }
+      );
+      if (await floorAlertDue(id)) floorHeld.push(id);
+    } else {
       failed++;
       logger.error("A child's account past its consent period could not be erased", {
         userId: id,
@@ -324,5 +341,32 @@ export async function expireParentalConsent(
       });
     }
   }
+  if (floorHeld.length > 0) {
+    raiseAlert({
+      name: "moderation.approver_floor",
+      message: `${floorHeld.length === 1 ? "A child's account" : `${floorHeld.length} children's accounts`} past the consent period not erased: each approves erasures, and too few others do (the two-approver floor). Give the permission to approve erasures — by a role or an entitlement with no end date — to enough others (two when no one else holds it); the consent-expiry job erases them on its next run (docs/runbooks/accounts.md). Said once a day per account, by every server instance together.`,
+      tags: { userIds: floorHeld.slice(0, 10).join(",") },
+      count: floorHeld.length,
+    });
+  }
   return { enabled: true, due: rows.length, erased, failed, stopped, days };
+}
+
+/**
+ * Whether an account the floor kept is due its alert: once a day per account, counted in the
+ * deployment's rate-limit store (Postgres or Redis: shared by every server instance — review
+ * R8-B Nit-3), as DEFAULT_RULES.ALERT_CONSENT_FLOOR. A store that cannot answer alerts anyway (an
+ * alert repeated is better than one lost).
+ */
+async function floorAlertDue(id: string): Promise<boolean> {
+  try {
+    const { getRateLimiter, DEFAULT_RULES } = await import("@/platform/rate-limit");
+    const r = await getRateLimiter().check(
+      `account:${id}`,
+      DEFAULT_RULES.ALERT_CONSENT_FLOOR
+    );
+    return r.allowed;
+  } catch {
+    return true;
+  }
 }

@@ -14,6 +14,11 @@
  * must be a user of the current tenant (ADR-053 D5), a soft-deleted one included.
  */
 
+import {
+  asFloor,
+  floorParams,
+  previewApproverFloor,
+} from "@/platform/admin/erasure-approvers";
 import { shown } from "@/platform/errors/shown-text";
 import { withTenantTx } from "@/platform/data";
 import { findRole } from "@/platform/auth/role-lookup";
@@ -148,6 +153,15 @@ export async function handlePurgeUserData(
   const refused = await checkPurgeUserData(input, admin);
   if (refused) return refused;
   if (!(await targetOf(input.userId))) return notFound();
+  // The two-approver floor (TASK-232): erasing an account that approves erasures may not leave
+  // its tenant fewer than two who can — said before anything runs; the erasure decides again
+  // under the floor's lock (softDeleteUser), and a lost race is answered the same.
+  const floorNow = () =>
+    withTenantTx((tx) => previewApproverFloor(tx, [String(input.userId)]));
+  if (input.dryRun !== true) {
+    const before = await floorNow();
+    if (before) return coded("approvals.approver_floor", floorParams(before));
+  }
 
   const request: PurgeRequest = {
     userId: input.userId,
@@ -167,6 +181,13 @@ export async function handlePurgeUserData(
     },
     async () => {
       purge = await createPlatformPurgePipeline(admin.userId).execute(request);
+      // Refused at the floor in the erasure itself (a race lost): nothing was erased, and the
+      // answer carries the guard's own numbers (review R4-A Nit-2).
+      const refused = purge.steps.find(
+        (s) => s.refusal?.code === "approvals.approver_floor"
+      )?.refusal;
+      if (refused)
+        return coded("approvals.approver_floor", floorParams(asFloor(refused.params)));
       if (purge.status === "failed" && purge.steps.length === 0) {
         // No purge handlers registered.
         return coded("service.unavailable", { service: "gdpr_purge" });

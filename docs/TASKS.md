@@ -7,6 +7,289 @@ Security-specific items live in SECURITY_DEBT.md.
 
 ## Open Items
 
+### TASK-232 — Deleting an account asks for its address and a fresh proof; a single sign-on account's deletion is a request staff carry out
+
+| Field        | Detail                                                                                                     |
+| ------------ | ---------------------------------------------------------------------------------------------------------- |
+| **ID**       | TASK-232                                                                                                   |
+| **Type**     | Security (the account deletion route and dialog), migration 077 (an audit action), runbook                 |
+| **Severity** | High (an app cookie alone deleted the account behind a tick-box; from 56e-3c-1 that deletion is immediate) |
+| **Phase**    | Phase 5                                                                                                    |
+| **Target**   | v6.0.0 (RC)                                                                                                |
+| **Status**   | Built (batch 56e-3c-2); 077 to be applied on the owner's dev/staging project before the build; no setting  |
+| **Logged**   | 2026-11-17 (design 56e-3c-2 approved by the owner 21:14 ET, confirmation edits E1–E9; built 2026-11-20)    |
+
+Batch 56e-3c-2, in both repositories (Playform: its TASK-5034). `POST /api/account/delete` erased
+the account when the body said `{ "confirm": "DELETE" }`, and the account page sent it after a
+tick-box: whoever held the app's cookie — a borrowed laptop left signed in — could erase the
+account in two clicks, and from batch 56e-3c-1 that erasure is immediate. Now the person types the
+address they sign in with, and the route checks that they are present now; a single sign-on
+account, which cannot prove that here, asks and staff confirm.
+
+| Finding (review)                                                                   | Before                         | After                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OD-4, Q9 step-up half, TASK-225's note                                             | A tick-box and the word DELETE | The account's own address typed (`storedEmail` on both sides; `DELETE` only for an account with none: `account.delete_confirm_mismatch`); a password session's password and current code, checked by the provider (`account-delete-route.test.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| TA-c-4, CC2-1 (High)                                                               | —                              | No forced re-authentication of single sign-on (it cannot be checked server-side): an `sso` session's deletion is recorded, 202, audit `account_deletion_requested`, alert `account.deletion_requested`, nothing erased (`account-delete-request.test.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| CC2-2 (High)                                                                       | —                              | No hold proposed by the subject: staff confirm with the person, propose the existing admin erasure (reason `user-request`), a second administrator approves (`docs/runbooks/accounts.md`); the purge, the command bar and the GDPR types change only for the two-approver floor (below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| C1–C7 (confirmation)                                                               | —                              | Path from `session.method`, `requested` declared, fixtures for 202; Playform's moderation journey 5 walks it; no baselines; `allowPasswordOnly` always; codes and texts as listed; platform-paths regenerated; the typed rule `storedEmail` = `storedEmail`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Build review round 2 (A-1–A-20, B-1–B-22)                                          | —                              | One read of how the account signs in for the page, kept current, and a code field the server can ask for; every refusal inside the dialog with focus at the field at fault; deletion's tries in the step-ups' credential bucket; a request recorded and alerted once a day per account (changed in round 3); the runbook finds the person by address; a missing proof is not a failed sign-in; the mock provider refuses a missing code; one send at a time (a double send found by the tests)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Build review round 3 (R2-A N-1–N-13, R2-B M-1, M-2, L-1–L-8, N-1–N-9)              | —                              | The page's re-read after a two-step change tested, and only the latest read shown; every request recorded, the first in 24 hours alerted, one transaction under the account's lock; the deletion's own limit (`ACCOUNT_DELETE`) — typos and requests never spend the credential bucket, counted only before the provider; an approver's own deletion refused when it would leave fewer than two erasure approvers (`account.delete_last_approver`); 077's guards and rollback tested; no promise of a letter to an account with no address; the way on for a provider-only account; errors at the code field and said once; a form for fill-and-submit; the word DELETE passed into its label; a refusal before any password is tried is not a failed sign-in                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Build review round 4 (R3-A L-1–L-6, Nit 1–9; R3-B M-1, L-1–L-6, N-1–N-9)           | —                              | The two-approver floor as one platform rule (the owner's decision of 2026-11-21): one guard on every path that can take an approver away (list below), one deployment-wide lock in a shared deployment, members never locked, counts read again under the lock; an approver's SSO request recorded and alerted, waiting for a hand-over; a refused deletion leaves no record; refusals said once with hints off (a polite live region), focus kept after a request; `passwordTried` tried by default; the evidence tools delivered; 077's test safe when 078 lands                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Build review round 5 (R4-A M-1, M-2, L-1–L-4, Nit 1–7; R4-B M1, M2, L1–L3, N1–N7)  | —                              | One connection per deletion (the attempt written in the erasure's own transaction; any failure but the floor's refusal on file after); ONE count before and after on every path (active tenants only), every active workspace weighed (one with only members too); a member promoted while it leaves read again with its row held; ONE lock order (the floor's, then rows: `withFloorOrder`); an entitlement given again and an overturn that restores a restriction in force are under the floor; members' tests decided by state; the purge answers with the guard's own numbers; another workspace named in the refusal; 077's rollback proven whatever is recorded after it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Round 6 (the owner: no residuals)                                                  | —                              | The floor counts approvers whose approval cannot lapse on its own (role, inherited role, entitlement without an end date): an expiry can no longer take a workspace below two; a catalog change (a group turned on too) always takes the floor's lock; under the lock every counted account is settled (its row held for share), so a member's deletion under way — one a catalog change just made an approver — finishes before anyone counts it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Build review round 7 (R6-A M-1–M-3, L-1, Nit 1–2; R6-B M-1, L-1–L-4, N-1–N-6)      | —                              | One lock order with catalog rows too (`catalogTx` and the entitlements route take the floor's lock first); the floor's reads across tenants on the request's own connection (077's definer functions) — no second pooled connection in either mode; an operator counted by what it holds with no end date; operator readiness reports the floor by the floor's count; tests through every real entry point; a repeated refusal said once; the hand-over asks for a permission with no end date                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Build review round 8 (R7-A M-1, M-2, L-1–L-3, Nit 1–3; R7-B M-1, L-1–L-3, N-1–N-7) | —                              | 077's readings across tenants narrowed: counts only (per other workspace, its lasting approvers and operators), the settle holds only other workspaces' lasting operators, both refused unless the caller holds the floor's deployment lock, no arguments; one counting rule (`erasure_floor_effective()`, used by the staff read and 077 alike); every grant but the owner's and app_tenant's revoked; a fingerprint readiness (`erasure_floor_missing()`) the floor and readiness fail closed on; the readiness line in the floor's own words; the chaos race committed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Build review round 9 (R8-A M-1, M-2, L-1–L-4, Nit-1; R8-B M-1, L-1–L-3, N-1–N-6)   | —                              | 077's readings read only the accounts holding one of the floor's three permissions (an index on `user_entitlements`; at 200 000 members elsewhere the counts and settle answer in about 30 ms, the staff read in about 75 ms against the base's 8.8 s — approver-floor-scale); who counts decided once, in 077 (`erasure_floor_lasting()`, returned by the staff read as two flags; TypeScript never decides it again); every staff read refuses, in every mode, when 077's functions are not as it makes them; pasting 077 again resets their owner and grants (the fingerprint includes the owner); the lock check's pid, the settle's active workspaces and the readiness's owner check tested; the consent expiry's alert once a day per account across instances; readiness's unknown floor in its own words; the chaos race at exactly two, operators across workspaces                                                                                                                                                                                                                                                                                                                         |
+| Build review round 10 (R9-B M-1, L-1–L-3, Nit-1–Nit-6)                             | —                              | The scale tests in the serial pass and bounded by the work done, not the clock (EXPLAIN ANALYZE BUFFERS: 077's counts and settle touch under a tenth of users' pages at 200 000 members elsewhere, the staff read reads users by its key and touches under half of them; the base's read has no statement timeout); a real full scan found and fixed on the way — 077's granting-role branch (`role_id in (…)`) was a hash join over every account, now read through `idx_users_role_id`; the job queue's 600 000-row test moved to the serial pass too, and `db-suite-hygiene` refuses a write at scale in a parallel pass (D-19); what a build without 077 refuses said whole — members' changes too, every self-deletion a 503 — in 077's header, the guide, the procedure, the readiness line, the alert, RELEASE_NOTES, ADR-057 and Playform's guide, and an erasure refused for it says so; the consent floor's dedupe fail-open and one-day window tested; R9-RESULT repaired; comments and prose at 100 characters; the owner's checks read 077's index (`idx_user_entitlements_group`, the table's naming; R9's name dropped by 077 and the rollback); the chaos header says what it asserts |
+| Round 10b (BRIEF-R10B: B-19, R3-A Nit-8, R4-B N1, R7-B Nit-6, R8-A L-4)            | —                              | Each of the five proved from both sides (the test as it is now fails on a mutant, as it was passes): step 5 of the moderation walk adds a refusal at 1280 px and the success at 390 px; the walk, run whole on a production build, was red since round 4 — it asserted a description the field had stopped giving, and axe (critical) refused the field's `aria-errormessage`, which named a line no reader is told of: a form that says a field's error names its live region now (`Field`'s `errorMessage`, required with `announce={false}`), and the walk and Journey A assert the error message; the 077 rollback proofs run with a later migration recorded; the pool-of-one make-admin changes an approver's role, so it takes the floor's lock (a member's promotion never did); the chaos suite forces the settle's race (D's operator's deletion held open while A's approver leaves)                                                                                                                                                                                                                                                                                                       |
+| Round 10c (R10-A L-1–L-3, Nit-1, Nit-2; R10-B L-1, L-2, Nit-1, Nit-2)              | —                              | Each of the nine fixed with a test that fails without it: an approver's hand-over request alerted even with a request already in the window (unit and Postgres); what a build without 077 refuses derived from the code (`FLOOR_READINGS_PATHS`, held by `floor-readings-refused.test.ts` against the callers the compiler finds), a reviewer's overturn that restores an earlier standing included; the scale test's plan bounds read 077's own statements (auto_explain, nested statements); hand-broken comment and prose paragraphs re-flowed and refused by `width-check`; the commit message and this entry say what changes in the soft delete, the purge, the command bar and the GDPR types (`msg-check` refuses an unchanged claim about a file the diff touches); the completeness table names each fix's function and test (`result-check`)                                                                                                                                                                                                                                                                                                                                               |
+
+**The two-approver floor's paths** (each calls `keepApproverFloor` —
+`platform/admin/erasure-approvers.ts` — in the transaction that makes the change; named by function,
+not line, so they stay right as the files change; one lock order everywhere: the floor's lock, then
+catalog rows, then account rows):
+
+| Path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Where                                                                                                                                                                                       | Refusal                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| An account's own deletion (password), and every erasure: the admin erasure (`platform/gdpr/account-erasure.ts` `AccountErasureHandler.execute`), a consent's expiry (`platform/auth/coppa.ts` `expireParentalConsent`)                                                                                                                                                                                                                                                                               | `platform/auth/gdpr-deletion.ts` `softDeleteUser`; first read `app/api/account/delete/route.ts` `POST` (`previewApproverFloor`), `app/api/admin/ai/handlers/purge.ts` `handlePurgeUserData` | `account.delete_last_approver`; `approvals.approver_floor`; a consent expiry: logged as the floor's refusal, alert `moderation.approver_floor` |
+| A single sign-on approver's deletion request                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `app/api/account/delete/route.ts` `POST` (`requestDeletion`)                                                                                                                                | none: recorded and alerted with `handover`                                                                                                     |
+| A role change: the Users screen (`app/api/admin/users/route.ts` `PATCH`), `change_user_role` (`app/api/admin/ai/handlers/roles.ts` `handleChangeUserRole`), an operator's "make admin" (`platform/tenancy/admin.ts` `makeTenantAdmin`, in `withFloorOrder`)                                                                                                                                                                                                                                          | `platform/auth/role-assignment.ts` `assignUserRole` (in `withFloorOrder`)                                                                                                                   | `approvals.approver_floor`                                                                                                                     |
+| A role's permissions added or removed; a role deleted                                                                                                                                                                                                                                                                                                                                                                                                                                                | `app/api/admin/ai/handlers/roles.ts` `handleAssignPermissions`, `handleDeleteRole` (`underApproverFloor`; `catalogTx` takes the floor's lock before the role's row)                         | `approvals.approver_floor`                                                                                                                     |
+| An entitlement group turned on or off                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `app/api/admin/ai/handlers/entitlements.ts` `handleSetEntitlementGroupActive`; `app/api/admin/entitlements/route.ts` `PATCH` (each takes the floor's lock before the group's row)           | `approvals.approver_floor`                                                                                                                     |
+| An entitlement revoked; an entitlement given again (its expiry overwritten, a past or earlier one included)                                                                                                                                                                                                                                                                                                                                                                                          | `platform/auth/entitlements.ts` `revokeEntitlement`, `grantEntitlement`                                                                                                                     | `approvals.approver_floor`                                                                                                                     |
+| A suspension, restriction or ban by the moderation agent                                                                                                                                                                                                                                                                                                                                                                                                                                             | `platform/moderation/sentinel.ts` `updateUserStatus`                                                                                                                                        | not applied; alert `moderation.approver_floor`                                                                                                 |
+| An overturn that restores a restriction or suspension still in force (an ended suspension counted as good standing)                                                                                                                                                                                                                                                                                                                                                                                  | `platform/moderation/review-service.ts` `restoreAccountStatus` (in `withFloorOrder`)                                                                                                        | not applied; the review stays open                                                                                                             |
+| A ban carried to a verified address                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `platform/auth/email-verification.ts` `recordAddress`                                                                                                                                       | not carried; alert `moderation.approver_floor`                                                                                                 |
+| A tenant suspended; a tenant deleted (shared: its operators stop acting)                                                                                                                                                                                                                                                                                                                                                                                                                             | `platform/tenancy/admin.ts` `suspendTenant` (`atTheFloor`), `decideTenantDeletion`                                                                                                          | `approvals.approver_floor`                                                                                                                     |
+| Checked and not a path: a lapsed restriction lifted (`account-status-guard.ts`), an identity re-linked (`identity-relink.ts`; a stray merged is a default-role account), a profile edit, a new entitlement granted with no earlier holding — none can take an approver away. An entitlement lapsing by its expiry writes nothing, and cannot breach the floor: an approval with an end date is never counted (round 6), and operator readiness names a workspace whose count rests on one (round 7). |                                                                                                                                                                                             |                                                                                                                                                |
+
+**Design check**
+
+- **Reach:** the account deletion route (typed check, step-up, the request path), two platform
+  error codes (`account.delete_confirm_mismatch`, `account.delete_last_approver`: registry, refusal
+  kind, message, generated `API_ERRORS.md`), one rate rule (`ACCOUNT_DELETE`; ADR-052 D6 and the
+  rate-limit README), the request's record (`platform/auth/deletion-request.ts`), dual control's
+  approvers kept (`platform/admin/erasure-approvers.ts`, the two-approver floor on every path, table
+  above), one audit action (`account_deletion_requested`, migration 077 and its optional rollback,
+  the replay's audit-action check moved after the late migrations; its details `via`), the account
+  page's delete dialog (`components/account/DeleteAccount.tsx`) and the page's one read of how the
+  account signs in, shared with "Sign-in and security"; `confirmStepUp` (a proof the provider finds
+  missing is asked for again, not recorded as a failed sign-in); the mock provider (refuses a
+  missing code, as Cognito); the catalogue's dialog texts, route fixtures, the irreversible-routes
+  register's reason, the moderation journey's step 5 in both repositories, ADR-057's step-up
+  paragraph, the integration guide, the migration guide's §3 row, release notes, a new runbook.
+- **Races:** the step-up is checked by the provider at the moment of the request and kept
+  nowhere; two deletions at once are two step-ups and two calls of the idempotent soft delete (an
+  erased account answers `account.not_found`); two requests at the same moment are serialised by
+  the account's advisory lock — both recorded, exactly one alerted (review R2-B L-1); two approvers
+  deleting themselves at once are serialised by the tenant's lock in the transaction that closes
+  the account — the second counts the first as gone and is refused; in a shared deployment one
+  deployment-wide lock serialises approvers of different tenants, and a demotion, suspension or
+  entitlement change waits on the same lock (R2-B L-8, R3-B M-1, L-1;
+  `__tests__/db/approver-floor.db.test.ts`, races held open, never timed); one lock order — the
+  floor's lock, then rows — so an approver's erasure and a demotion of the same account end in
+  clean answers, never a deadlock (R4-A L-3, R4-B L-2); a member promoted while its deletion runs
+  is read again with its row held, and then takes the floor's lock (R4-A L-1); each deletion uses
+  one request connection, also at `DATABASE_POOL_MAX=1` (R4-A M-1, R4-B M1;
+  `__tests__/db/erasure-one-connection.db.test.ts`); the page shows only its latest read of how the
+  account signs in (R2-A N-11); the dialog sends one request at a time, also when Enter and a
+  click arrive together.
+- **Dependencies down:** without 077 (or with one of its functions not as it makes them) who
+  approves cannot be read, so (reviews R9-B L-1, R10-B Nit-2) every change the two-approver floor
+  guards is refused, members' too, nothing written: every account's own deletion (each answers 503,
+  password and single sign-on alike; a request records nothing); every role change (the Users
+  screen, the command bar, an operator's make-admin); every suspension and ban (the moderation
+  agent's, a ban carried to a new address); every reviewer's overturn that restores an earlier
+  standing (a restriction in force among them); every entitlement grant and revocation; every role,
+  permission and entitlement-group change in the catalog; every tenant suspension and deletion;
+  every erasure (an administrator's, the command bar's purge, a child's past its consent period);
+  every dual-controlled request; and readiness reports dual control unknown and the floor not ready;
+  every account's own deletion answers 503 (service `accounts`) before any proof is asked or request
+  recorded — so 077 is applied before the build; the provider down — the coded answer of
+  `callAuthProvider`, nothing erased; the audit log down — the request path answers 503 (service
+  `audit`) and nothing is requested; the request's count unreadable — the same: 503, nothing
+  requested (never a request without its record); who could approve an erasure unreadable — 503
+  (service `accounts`), nothing asked or deleted; the security read down — the dialog asks for a
+  password and a code and says that a provider-only account leaves the password empty, and the
+  server decides the path from the session anyway.
+- **Round 10 (review R9-B):** the scale bound is the work a reading does, read from its own
+  `EXPLAIN (ANALYZE, BUFFERS)` — buffers touched (a function's inner statements included) against
+  the pages of users, rows of users read, how users is read — planned on statistics from every
+  row (D-15), with one wall-clock ceiling as a backstop; the transaction's `pg_stat_get_xact_*`
+  counts were rejected: an index-only scan of all-visible pages counts nothing there (the base's
+  read measured 0). Both from PostgreSQL's documentation: "Using EXPLAIN" (the BUFFERS option; a
+  node's buffers include its children's) and "Index-Only Scans and Covering Indexes" (no heap visit
+  for an all-visible page). The measure found 077's granting-role branch scanning every account (a
+  hash join); it now reads the roles' holders by `idx_users_role_id` (`= any (array(…))`). The
+  settle's `id in (…)` and the staff read's join were measured keyed already and are left as R9 had
+  them. Writing 200 000 (and the job queue's 600 000) rows slows every suite beside them: both scale
+  suites run in the serial pass, and `db-suite-hygiene` (D-19) refuses an insert at scale in a
+  parallel pass. A build without 077 refuses every change the floor guards, members' too, since the
+  floor reads staff before it knows whether the change touches an approver: every text that says
+  what fails without 077 says that, and an erasure refused for it says so in its own words
+  (`FLOOR_READINGS_UNREADABLE`), never a generic write failure.
+- **Round 10b (BRIEF-R10B):** a test-only fix is proved by a mutant, or a recorded state, that the
+  test as it is now catches and the test as it was misses; the without-fix runner runs both
+  (`two`). The moderation walk on a production build found two defects of its own: the mismatch
+  was asserted as the address's description, which the field stopped giving in round 4 (R3-B
+  L-4), and axe refused the field's `aria-errormessage` (aria-valid-attr-value, critical): it named
+  the visible line, which no reader is told of, while the dialog's live region said the words. A
+  field whose form says its errors (`announce={false}`) now takes `errorMessage`, the id of that
+  live region, as its `aria-errormessage` — one node is both what is said and what is named, so it
+  is still said once; the type requires it, so no form can name a silent line again. A
+  promotion of a member never takes the floor's lock (it cannot lower a count), so the queue test's
+  make-admin now changes the role of an approver, which does.
+- **Round 10c (BRIEF-R10C):** what a build without 077 refuses is one constant
+  (`FLOOR_READINGS_PATHS` in `platform/admin/eligible-approvers.ts`), its paths derived from the
+  code: every function that reaches the floor's readings (`keepApproverFloor`, `withFloorOrder`,
+  `previewApproverFloor`, `underApproverFloor`, the staff reads) is mapped to a path, and a new
+  caller fails `floor-readings-refused.test.ts` until it is placed; every text says the constant's
+  sentence whole. The moderation agent never sets a restriction (`consequenceToStatus` gives warned,
+  suspended or banned), so a restriction reaches the floor only through a reviewer's overturn
+  (`restoreAccountStatus`). An approver's hand-over request is alerted whatever came before it in
+  the window (`options.handover === true ||`), now pinned by a test on each side.
+- **Erasure leftovers:** what an erasure leaves behind is as before (`platform/auth/user-data.ts` is
+  not changed) — a password account's deletion runs the soft delete, which now keeps the
+  two-approver floor and records its attempt in its own transaction, and the purge (the admin
+  erasure, the command bar's `purge_user_data`, `hard-purge.ts` and `account-erasure.ts`, with the
+  GDPR types' `PurgeStepRefused`) gains only the floor's refusal; a request writes one audit record
+  about the account, which the erasure already covers (a record targeting it) when staff erase the
+  account.
+- **Screens × responses:** the dialog shows every answer: 200 (the page's "deleted"), 202 (the
+  request said, staff write first — or contact support, for an account with no address — and the
+  section then says it was asked), `account.delete_confirm_mismatch` at the address,
+  `auth.step_up_required` at the password in the deletion's own words (the code field shown if it
+  was hidden), `auth.step_up_unavailable` as "sign in again with your provider", the provider's,
+  the limit's and the audit's refusals in the dialog in their words — focus kept in the dialog;
+  only a refusal that ends the session closes it (`your-data-delete.test.tsx`).
+- **Journeys touched:** the account page's deletion (Playform's and the platform's moderation
+  journey 5 at 390 and 1280 px, axe at every state); the screens journey's dialog (its two
+  consequence sentences kept).
+- **Weakens a tenant's protection?** No: no check is removed — rate limits (the deletion's own
+  added), CSRF, the session and the permission are kept, and the dual-controlled admin erasure gains
+  the two-approver floor; the deletion only gains checks.
+- _Credits._ NIST SP 800-63B, "Digital Identity Guidelines: Authentication and Lifecycle
+  Management" (P. Grassi et al., NIST), reauthentication before a sensitive action; OpenID
+  Connect Core 1.0 (N. Sakimura et al.), `prompt` and `auth_time`, and Amazon Cognito Developer
+  Guide, "The redirect and authorization endpoint" and "Using the ID token" (AWS) — read to
+  establish why a forced re-authentication through the hosted endpoint cannot be verified here
+  (review CC2-1).
+
+**Threat model**
+
+- **Boundary:** who may erase an account: its owner, present now, not whoever holds its session.
+- **Actors that exist today:** anyone at a browser left signed in to the app (a shared or borrowed
+  computer); anyone who has copied the app's session cookie; the account's owner.
+- **Bypasses:** the typed address is no proof — whoever holds the session can read the address (the
+  session read, the page); it only stops a slip and a wrong account. The step-up is the one proof:
+  the cookie alone gets `auth.step_up_required`; a wrong password or code is the provider's refusal,
+  a failed sign-in counted towards the provider's lockout and towards the credential bucket every
+  step-up shares (ten tries in 15 minutes per identity, with the MFA routes and the agent consent —
+  counted only for a request that goes on to the provider: an export, an address typo or a request
+  never uses it up, so a cookie holder cannot spend the owner's two-step changes with mismatches;
+  those are counted in the deletion's own limit, ten an hour, review R2-B L-7); a body cannot choose
+  the request path or skip the step-up (the path is the session's); a single sign-on session can
+  only ask — staff write to the address of record before anything is erased, and a second
+  administrator approves. A browser that has saved the password of an account without two-step
+  verification fills it in for whoever is at it: that is the same as knowing the password, the
+  platform cannot tell the difference, and two-step verification (a code from another device) is
+  what covers it — nothing here claims more. A staff account deleting itself cannot leave erasures
+  without their two approvers: it is refused while its going would leave fewer than two
+  (`account.delete_last_approver` — hand the role over first; review R2-B L-8, the strict rule of
+  2026-11-07 kept), and since round 4 no path the application has can leave a tenant below two
+  — the two-approver floor, above and ADR-057, counted by approvals that cannot lapse on their own,
+  so an expiry cannot breach it either, and a catalog change serialised with a deletion under way
+  (round 6); by design, the SQL Editor bypasses the application. Round 10 adds no boundary and no
+  actor: 077's index renamed (`idx_user_entitlements_group`) and R9's name dropped are the owner's
+  paste of 077, the only actor that applies a migration; the new texts say what is refused, to the
+  operator (alert, readiness) and the owner (guide, procedure); the erasure's new refusal text is
+  the erasure result's, read on the admin console, and carries no store's text (R-77). Round 10b
+  adds none either: which node a field's error is named by (the live region that says it) is
+  screen-reader wiring in the person's own browser; the rest is tests. Round 10c adds none: tests,
+  texts, the scale test's measure and the checks' rules.
+- **Forgeries:** the typed address is compared with the session's own address, never one the
+  body names; the proof is made by the provider in the same request and kept nowhere, so it cannot
+  be replayed or moved to another session; a request names only the session's own account.
+- **Legitimate flows:** a password account with or without two-step verification deletes itself in
+  one dialog; an account with no address types `DELETE`; a single sign-on account asks and is
+  answered by staff (every request recorded, the first in 24 hours alerted — a repeat after a closed
+  case is a new case; an account with no address is told before it sends to confirm with support); a
+  person who mistypes is told so and tries again; a person who just turned two-step verification on
+  is asked for the code.
+- **Agreed before code:** the design approved by the owner on 2026-11-17 (21:14 ET), with the
+  confirmation review's edits E1–E9; the owner's decision on Q9 (22:59 ET): a single sign-on
+  account's deletion is a recorded request, staff confirm, a second approver erases.
+
+**Self-review**
+
+- **Consumers checked:** every caller of `/api/account/delete` (the account page's dialog; the role
+  matrix, irreversible-routes, external-erasure and module-manifest guards; both moderation
+  journeys; the screens journey); `confirmStepUp`'s other callers (the MFA routes), whose only
+  change is that a proof the provider finds missing, or a refusal made before any password is tried,
+  is no longer a failed sign-in (`mfa-step-up`, `cognito-step-up`); the route fixtures regenerated
+  from the real handler; `storedEmail`'s other callers (`email-verification.ts`, which now carries a
+  ban under the floor, and `user-provisioning.ts`, where it is defined); the refusal-coverage guard
+  over the new code.
+- **Hostile re-read:** each refusal re-checked to change nothing (no erasure, no provider call
+  before the typed check, no audit record) — including a wrong address with a wrong password, an
+  extra body key, a role without the permission, a `migrated` session (stepped up, never a request)
+  and an SSO session sending a password (still only a request); every case named in
+  account-delete-route, account-delete-request and your-data-delete fails with its fix taken out
+  (the without-fix runner). Two independent build reviews (A: 20 findings, B: 22) — every one fixed
+  in round 2, the PL e2e `/api/health` failure (no model key in the local run) excepted by the
+  owner's standing decision; review B-22's dedicated audit action is migration 077. Two more
+  independent reviews of round 2 (R2-A: 13 findings, R2-B: 19) — every one fixed in round 3, each
+  with a test that fails without it (the without-fix runner). The single sign-on request is walked
+  in no browser here (the test double has password accounts only): its live check is the owner's
+  step on dev. Rounds 4–9 each fixed every finding of two independent reviews (R3-A/B to R8-A/B),
+  each fix with a test that fails without it.
+- **Round 10 (review R9-B: M-1, L-1–L-3, Nit-1–Nit-6):** consumers of what changed checked —
+  `FLOOR_READINGS_REFUSED` (the alert, `FloorReadingsMissing`'s message; the readiness line and
+  the texts say the same, each held by a test), `failure()`'s callers (every erasure step: a
+  `FloorReadingsMissing` is now its own words), the serial pass (`npm run test:db-serial`, CI's
+  serial step in both repositories, `scripts/test-db.sh`), `jobs.db.test.ts` (findings 5 and 6
+  moved whole), `platform-paths.json`; hostile re-read — the measure itself proved by mutation
+  (077's old role branch fails both scale tests; the base's read must read every account or the
+  test fails), each text's case taken out by the without-fix runner, the procedure replayed on a
+  fresh database (`procedure-replay.py`: base develop through 076, then §2 in order — pre-check,
+  077, check, 077 again, rollback, its check, re-landing pre-check, 077, check — every answer the
+  row PROCEDURE prints). Completeness (the owner's rule of 2026-12-17): every earlier finding fixed
+  in a document, header or comment held by `__tests__/account-deletion-docs.test.ts`; the commit
+  message checked for counts that go stale (`msg-check.py`); the shipped evidence checked against
+  the tools run (`evidence-check.py`); the declared step-up answer type-checked (R3-A Nit-9);
+  "make admin" in the pool-of-one suite no longer suspends its own workspace first and must
+  succeed (round 10b: it still promoted a member, which never takes the floor's lock); the chaos
+  race proved to catch a floor of one; a comment paragraph broken by hand (one word on a line)
+  refused by `width-check`.
+  The repository-wide guard run caught two of round 10's own: `readiness-floor.test.ts` read files
+  untagged (now `@not-guard`, `guard-self-tests`) and the D-19 fixture held escaped template
+  placeholders (now built by `ph`, `source-hygiene`).
+- **Round 10b (BRIEF-R10B: B-19, R3-A Nit-8, R4-B N1, R7-B Nit-6, R8-A L-4):** each proved from
+  both sides by the without-fix runner — B-19 by three product mutants on production builds (the
+  dialog wider than a phone once its fields hold input, a refusal wider than the window at
+  1280 px, the deleted page wider than a phone), each failing the walk at its sideways check and
+  passing the walk as it was; R3-A Nit-8 and R4-B N1 by 078 recorded through TENANCY_OPERATIONS'
+  documented block and a rollback that leaves one reading behind (round 4's early return green,
+  the test red; with 078 recorded the test is green on the real rollback); R7-B Nit-6 by R6's
+  second pooled owner connection put back in make-admin's locked step (rounds 9's and 10's queue
+  tests green — their make-admin never took the lock — the test red on a pool of one: the pool's
+  connect timeout); R8-A L-4 by a settle that holds nothing (the timed chaos rounds green, the
+  forced race red in all five rounds, A left at one). Consumers of `Field`'s new prop: its one
+  form (the deletion dialog) and the shared UI tests; the PL e2e-live Journey A step had the same
+  stale description assertion and now asserts the error message. The full moderation walk ran on
+  both repositories' final trees.
+- **Round 10c (BRIEF-R10C: R10-A L-1–L-3, Nit-1, Nit-2; R10-B L-1, L-2, Nit-1, Nit-2):** each proved
+  from both sides by the without-fix runner — the hand-over alert by dropping
+  `options.handover === true ||` (the new unit and Postgres cases red, round 10's green); the
+  floor-readings list by an unplaced caller and by round 10's sentence; the scale test's plan bounds
+  (buffers set aside) by 077 pasted with users read through a cast (`role_id::text`) — round 10's
+  plan bounds pass it, the new ones fail it; `width-check`, `msg-check`, `result-check` and
+  `procedure-check` by round 10's own defects (each new rule's self-test, and the runner's cases).
+  Consumers checked: the readiness line, the alert's remedy and the 077 texts read the one constant;
+  the runner's cases whose old text a re-flow moved were re-pointed. The new test file is listed in
+  `platform/modules/platform-paths.json` (`module-manifest.cjs --write-platform-paths`; the
+  proof's own run found it missing, and the light gates now run `module-manifest.cjs --check`).
+
 ### TASK-230 — An agent trajectory's steps are rows; the stored steps converted, never cleared; every rule of them kept by the database
 
 | Field        | Detail                                                                                                        |
@@ -527,6 +810,7 @@ codes live in the open form's state only, cleared on close.
 - **Hostile re-read:** a failed read is never shown as "off" or as empty; the export is never
   saved in part; Cancel and Escape send nothing (e2e counts requests); nothing in storage.
 - **Not done here:** a step-up on deletion (owner question 2 notes the route takes none today).
+  Done since in TASK-232 (2026-11-20): the address typed, and the password and code checked.
 
 ### TASK-224 — The signed-in app on shared parts: one header and frame, error and not-found pages, the assistant's answers formatted and kept, the translate screen's words and roles, the decisions' reasons, sign-in back to the page asked for
 

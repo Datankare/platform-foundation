@@ -28,6 +28,37 @@ Editor ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md) §1 step 2 lists each wit
 `REFRESH_COOKIE_KEY` for 30 days more), then the code. Consumer steps: §1b, the twelve "Release
 candidate" rows.
 
+- **Deleting an account asks for its address and a fresh proof (TASK-232; migration 077, applied
+  before the build: the audit action `account_deletion_requested`).** The account page's **Delete my
+  account** asks the person to type the address they sign in with (the field starts empty; the
+  dialog does not show it) and, for a password account, their password and — when two-step
+  verification is on — the current code, which the identity provider checks at that moment; a wrong
+  proof is a failed sign-in and changes nothing. A single sign-on account cannot prove itself this
+  way, so its deletion is recorded as a request (`account.deletion_requested`) that staff confirm
+  with the person and carry out through the dual-controlled admin erasure
+  ([runbooks/accounts](runbooks/accounts.md)): every request is recorded, the first of an account in
+  24 hours is alerted. The deletion has its own limit (`ACCOUNT_DELETE`, ten an hour per account),
+  and a password check also counts in the credential bucket the other step-ups use — an address typo
+  or a request never does. The two-approver floor (ADR-057): nothing the application does may leave
+  a workspace with fewer than two people who can approve an erasure — an approver's own deletion
+  (`account.delete_last_approver`), a role change, a permission or entitlement removed (or given
+  again with an earlier expiry), a suspension or ban, an overturn that restores a restriction in
+  force, an erasure, a workspace suspended or deleted (`approvals.approver_floor`; both name the
+  workspace when it is another); an account deletion uses one database connection, also at
+  `DATABASE_POOL_MAX=1` and in a shared deployment (077 adds the floor's readings: per other active
+  workspace its id and two counts, for a transaction holding the floor's lock, run by `app_tenant`
+  alone; who counts decided once, in 077; every staff read refuses while 077's functions are not as
+  it made them, so every change the floor guards, members' own deletions included, and every
+  dual-controlled request is refused until 077 is pasted again — ADR-053 A13); the floor counts only
+  approvals that cannot lapse on their own (a role, an entitlement without an end date), so an
+  expiry cannot take a workspace below two, and a catalog change always takes the floor's lock; a
+  single sign-on approver's deletion request is recorded and alerted, waiting for a hand-over.
+  Consumer changes: a client of your own that sent `{ "confirm": "DELETE" }` to
+  `POST /api/account/delete` sends the address and the proof; a step-up whose code the provider
+  finds missing is no longer recorded as a failed sign-in, nor is one the provider makes before
+  trying any password (`passwordTried: false`); the mock provider now refuses a step-up without a
+  code, as Cognito does for an account with a second factor
+  ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md) §3).
 - **An agent run's steps are rows (TASK-230, ADR-059; migration 076).** Each step of a
   trajectory is a row of `agent_trajectory_steps`; an append inserts one row and reads no other
   step, a reader reads one segment in one statement, and the database keeps every rule for every

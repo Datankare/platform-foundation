@@ -27,6 +27,8 @@
  * @module platform/moderation
  */
 
+import { raiseAlert } from "@/platform/observability/alert";
+import { isFloorRefusal, keepApproverFloor } from "@/platform/admin/erasure-approvers";
 import { endSubjectSessions } from "@/platform/auth/session-revocation";
 import { NO_GUEST_STATUSES } from "@/platform/auth/restricted-marker";
 import {
@@ -559,10 +561,14 @@ async function updateUserStatus(
         : null;
     const ban = consequence === "ban";
 
-    // A field this consequence does not set keeps its value.
-    const updated = await withTenantTx((tx) =>
-      tx.query<{ cognito_sub: string | null }>(
-        `update users set
+    // A field this consequence does not set keeps its value. A suspension, restriction or ban
+    // takes an approver away: under the two-approver floor (TASK-232) — refused, nothing changes.
+    const leaves =
+      newStatus === "restricted" || newStatus === "suspended" || newStatus === "banned";
+    const updated = await withTenantTx((tx) => {
+      const write = () =>
+        tx.query<{ cognito_sub: string | null }>(
+          `update users set
             account_status = $2::account_status,
             status_changed_by = $3,
             status_changed_at = now(),
@@ -572,18 +578,21 @@ async function updateUserStatus(
             ban_note = case when $5::boolean then $6::jsonb else ban_note end
           where id = $1::uuid
           returning cognito_sub`,
-        [
-          userId,
-          newStatus,
-          agentId,
-          suspendedUntil?.toISOString() ?? null,
-          ban,
-          // The platform's note on the ban: the catalog's key (TASK-209: it was English in
-          // ban_reason, which is for what a person wrote).
-          JSON.stringify(BAN_STRIKE_THRESHOLD),
-        ]
-      )
-    );
+          [
+            userId,
+            newStatus,
+            agentId,
+            suspendedUntil?.toISOString() ?? null,
+            ban,
+            // The platform's note on the ban: the catalog's key (TASK-209: it was English in
+            // ban_reason, which is for what a person wrote).
+            JSON.stringify(BAN_STRIKE_THRESHOLD),
+          ]
+        );
+      return leaves
+        ? keepApproverFloor(tx, { affected: [userId], how: "leaves" }, write)
+        : write();
+    });
     // A suspended or banned account's remembered token verifications go at once, everywhere
     // (platform/auth/token-verification.ts). Keyed by the token's subject — the account's
     // users.cognito_sub, which differs from its id for an account re-linked to a new identity
@@ -596,6 +605,22 @@ async function updateUserStatus(
         await endSubjectSessions(row.cognito_sub ?? userId, "account_restricted");
     }
   } catch (err) {
+    if (isFloorRefusal(err)) {
+      // Not applied: staff decide (the account approves erasures, and too few others do).
+      logger.warn("Sentinel: consequence not applied at the two-approver floor", {
+        userId,
+        newStatus,
+        left: err.left,
+        route: "platform/moderation/sentinel",
+      });
+      raiseAlert({
+        name: "moderation.approver_floor",
+        message:
+          "An automatic consequence was not applied: the account approves erasures, and too few others do (the two-approver floor). Give the permission to approve erasures — by a role or an entitlement with no end date — to enough others (two when no one else holds it), then apply it by hand (docs/runbooks/accounts.md).",
+        tags: { userId, newStatus },
+      });
+      throw err;
+    }
     logger.error("Sentinel: user status update failed", {
       userId,
       newStatus,

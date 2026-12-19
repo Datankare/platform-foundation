@@ -935,7 +935,87 @@ describe("DetailPanel and Field", () => {
       </Field>
     );
     expect(input).toHaveAttribute("aria-invalid", "true");
-    expect(input).toHaveAccessibleDescription("At least 3 characters. Too short.");
+    // The error first, then the help (TASK-232, review R3-B N-8).
+    expect(input).toHaveAccessibleDescription("Too short. At least 3 characters.");
     expect(screen.getByRole("alert")).toHaveTextContent("Too short.");
+  });
+
+  it("a field whose form announces its errors: the error is its aria-errormessage, and joins its description once focus has left it (review R4-A Nit-7)", () => {
+    render(
+      <>
+        <Field
+          label="Address"
+          help="As you signed up."
+          error="Not your address."
+          announce={false}
+          errorMessage="form-live"
+        >
+          {(control) => <TextInput {...control} />}
+        </Field>
+        <div id="form-live" aria-live="polite">
+          <span>Not your address.</span>
+        </div>
+        <button type="button">Next</button>
+      </>
+    );
+    const input = screen.getByRole("textbox", { name: "Address" });
+    // Said once by the form's own live region: not an alert, not described yet.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(input).toHaveAccessibleDescription("As you signed up.");
+    expect(input).toHaveAttribute("aria-errormessage", "form-live");
+    input.focus();
+    fireEvent.blur(input);
+    // Back at the field later, a reader without aria-errormessage still gives the reason.
+    expect(input).toHaveAccessibleDescription("Not your address. As you signed up.");
+  });
+
+  it("a field whose form announces its errors names the form's live region as its error message — never the silent line, which no reader is told of (axe aria-valid-attr-value; round 10b)", () => {
+    render(
+      <>
+        <Field
+          label="Address"
+          error="Not your address."
+          announce={false}
+          errorMessage="live"
+        >
+          {(control) => <TextInput {...control} />}
+        </Field>
+        <div id="live" aria-live="polite">
+          <span>Not your address.</span>
+        </div>
+      </>
+    );
+    const input = screen.getByRole("textbox", { name: "Address" });
+    const target = document.getElementById(input.getAttribute("aria-errormessage") ?? "");
+    // What axe asks of an aria-errormessage: a live region, an alert, or a description.
+    expect(target).toHaveAttribute("aria-live", "polite");
+    expect(target).toHaveTextContent("Not your address.");
+    expect(input).toHaveAccessibleErrorMessage("Not your address.");
+  });
+
+  it("the same refusal again, after the field was left and the error cleared: not described at once — said once, by the form (review R6-B L-1)", () => {
+    const field = (error: string | null) => (
+      <>
+        <Field
+          label="Address"
+          help="As you signed up."
+          error={error}
+          announce={false}
+          errorMessage="form-live"
+        >
+          {(control) => <TextInput {...control} />}
+        </Field>
+        <div id="form-live" aria-live="polite" />
+        <button type="button">Next</button>
+      </>
+    );
+    const { rerender } = render(field("Not your address."));
+    const input = screen.getByRole("textbox", { name: "Address" });
+    input.focus();
+    fireEvent.blur(input);
+    // The form sends again: the error is cleared, then the same words come back.
+    rerender(field(null));
+    rerender(field("Not your address."));
+    expect(input).toHaveAccessibleDescription("As you signed up.");
   });
 });

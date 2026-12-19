@@ -60,7 +60,7 @@ const IRREVERSIBLE_ROUTES: Readonly<Record<string, Entry>> = {
   },
   "app/api/account/delete/route.ts POST": {
     single:
-      "Self-service: a signed-in user deleting their own account (GDPR Art. 17) — the subject's own decision, after their own confirmation; no second person may stand between a user and the erasure they ask for.",
+      "Self-service: a signed-in user deleting their own account (GDPR Art. 17) — the subject's own decision, after typing the account's address and proving they are present with a fresh step-up (password, and the code when two-step verification is on; TASK-232); no second person stands between a user who proves themselves and the erasure they ask for. A single sign-on session cannot prove presence here, so its deletion is only recorded as a request: staff confirm it with the person and carry it out through the held admin erasure, which a second administrator approves.",
   },
   "app/api/operator/purge/route.ts POST": {
     single:

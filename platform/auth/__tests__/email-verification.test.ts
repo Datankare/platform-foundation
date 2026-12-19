@@ -1,8 +1,7 @@
 /**
- * TASK-176, TASK-185 — users.email_verified and users.email brought up to date from the
- * provider's verified claim (platform/auth/email-verification.ts): the rule, and the write's
- * failure modes. Against
- * Postgres (sign-up → confirm → sign-in, concurrency, no write per request):
+ * TASK-176, TASK-185 — users.email_verified and users.email brought up to date from the provider's
+ * verified claim (platform/auth/email-verification.ts): the rule, and the write's failure modes.
+ * Against Postgres (sign-up → confirm → sign-in, concurrency, no write per request):
  * __tests__/db/email-verification.db.test.ts.
  */
 import {
@@ -16,6 +15,9 @@ import { recordAudit } from "@/platform/auth/audit";
 jest.mock("@/lib/logger", () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
+
+jest.mock("@/platform/observability/alert", () => ({ raiseAlert: jest.fn() }));
+import { raiseAlert } from "@/platform/observability/alert";
 
 const query = jest.fn();
 jest.mock("@/platform/data", () => ({
@@ -438,17 +440,64 @@ describe("syncEmailVerification — the address recorded (TASK-185)", () => {
   });
 
   it("a ban on the recorded address follows it to this account (A-11), and is recorded so", async () => {
+    const intact = { rows: [{ missing: [] }] }; // 077's functions as it makes them (R8-B M-1)
     query.mockResolvedValueOnce({ rows: [{ "?column?": 1 }] }); // a banned account has it
+    query.mockResolvedValueOnce(intact); // asked before every staff read
+    query.mockResolvedValueOnce({ rows: [] }); // the two-approver floor: this account approves nothing
+    query.mockResolvedValueOnce({ rows: [] }); // its row held (a savepoint) …
+    query.mockResolvedValueOnce({ rows: [] }); // … locked …
+    query.mockResolvedValueOnce(intact);
+    query.mockResolvedValueOnce({ rows: [] }); // … and read again: still nothing (TASK-232, R4-A L-1)
+    query.mockResolvedValueOnce({ rows: [] }); // the savepoint released
     query.mockResolvedValueOnce({ rows: [{ id: ID }] });
     await expect(
       syncEmailVerification(ID, { email: null, verified: false }, claim)
     ).resolves.toBe("recorded");
-    const [sql, params] = query.mock.calls[1]!;
+    expect(query.mock.calls[1]![0]).toMatch(/erasure_floor_missing/);
+    expect(query.mock.calls[2]![0]).toMatch(/eligible-approvers/);
+    expect(query.mock.calls[4]![0]).toMatch(/for update/);
+    expect(query.mock.calls[6]![0]).toMatch(/eligible-approvers/);
+    const [sql, params] = query.mock.calls[8]!;
     expect(sql).toMatch(/account_status = case when \$4 then 'banned'/);
     expect(params[3]).toBe(true);
     expect(mockAudit.mock.calls[0]![0]).toMatchObject({
       details: { field: "email", banCarriedOver: true },
     });
+  });
+
+  it("a ban that would take one of the last two erasure approvers away is not carried: nothing recorded, staff alerted (TASK-232, the two-approver floor)", async () => {
+    const staff = (id: string) => ({
+      id,
+      tenant_id: "00000000-0000-4000-8000-000000000001",
+      sub: `sub-${id}`,
+      email: null,
+      role_name: "super_admin",
+      permissions: ["*"],
+      floor_approver: true,
+      floor_operator: true,
+    });
+    const two = [staff(ID), staff("0f0e0d0c-0b0a-4000-8000-0000000000cc")];
+    const intact = { rows: [{ missing: [] }] }; // 077's functions as it makes them (R8-B M-1)
+    query.mockResolvedValueOnce({ rows: [{ "?column?": 1 }] }); // a banned account has it
+    query.mockResolvedValueOnce(intact); // asked before every staff read
+    query.mockResolvedValueOnce({ rows: two }); // who approves: this account and one other
+    query.mockResolvedValueOnce({ rows: [] }); // the floor's lock
+    query.mockResolvedValueOnce(intact);
+    query.mockResolvedValueOnce({ rows: two }); // read again under it
+    query.mockResolvedValueOnce({ rows: [] }); // the counted rows settled (held for share: R6)
+    query.mockResolvedValueOnce(intact);
+    query.mockResolvedValueOnce({ rows: two }); // and read once more
+    await expect(
+      syncEmailVerification(ID, { email: null, verified: false }, claim)
+    ).resolves.toBe("unchanged");
+    expect(query.mock.calls[3]![0]).toMatch(/pg_advisory_xact_lock/);
+    expect(query.mock.calls.some(([s]) => /^\s*update users/i.test(String(s)))).toBe(
+      false
+    );
+    expect(mockAudit).not.toHaveBeenCalled();
+    expect(raiseAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "moderation.approver_floor" })
+    );
   });
 
   it("the database or the audit fails: failed, never thrown", async () => {

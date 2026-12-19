@@ -13,10 +13,19 @@
  * owner connection, where the group's permissions are read again, locked, before the change.
  */
 
+import {
+  isFloorRefusal,
+  keepApproverFloor,
+  takeFloorLock,
+} from "@/platform/admin/erasure-approvers";
 import { NextRequest, NextResponse } from "next/server";
 import { withOwnerTx, withTenantTx } from "@/platform/data";
 import { adminGuard, requireAdmin } from "@/platform/auth/admin-guard";
-import { checkPermissionGrant, type RoleRefusal } from "@/platform/auth/role-governance";
+import {
+  approverFloorRefusal,
+  checkPermissionGrant,
+  type RoleRefusal,
+} from "@/platform/auth/role-governance";
 import { mayChangePlatformCatalog } from "@/platform/admin/config-scope";
 import { clearPermissionsCache } from "@/platform/auth/permissions-cache";
 import { auditedResponse } from "@/platform/auth/audit";
@@ -348,16 +357,32 @@ export const PATCH = tenantRoute(async function PATCH(request: NextRequest) {
         outcome = await withOwnerTx(
           "operator",
           async (tx): Promise<"changed" | "gone" | RoleRefusal> => {
+            // The floor's lock before the group's row (one lock order: TASK-232, review R6-A M-1).
+            await takeFloorLock(tx);
             // Locked and checked again: the permissions granted are the ones just checked.
             const now = await groupWithPermissions(tx, groupIdChecked, true);
             if (!now) return "gone";
             const refusedNow = checkPermissionGrant(admin, now.permissions);
             if (refusedNow) return refusedNow;
-            await tx.query(
-              "update entitlement_groups set is_active = $2 where id = $1::uuid",
-              [now.id, isActive]
-            );
-            return "changed";
+            const turn = async () => {
+              await tx.query(
+                "update entitlement_groups set is_active = $2 where id = $1::uuid",
+                [now.id, isActive]
+              );
+              return "changed" as const;
+            };
+            // On or off, under the two-approver floor (TASK-232): turned off, its holders lose what
+            // it grants; turned on, it can make approvers, so it takes the floor's lock too (R6).
+            try {
+              return await keepApproverFloor(
+                tx,
+                { affected: "all", how: "changes", scope: "deployment" },
+                turn
+              );
+            } catch (err) {
+              if (isFloorRefusal(err)) return approverFloorRefusal(err);
+              throw err;
+            }
           }
         );
       } catch (error) {

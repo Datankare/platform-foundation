@@ -54,6 +54,107 @@ Bounds: idle 15 minutes to 30 days; absolute 1 hour to 90 days. Both are enforce
 
 **D10 — It cannot quietly come back.** Guards with self-tests: no client code reads or writes a credential in `localStorage`, `sessionStorage` or `document.cookie`, and no route answers one in a body (`__tests__/no-client-tokens.test.ts`, with the register of what is allowed); no user route reads a bearer (`user-route-credentials`); no code outside the vault opens a sealed token (`session-token-confinement`).
 
+**Step-up for deletion (TASK-232, 2026-11-17; batch 56e-3c-2).** A session alone never deletes its
+account. `POST /api/account/delete` asks for the account's own address typed — a guard against a
+slip or a wrong account, not a proof: whoever holds the session can read the address — then chooses
+its path from how the session signed in (`auth_sessions.method`), never from the body. A password
+session proves the person is present with the same step-up a change of second factor uses
+(`confirmStepUp`, `allowPasswordOnly`): the password and, when a factor is enrolled, its current
+code, checked by the identity provider in a fresh challenge; a wrong proof is a failed sign-in
+(`purpose: account_delete`), and the tries are counted in the credential bucket every step-up shares
+(`AUTH_LOGIN` by the identity's subject), spent only by a request that goes on to the provider — an
+address typo or a request is counted in the deletion's own limit (`ACCOUNT_DELETE`). An approver's
+own deletion that would leave fewer than two erasure approvers is refused
+(`account.delete_last_approver`): dual control keeps its two people (the two-approver floor, below).
+A single sign-on session cannot prove presence here — a forced re-authentication travels through the
+browser, where its `prompt=login` can be removed, and the identity provider does not pass the
+upstream provider's own sign-in time on (review CC2-1) — so its deletion is only recorded (audit
+`account_deletion_requested` for every request, alert `account.deletion_requested` for the first in
+24 hours, 202) and staff carry it out through the dual-controlled admin erasure after confirming
+with the person (`docs/runbooks/accounts.md`). A browser that has saved the password of an account
+without two-step verification hands it to whoever is at it; two-step verification, a code from
+another device, is what covers that case.
+
+**The two-approver floor (TASK-232, the owner's decision of 2026-11-21; batch 56e-3c-2 rounds
+4–9).** An erasure is dual-controlled under the strict rule of 2026-11-07: two different people who
+each hold `admin_purge_user_data` and the admin area, in good standing — the requester and a
+different approver; nobody approves the erasure of their own account. One platform rule keeps that
+possible: **no change may take a tenant from two or more lasting eligible approvers to fewer than
+two, or lower a tenant that already has fewer.** A tenant's count is its own staff in good standing,
+plus — in a shared deployment — the other active tenants' operators (`platform_operate`) who hold
+the approval's permissions, since they may decide its holds
+(`platform/admin/eligible-approvers.ts`). The tenants weighed are every active tenant, one whose
+members have no staff of their own included (its erasures rely on the operators alone). ONE reading
+counts them before a change and after it, on every path: staff of active tenants only
+(`countedState`). One guard, `keepApproverFloor(tx, change, write)`
+(`platform/admin/erasure-approvers.ts`), runs inside the transaction of every path that can take an
+approver away: an account's own deletion and any erasure (`softDeleteUser`), a role change
+(`assignUserRole`: the Users screen, the command bar, an operator making a tenant's administrator),
+a role's permissions removed or a role deleted, an entitlement group turned on or off or its
+permissions changed, an entitlement revoked or given again with an earlier or past expiry, a
+suspension or ban (the moderation Sentinel, which never restricts; a ban carried to a new address),
+an overturn that restores a restriction still in force, a tenant suspended or deleted. A change that
+touches no approver runs at once and takes no lock — except a catalog change, which always takes it
+(it can make anyone an approver); an account that leaves is read once more with its row locked, so
+one promoted meanwhile takes the floor's lock after all. Otherwise the guard takes the floor's
+advisory lock — the tenant's in a single-tenant deployment, one key for the whole deployment in a
+shared one — reads who approves again under it, and decides: before the write for an account that
+leaves, after it (undone by a savepoint) for a change of what accounts hold. There is one lock
+order: the floor's lock, then rows (`withFloorOrder` for a path that locks a user row before it
+decides). The refusals are `account.delete_last_approver` (the account's own deletion) and
+`approvals.approver_floor` (every other path), each saying how many approvers would remain, whether
+other workspaces' operators were counted, and whether the workspace that would fall short is the
+person's own or another. A single sign-on member who approves erasures and asks for deletion is
+recorded and alerted all the same (`handover`): the erasure waits until staff give a second person
+the permission. An erasure records its `account_deleted` attempt in its own transaction, on its one
+connection — a refused one leaves no record, any other failure is recorded after it.
+
+Approvers are counted by what cannot lapse on its own (R6): a role, an inherited role, or an
+entitlement without an end date. One whose approval rests on an entitlement that expires still
+approves while it lasts but is never counted toward the two — an expiry writes nothing that could be
+refused, so it can never be what takes a workspace below the floor. A catalog change (a role or an
+entitlement group gaining or losing the permission, a group turned on or off) always takes the
+floor's lock; and under the lock every account counted is settled first — its row held for share,
+which waits for a change of it already under way (a member's own deletion that a catalog change has
+just made an approver) — so a count never includes an account whose leaving is in flight, and that
+account, approving, waits for the floor's lock in turn.
+
+What the floor guarantees (rounds 7–9): no change the application makes commits with an active
+workspace going from two or more lasting approvers to fewer than two, or lowers one already below
+two — two such changes at once included. They meet in one lock order on every path the application
+has — the floor's lock, then catalog rows (a catalog change, by the command bar or the entitlements
+route, takes the floor's lock before its role or group row), then account rows — so two of them end
+in the floor's answer, not a deadlock (each catalog path is tested against a demotion and a grant
+held in that order, Postgres's deadlock count unchanged). Who counts — a lasting approver, a lasting
+operator — is decided once, by 077's `erasure_floor_lasting()`, which the staff read returns and the
+floor takes as it is; every staff read first asks 077's `erasure_floor_missing()` and refuses, in
+every mode, while any of its functions is not as 077 made it, so a changed rule is never counted
+with — and every change the floor guards is refused meanwhile, a member's too (the floor reads
+staff before it knows whether the change touches an approver), as is every dual-controlled request
+(review R9-B L-1). An approver's permission running out, its operator status included, can never
+take a workspace below two lasting approvers, since none of the counted approvals depends on an end
+date; operator readiness names a workspace whose count is below two by the same count. The floor's
+every reading — other tenants' included, through 077's `erasure_floor_counts()`, which answers only
+per other active workspace its id and two counts (its lasting approvers, and how many are
+operators), and only to a transaction holding the floor's deployment lock (ADR-053 A13: a bound on
+use, not a credential) — runs on the connection of the transaction that holds its lock: the floor
+never asks for a second pooled connection while it holds its lock, in a single-tenant and a shared
+deployment alike, and an account's deletion uses one pooled connection in all (its `account_deleted`
+attempt included).
+
+By design: a change made in the SQL Editor bypasses the application (the owner's own access); a
+workspace that never had two approvers is not given them (readiness reports it,
+`dual-control-readiness.ts`); the floor keeps an erasure possible and cannot make one happen (an
+approver's single sign-on request waits for the hand-over); a password deletion refused at the floor
+is said before the step-up, so an approver spends no credential try on it (its words are neutral);
+in a shared deployment the floor's lock is one for the deployment, so approver changes of different
+workspaces wait for each other (members never take it); every command-bar catalog transaction
+(`catalogTx`) takes the floor's lock first, its read-only look-ups included (a role or group read
+before the change), so in a shared deployment a command-bar preview of a catalog change waits while
+an approver's erasure is under way; and the advisory reading said before an approver's own deletion
+or an erasure request (`previewApproverFloor`) takes the same lock in a shared deployment, in its
+own short transaction, since 077's readings answer only its holder.
+
 ## 3. Alternatives considered
 
 - **Keep the token in the browser, in memory only** (no storage). Removes theft at rest, not theft by a running script, and signs the user out on every reload unless a refresh cookie re-mints it — which is this design without its benefits. RFC 10017 §8.4, §6.3.4: "not recommended for business applications".
@@ -63,6 +164,20 @@ Bounds: idle 15 minutes to 30 days; absolute 1 hour to 90 days. Both are enforce
 - **Fetch-metadata (`Sec-Fetch-Site`) alone.** Good signal, not sent by every client, and the OWASP cheat sheet requires the origin-header fallback regardless; the origin check covers the same ground.
 - **Sessions in the cache (Redis) instead of Postgres.** Faster reads, but the cache is optional in a deployment, is not under row-level security, and loses revocations on eviction. One indexed primary-key read per request is affordable; rejected.
 - **Managed login for every sign-in ("option C").** Removes the scoped token entirely, at the cost of replacing the app's own sign-in, sign-up, challenge and recovery screens with Cognito's and re-testing every journey. Deferred by the owner (D7).
+- **The floor on self-deletion only, with readiness reporting the rest (round 3).** Simple, but a
+  demotion, a suspension or an admin erasure of the second-to-last approver went unchecked, and two
+  such changes at once were not serialised with a deletion (reviews R3-A L-4, R3-B L-1).
+- **A lock per tenant in a shared deployment.** Cheaper, but other tenants count a tenant's
+  operators: two approvers of different tenants leaving at once took different locks and both passed
+  (review R3-B M-1). One deployment-wide lock is taken only by changes that touch an approver, which
+  are rare.
+- **A database constraint or trigger.** It would also cover the SQL Editor, but the count depends on
+  roles, inherited roles, entitlements and their expiry, account standing and (shared) other
+  tenants, which a per-row trigger would recompute on every write to five tables under row-level
+  security that hides other tenants; the application guard reads exactly what the approval reads.
+- **Refusing at approval time only.** The erasure would be requested, held and then refused or
+  approved into a tenant without approvers; the floor refuses the change that removes the approver,
+  where the person making it can hand the permission over first.
 
 ## 4. Consequences
 

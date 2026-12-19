@@ -15,6 +15,8 @@
 let gateRows: string[] = [];
 /** 076's readiness lines (TASK-230): null = the function is missing (076 not applied). */
 let stepRows: string[] | null = [];
+/** 077's readiness (TASK-232): what erasure_floor_missing() names (empty: as 077 makes them). */
+let floorRows: string[] = [];
 const sent: string[] = [];
 jest.mock("@/lib/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -24,7 +26,10 @@ jest.mock("@/platform/observability/alert", () => ({ raiseAlert: jest.fn() }));
 jest.mock("@/platform/auth/audit", () => ({
   ...jest.requireActual("@/platform/auth/audit"),
   // The soft delete's record of its attempt: run the act, as audited() does once recorded.
-  audited: async (_entry: unknown, act: () => Promise<unknown>) => act(),
+  audited: async (
+    _entry: unknown,
+    act: (attempt: () => Promise<void>) => Promise<unknown>
+  ) => act(async () => undefined),
 }));
 const stand = {
   query: async (text: string) => {
@@ -40,6 +45,11 @@ const stand = {
       };
     if (text.includes("trajectory_steps_missing"))
       return { rows: [{ missing: stepRows ?? [] }], rowCount: 1 };
+    // 077's functions asked first by every staff read (TASK-232, review R8-B M-1).
+    if (text.includes("/* approver-floor readings */"))
+      return { rows: [{ missing: floorRows }], rowCount: 1 };
+    // The two-approver floor's read of who approves: no one (the account approves nothing).
+    if (text.includes("/* eligible-approvers */")) return { rows: [], rowCount: 0 };
     sent.push(text.replace(/\s+/g, " ").trim().slice(0, 60));
     if (/^\s*select user_id from user_deletions/i.test(text))
       return { rows: [{ user_id: "11111111-1111-4111-8111-111111111111" }], rowCount: 1 };
@@ -72,6 +82,8 @@ import {
   softDeleteUser,
 } from "@/platform/auth/gdpr-deletion";
 import { buildReadinessProbes } from "@/platform/providers/readiness-probes";
+import { FLOOR_READINGS_UNREADABLE } from "@/platform/auth/gdpr-deletion";
+import { logger } from "@/lib/logger";
 
 const USER = "22222222-2222-4222-8222-222222222222";
 const NOT_074 = [
@@ -81,6 +93,7 @@ const NOT_074 = [
 beforeEach(() => {
   gateRows = [];
   stepRows = [];
+  floorRows = [];
   sent.length = 0;
   resetErasureSchemaAlert();
   (raiseAlert as jest.Mock).mockClear();
@@ -154,6 +167,21 @@ describe("T8: every erasure path refuses before it writes (A-6, B-12, B-13)", ()
     expect(r.success).toBe(false);
     expect(r.errors.join(" ")).toContain(ERASURE_SCHEMA_MISSING);
     expect(sent.filter((s) => /^(?:update|insert|delete)/i.test(s))).toEqual([]);
+  });
+
+  it("077's functions not as it makes them: the soft delete is refused in its own words — who approves cannot be read — never a generic write failure, nothing written (review R9-B L-1) [hostile:store-down]", async () => {
+    floorRows = [
+      "public.erasure_floor_effective(): not as migration 077 makes it (definition, owner or grants)",
+    ];
+    const r = await softDeleteUser(USER, "admin");
+    expect(r.success).toBe(false);
+    expect(r.errors).toEqual([`users: ${FLOOR_READINGS_UNREADABLE}`]);
+    expect(r.errors.join(" ")).not.toContain("the write did not complete");
+    expect(sent.filter((s) => /^(?:update|insert|delete)/i.test(s))).toEqual([]);
+    expect(logger.error).toHaveBeenCalledWith(
+      "Erasure refused: who approves cannot be read (migration 077)",
+      expect.objectContaining({ what: floorRows })
+    );
   });
 
   it("the purge: no account tried, no attempt counted (purge_attempts untouched), said refused", async () => {

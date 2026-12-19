@@ -10,6 +10,12 @@
  * (withTenantTx).
  */
 
+import {
+  floorParams,
+  isFloorRefusal,
+  keepApproverFloor,
+  takeFloorLock,
+} from "@/platform/admin/erasure-approvers";
 import { logger } from "@/lib/logger";
 import { withOwnerTx, type Tx } from "@/platform/data";
 import type { RoleRefusal, VerifiedAdmin } from "@/platform/auth/role-governance";
@@ -135,6 +141,27 @@ export async function applyRule<F>(
 /** No facts to read: a rule decided on its input and the admin alone. */
 export const NO_FACTS = async (): Promise<null> => null;
 
+/**
+ * Run a catalog change (`write`, in the owner transaction `tx`) under the two-approver floor
+ * (platform/admin/erasure-approvers.ts; TASK-232): its result, or approvals.approver_floor when it
+ * would leave a tenant fewer than two people who can approve an erasure (the write undone).
+ */
+export async function underApproverFloor(
+  tx: Tx,
+  write: () => Promise<ActionResult>
+): Promise<ActionResult> {
+  try {
+    return await keepApproverFloor(
+      tx,
+      { affected: "all", how: "changes", scope: "deployment" },
+      write
+    );
+  } catch (err) {
+    if (isFloorRefusal(err)) return coded("approvals.approver_floor", floorParams(err));
+    throw err;
+  }
+}
+
 /** A change to the shared catalog refused to an admin who may not make it (ADR-053 D5). */
 export function operatorOnly(): ActionResult {
   return { success: false, error: "admin.operator_only", code: "admin.operator_only" };
@@ -146,7 +173,11 @@ export function operatorOnly(): ActionResult {
  * will see.
  */
 export function catalogTx<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return withOwnerTx("operator", fn);
+  return withOwnerTx("operator", async (tx) => {
+    // The floor's lock before any catalog row (one lock order: TASK-232, review R6-A M-1).
+    await takeFloorLock(tx);
+    return fn(tx);
+  });
 }
 
 /**

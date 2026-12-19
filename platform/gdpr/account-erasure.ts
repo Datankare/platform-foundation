@@ -20,7 +20,12 @@ import { withTenantTx } from "@/platform/data";
 import { eraseUserData } from "@/platform/auth/user-data";
 import { hardPurgeUser, softDeleteUser } from "@/platform/auth/gdpr-deletion";
 import { PurgePipeline } from "./hard-purge";
-import type { PurgeAuditEntry, PurgeConfig, PurgeHandler } from "./types";
+import {
+  PurgeStepRefused,
+  type PurgeAuditEntry,
+  type PurgeConfig,
+  type PurgeHandler,
+} from "./types";
 
 /** Erases the account and the platform's tables (priority 10: first). */
 export class AccountErasureHandler implements PurgeHandler {
@@ -37,6 +42,10 @@ export class AccountErasureHandler implements PurgeHandler {
       return steps.reduce((sum, s) => sum + s.rows, 0);
     }
     const erased = await softDeleteUser(userId, this.requestedBy);
+    // Refused at the two-approver floor (TASK-232): nothing erased; its own numbers go up to the
+    // answer (review R4-A Nit-2), not a second reading.
+    if (erased.floor)
+      throw new PurgeStepRefused("approvals.approver_floor", erased.floor);
     if (!erased.success) throw new Error(erased.errors.join("; "));
     // Past the pipeline's time limit the purge is not started (N-27): the account stays erased
     // (soft-deleted) and gdpr.retention-purge completes the purge on its schedule.

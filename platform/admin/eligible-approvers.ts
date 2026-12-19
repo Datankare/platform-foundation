@@ -34,6 +34,7 @@ import { holds, type VerifiedAdmin } from "@/platform/auth/role-governance";
 import { sameId } from "@/platform/auth/same-id";
 import type { ErrorCode, ErrorParams } from "@/platform/errors";
 import { peekTenant } from "@/platform/tenancy/context";
+import { raiseAlert } from "@/platform/observability/alert";
 
 /** Who may reach the admin area at all (admin-guard's gate): every approver holds it. */
 export const ADMIN_ACCESS = "can_access_admin";
@@ -44,6 +45,15 @@ export const OPERATOR_ACCESS = "platform_operate";
 export interface StaffAccount extends VerifiedAdmin {
   readonly tenantId: string;
   readonly email: string | null;
+  /**
+   * Whether the two-approver floor counts it (TASK-232): a lasting approver — holding
+   * admin_purge_user_data and the admin area, both with no end date — and a lasting operator (an
+   * approver also holding platform_operate with no end date). Decided ONCE, by migration 077's
+   * `public.erasure_floor_lasting()`, which the staff read returns as these two flags; nothing
+   * in the application decides it again (review R8-A M-2). Absent: the floor refuses the reading
+   * (it fails closed — platform/admin/erasure-approvers.ts `counted`).
+   */
+  readonly floor?: { readonly approver: boolean; readonly operator: boolean };
 }
 
 interface StaffRow extends Record<string, unknown> {
@@ -53,45 +63,131 @@ interface StaffRow extends Record<string, unknown> {
   email: string | null;
   role_name: string | null;
   permissions: string[] | null;
+  floor_approver?: boolean | null;
+  floor_operator?: boolean | null;
 }
 
 /**
  * The staff accounts (holding can_access_admin or platform_operate) in good standing, each with
- * every permission it holds — by its role, an inherited role or an active entitlement. Marked
+ * every permission it holds, and whether the two-approver floor counts it. Both come from
+ * migration 077's two rules and nowhere else: what an account holds — by its role, an inherited
+ * role or an active entitlement of an active group, in good standing — is
+ * `public.erasure_floor_effective()`; who is a lasting approver or operator is
+ * `public.erasure_floor_lasting()` (reviews R7-B M-1, R8-A M-2). Invoker's rights: under row-level
+ * security they read the request's own tenant; on an owner transaction, every tenant. They read
+ * only accounts holding one of the floor's three permissions (review R8-A M-1). Marked
  * `eligible-approvers` (__tests__/helpers/fake-data.ts answers it in unit tests).
  */
 export const STAFF_SQL = `/* eligible-approvers */
-  with eff as (
-    select u.id, u.tenant_id, u.cognito_sub, u.email, u.role_id, perm.code
-      from users u
-      join permissions perm on perm.id in (
-        select rp.permission_id from role_permissions rp
-         where rp.role_id = u.role_id
-        union
-        select rp.permission_id from role_permissions rp
-          join role_inheritance ri on ri.inherits_from_id = rp.role_id
-         where ri.role_id = u.role_id
-        union
-        select ep.permission_id
-          from user_entitlements e
-          join entitlement_groups g on g.id = e.entitlement_group_id
-          join entitlement_permissions ep on ep.entitlement_group_id = g.id
-         where e.user_id = u.id and e.revoked_at is null
-           and (e.expires_at is null or e.expires_at > now()) and g.is_active)
-     where u.deleted_at is null
-       and (u.account_status in ('active', 'warned')
-            or (u.account_status = 'restricted' and u.restricted_until < now())
-            or (u.account_status = 'suspended' and u.suspended_until < now()))
-  )
-  select e.id::text as id, e.tenant_id::text as tenant_id, e.cognito_sub as sub, e.email,
-         r.name as role_name, array_agg(distinct e.code order by e.code) as permissions
-    from eff e
-    left join roles r on r.id = e.role_id
-   group by e.id, e.tenant_id, e.cognito_sub, e.email, r.name
+  select e.id::text as id, e.tenant_id::text as tenant_id, u.cognito_sub as sub, u.email,
+         r.name as role_name, array_agg(distinct e.code order by e.code) as permissions,
+         f.approver as floor_approver, f.operator as floor_operator
+    from public.erasure_floor_effective() e
+    join public.erasure_floor_lasting() f on f.id = e.id
+    join users u on u.id = e.id
+    left join roles r on r.id = u.role_id
+   group by e.id, e.tenant_id, u.cognito_sub, u.email, r.name, f.approver, f.operator
   having bool_or(e.code in ('${ADMIN_ACCESS}', '${OPERATOR_ACCESS}'))
    order by e.tenant_id, e.id`;
 
+/** 077's readiness: each of its functions not as it makes them (not applied: one line). */
+export const FLOOR_MISSING_SQL = `/* approver-floor readings */
+  select case when to_regprocedure('public.erasure_floor_missing()') is null
+              then array['077_account_deletion_request_action.sql: not applied (public.erasure_floor_missing() is missing)']
+              else (select coalesce(array_agg(m order by m), '{}') from public.erasure_floor_missing() m)
+         end as missing`;
+
+/**
+ * Each path refused while 077's functions are not as it makes them, in the words every text uses
+ * — every path that reads staff through the floor or dual control, members' changes too, since
+ * the floor's fast path reads staff first (reviews R9-B L-1, R10-B Nit-2). The list is the code's:
+ * __tests__/floor-readings-refused.test.ts finds every caller of the floor's readings and requires
+ * each to be one of these, and each of these to have a caller.
+ */
+export const FLOOR_READINGS_PATHS = [
+  "every account's own deletion (each answers 503, password and single sign-on alike; a request records nothing)",
+  "every role change (the Users screen, the command bar, an operator's make-admin)",
+  "every suspension and ban (the moderation agent's, a ban carried to a new address)",
+  "every reviewer's overturn that restores an earlier standing (a restriction in force among them)",
+  "every entitlement grant and revocation",
+  "every role, permission and entitlement-group change in the catalog",
+  "every tenant suspension and deletion",
+  "every erasure (an administrator's, the command bar's purge, a child's past its consent period)",
+  "every dual-controlled request",
+] as const;
+
+/** What readiness says while 077's functions are not as it makes them. */
+export const FLOOR_READINGS_READINESS =
+  "readiness reports dual control unknown and the floor not ready";
+
+/**
+ * What is refused while 077's functions are not as it makes them, whole. The alert says it; the
+ * readiness line (messages `screens.readiness.floor_readings`), 077's header, the migration guide,
+ * the owner procedure and Playform's promotion guide say it word for word (the test above).
+ */
+export const FLOOR_READINGS_REFUSED = `every change the two-approver floor guards is refused, members' too, nothing written: ${FLOOR_READINGS_PATHS.join("; ")}; and ${FLOOR_READINGS_READINESS}`;
+
+/**
+ * Migration 077's functions are not as it makes them (or 077 is not applied): who holds what, and
+ * who the floor counts, cannot be read — every staff read refuses (reviews R7-A L-2, R8-B M-1).
+ */
+export class FloorReadingsMissing extends Error {
+  /** What is wrong, by name. */
+  readonly missing: readonly string[];
+  constructor(missing: readonly string[]) {
+    super(
+      `who approves cannot be read: migration 077's functions are not as it makes them (${missing.join("; ")}); ${FLOOR_READINGS_REFUSED}, until 077 is pasted again (docs/MIGRATION_v5_to_v6.md)`
+    );
+    this.name = "FloorReadingsMissing";
+    this.missing = missing;
+  }
+}
+
+/** What is wrong with 077's functions (empty: as 077 makes them). */
+export async function floorReadingsMissing(tx: Tx): Promise<string[]> {
+  const { rows } = await tx.query<{ missing: string[] | null }>(FLOOR_MISSING_SQL);
+  return rows[0]?.missing ?? [];
+}
+
+/** At most one alert per this many ms per process for refused staff reads. */
+export const FLOOR_READINGS_ALERT_EVERY_MS = 10 * 60 * 1000;
+let floorReadingsAlerted = Number.NEGATIVE_INFINITY;
+
+/** Tests: forget when the last refusal was alerted. */
+export function resetFloorReadingsAlert(): void {
+  floorReadingsAlerted = Number.NEGATIVE_INFINITY;
+}
+
+/**
+ * Refuse unless 077's functions are as it makes them: every staff read counts through them, so a
+ * changed one (a body, an owner, a grant) is never read — the floor, dual control's eligibility
+ * and readiness fail closed, in every mode, before the first account is read (review R8-B M-1).
+ */
+export async function requireFloorReadings(tx: Tx): Promise<void> {
+  const missing = await floorReadingsMissing(tx);
+  if (missing.length === 0) return;
+  const now = Date.now();
+  if (now - floorReadingsAlerted >= FLOOR_READINGS_ALERT_EVERY_MS) {
+    floorReadingsAlerted = now;
+    raiseAlert({
+      name: "approvals.floor_readings_missing",
+      message: `Who approves cannot be read: migration 077's functions are not as it makes them (${missing.slice(0, 5).join("; ")}). Until 077 is pasted again as postgres, ${FLOOR_READINGS_REFUSED}. Pasting it makes all five afresh, owned by postgres and run by app_tenant alone (docs/MIGRATION_v5_to_v6.md).`,
+      count: missing.length,
+    });
+  }
+  throw new FloorReadingsMissing(missing);
+}
+
+/**
+ * The staff of the tenant `tx` is in (row-level security), read inside that transaction — for a
+ * check that must hold until the transaction commits (platform/admin/erasure-approvers.ts).
+ */
+export async function staffIn(tx: Tx): Promise<StaffAccount[]> {
+  return readStaff(tx);
+}
+
 async function readStaff(tx: Tx): Promise<StaffAccount[]> {
+  await requireFloorReadings(tx);
   const { rows } = await tx.query<StaffRow>(STAFF_SQL);
   return rows.map((r) => ({
     userId: r.id,
@@ -100,6 +196,9 @@ async function readStaff(tx: Tx): Promise<StaffAccount[]> {
     email: r.email,
     roleName: r.role_name ?? "unknown",
     permissions: r.permissions ?? [],
+    ...(typeof r.floor_approver === "boolean" && typeof r.floor_operator === "boolean"
+      ? { floor: { approver: r.floor_approver, operator: r.floor_operator } }
+      : {}),
   }));
 }
 

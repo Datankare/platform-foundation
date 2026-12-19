@@ -888,16 +888,6 @@ step "no migration is recorded as applied while its effect is absent (TASK-148)"
 claimed=$("${PSQL[@]}" -At -c "SELECT count(*) FROM public.applied_migrations WHERE filename = '007_seed_separation.sql' AND confidence <> 'absent' AND NOT EXISTS (SELECT 1 FROM public.roles WHERE name = 'registered')")
 [ "$claimed" = "0" ] || { echo "✗ 007_seed_separation recorded as applied, but no registered role exists"; exit 1; }
 
-step "every audit action the code records is accepted by the database"
-# platform/auth/audit-actions.ts AUDIT_ACTIONS (re-exported by audit.ts) is the list the code may write; an action the enum rejects
-# means that record is never written (audit X-8).
-code_actions=$(sed -n '/^export const AUDIT_ACTIONS = \[/,/^\] as const;/p' "$ROOT/platform/auth/audit-actions.ts" \
-  | grep -oE '"[a-z_]+"' | tr -d '"' | LC_ALL=C sort -u)
-[ -n "$code_actions" ] || { echo "✗ could not read AUDIT_ACTIONS from platform/auth/audit-actions.ts"; exit 1; }
-db_actions=$("${PSQL[@]}" -At -c "SELECT unnest(enum_range(NULL::public.audit_action))::text" | LC_ALL=C sort -u)
-missing=$(comm -23 <(echo "$code_actions") <(echo "$db_actions"))
-[ -z "$missing" ] || { echo "✗ audit actions the database rejects: $missing"; exit 1; }
-
 step "config values are JSON, and stringified values are repaired (045)"
 "${PSQL[@]}" <<'SQL'
 BEGIN;
@@ -2481,9 +2471,60 @@ DELETE FROM public.tenants WHERE id = '00000000-0000-4000-8000-000000000076';
 SQL
 fi
 
+# After the late migrations (TASK-232: 077 adds an action the code writes, and is applied with
+# them — from 076 on), so the enum read is the replayed database's whole one.
+step "every audit action the code records is accepted by the database"
+# platform/auth/audit-actions.ts AUDIT_ACTIONS (re-exported by audit.ts) is the list the code may
+# write; an action the enum rejects means that record is never written (audit X-8).
+code_actions=$(sed -n '/^export const AUDIT_ACTIONS = \[/,/^\] as const;/p' "$ROOT/platform/auth/audit-actions.ts" \
+  | grep -oE '"[a-z_]+"' | tr -d '"' | LC_ALL=C sort -u)
+[ -n "$code_actions" ] || { echo "✗ could not read AUDIT_ACTIONS from platform/auth/audit-actions.ts"; exit 1; }
+db_actions=$("${PSQL[@]}" -At -c "SELECT unnest(enum_range(NULL::public.audit_action))::text" | LC_ALL=C sort -u)
+missing=$(comm -23 <(echo "$code_actions") <(echo "$db_actions"))
+[ -z "$missing" ] || { echo "✗ audit actions the database rejects: $missing"; exit 1; }
+
 step "074/075: the JSON bound in force and the erasure's functions as 074 makes them"
 missing=$("${PSQL[@]}" -At -c "SELECT string_agg(m, '; ' ORDER BY m) FROM public.json_bound_missing() m")
 [ -z "$missing" ] || { echo "✗ the JSON bound is not in force after the replay: $missing"; exit 1; }
+
+# The owner-rights checks of "checks" (TASK-137, audit E-18) ran before the late migrations: again
+# here, over every function they add (077's floor readings among them; review R7-B L-3). And 077's
+# readings as it makes them, closed to everyone but app_tenant and their owner (review R7-A L-1).
+step "owner-rights functions after the late migrations: closed to anon and authenticated, search_path fixed; 077's floor readings intact"
+"${PSQL[@]}" >/dev/null <<'SQL'
+DO $$
+DECLARE missing text;
+BEGIN
+  SELECT string_agg(p.proname, ', ') INTO missing FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.prosecdef
+      AND (has_function_privilege('anon', p.oid, 'EXECUTE')
+        OR has_function_privilege('authenticated', p.oid, 'EXECUTE'));
+  IF missing IS NOT NULL THEN
+    RAISE EXCEPTION 'owner-rights functions that anon or authenticated can execute: %', missing;
+  END IF;
+  SELECT string_agg(p.proname, ', ') INTO missing FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.prosecdef
+      AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) AS c WHERE c LIKE 'search_path=%');
+  IF missing IS NOT NULL THEN
+    RAISE EXCEPTION 'owner-rights functions without a fixed search_path: %', missing;
+  END IF;
+  SELECT string_agg(p.proname, ', ') INTO missing FROM pg_proc p
+    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'erasure\_floor\_%'
+      AND (has_function_privilege('service_role', p.oid, 'EXECUTE')
+        OR has_function_privilege('anon', p.oid, 'EXECUTE')
+        OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
+        OR NOT has_function_privilege('app_tenant', p.oid, 'EXECUTE'));
+  IF missing IS NOT NULL THEN
+    RAISE EXCEPTION '077: floor readings not app_tenant''s alone: %', missing;
+  END IF;
+  SELECT string_agg(m, '; ') INTO missing FROM public.erasure_floor_missing() m;
+  IF missing IS NOT NULL THEN
+    RAISE EXCEPTION '077: floor readings not as it makes them: %', missing;
+  END IF;
+END $$;
+SQL
 
 step "tenancy: signed in as app_tenant, the role cannot be left (ADR-053 D4)"
 # SET ROLE is checked against the role that signed in, so this needs a real app_tenant login —
