@@ -354,14 +354,31 @@ dbDescribe("R2: a statement's steps update each trajectory once (TASK-230)", () 
         throw e;
       }
     };
+    const toastPages = async () =>
+      Number(
+        (
+          await owner.query<{ n: string }>(
+            `select (pg_relation_size(c.reltoastrelid) / current_setting('block_size')::int)::text as n
+               from pg_class c where c.oid = 'public.agent_trajectory_steps'::regclass`
+          )
+        ).rows[0].n
+      );
     const empty = await trajectory();
     const full = await trajectory();
     for (let i = 0; i < 20; i++) await appendBig(full, i);
+    const pagesBefore = await toastPages();
     const onEmpty = await toastReadsOf(() => appendBig(empty, 0));
+    // One large step's own pages: what reading a single other step would cost at the least.
+    const stepPages = (await toastPages()) - pagesBefore;
     const onFull = await toastReadsOf(() => appendBig(full, 20));
-    // The 20 large steps already there (≈ 5.8 MB) are not read: the same reads either way —
-    // the new step's own, measured once by the statement trigger.
-    expect(onFull).toBe(onEmpty);
+    // The 20 large steps already there (≈ 5.8 MB) are not read: the reads are the new step's own,
+    // measured once by the statement trigger, either way. Not exact equality: the toast table is
+    // shared, and a parallel worker's insert can fill the page this one was about to use, so the
+    // insert fetches one more page and extends (seen on the owner's Mac under the load unit: 220
+    // against 219). Reading even one other step costs its own pages, so the bound is a quarter of
+    // that: far above that noise, far below one step read.
+    expect(stepPages).toBeGreaterThanOrEqual(20);
+    expect(Math.abs(onFull - onEmpty)).toBeLessThan(stepPages / 4);
     for (const s of await state([empty, full]))
       expect([s.stepCount, s.stepsBytes]).toEqual([s.rows, s.printed]);
   });

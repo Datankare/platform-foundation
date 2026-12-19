@@ -7,6 +7,91 @@ Security-specific items live in SECURITY_DEBT.md.
 
 ## Open Items
 
+### TASK-239 — TASK-230's toast-reads test bounded by one step's pages, not exact equality (flaky under parallel load)
+
+| Field        | Detail                                                                                   |
+| ------------ | ---------------------------------------------------------------------------------------- |
+| **ID**       | TASK-239                                                                                 |
+| **Type**     | Test reliability (a flaky assertion is a defect)                                         |
+| **Severity** | Medium (the owner's Mac gate failed at its load unit on a passing tree: 220 against 219) |
+| **Phase**    | Phase 5                                                                                  |
+| **Target**   | v6.0.0 (RC)                                                                              |
+| **Status**   | Fixed (batch 56e-3c-2, second commit)                                                    |
+| **Logged**   | 2026-12-18 (Mac gate job b56e3c2-mac-pf-2, unit test-db-load)                            |
+
+`__tests__/db/trajectory-steps-counted-once.db.test.ts` › "an append reads no other step" compared
+the toast blocks an append fetches on an empty and on a full segment with exact equality. The
+toast table is shared: under the load unit (Postgres limited to 2 CPUs, parallel workers), another
+worker's insert can fill the page this append was about to use, so it fetches one more page and
+extends the relation. That is no step read. The test now measures one large step's own pages
+(`stepPages`, from the toast relation's size before and after the empty append; at least 20) and
+requires the two appends to differ by less than a quarter of that. Reading even one other step
+costs its own pages.
+
+**Design check**
+
+- **Reach:** one test; no product code, migration, setting or screen.
+- **Races:** the point of the change: the bound tolerates a concurrent writer's page, not a read.
+- **Weakens a tenant's protection?** No.
+
+**Threat model**
+
+- Not a high-tier path; no actor: a test assertion.
+
+**Self-review**
+
+- **Consumers checked:** the suite passes on a fresh replay (8 of 8).
+- **Hostile re-read:** a mutant that reads one other stored step inside the full append fails
+  the bound (37 against less than 9, with `stepPages` 36), so the test still catches the regression
+  it was written for, now at the grain of a single step.
+- **Coverage floor:** the owner's Mac gate's ratchet raised the statements floor with this
+  change in place (platform-foundation 94.46 → 94.48, Playform 94.51 → 94.55: actual minus the
+  1-point margin, never lowered); `coverage-baseline.json` carries it, so the gate's tree stays
+  clean. The build sandbox's Linux runs had raised the floors to 94.46 and 94.51, i.e. actuals of
+  95.46 and 95.51, both above the new floors.
+
+### TASK-238 — Three runtime dependencies moved past new advisories: glob, minimatch, semver (lockfile only)
+
+| Field        | Detail                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------ |
+| **ID**       | TASK-238                                                                                         |
+| **Type**     | Dependencies (security advisories), lockfile only                                                |
+| **Severity** | High (`npm audit --omit=dev --audit-level=high` fails on develop: minimatch GHSA-cf2h-pxjq-68xw) |
+| **Phase**    | Phase 5                                                                                          |
+| **Target**   | v6.0.0 (RC)                                                                                      |
+| **Status**   | Fixed (batch 56e-3c-2, second commit)                                                            |
+| **Logged**   | 2026-12-18 (the owner's Mac gate stopped at its audit unit on develop's lockfile)                |
+
+Advisories published after develop's lockfile was last written make the audit gate fail on
+develop itself: glob 14.0.4 (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g, moderate), its own
+minimatch 11.0.5 (GHSA-cf2h-pxjq-68xw high, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75) and sharp's
+semver 7.8.5 (GHSA-rfgr-cjwv-66j6, moderate). `npm audit fix --package-lock-only --omit=dev`
+moves them to glob 14.0.9, minimatch 11.0.18 (glob's copy), semver 7.8.6 and glob's
+`@isaacs/nonrecursive-glob-match` 1.1.0 → 1.1.9; `package.json` is unchanged and no other
+entry moves.
+
+**Design check**
+
+- **Reach:** `package-lock.json` only: patch releases within the ranges already declared. No
+  source, route, migration, setting or screen changes.
+- **Races / dependencies down / erasure leftovers:** none — install-time inputs only.
+- **Screens × responses / journeys touched:** none.
+- **Weakens a tenant's protection?** No.
+
+**Threat model**
+
+- **Boundary:** the npm registry ↔ what `npm ci` installs.
+- **Actors that exist today:** none who can use these advisories here (pattern inputs come from
+  the repository, not from users); the change keeps the audit gate meaningful.
+- **Forgeries:** the lockfile pins each tarball's integrity hash from the registry.
+
+**Self-review**
+
+- **Consumers checked:** `npm ci` from the new lockfile, typecheck, and the full gate set on the
+  owner's Mac with this commit on top of TASK-232's.
+- **Hostile re-read:** `npm audit --omit=dev` reports 0 vulnerabilities after the change and 3
+  (1 high) before it.
+
 ### TASK-232 — Deleting an account asks for its address and a fresh proof; a single sign-on account's deletion is a request staff carry out
 
 | Field        | Detail                                                                                                     |
