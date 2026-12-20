@@ -7,6 +7,10 @@
  * the demo UI, retired onto these providers in Sprint 7S — are listed in
  * platform/modules/manifest.json.
  *
+ * Depends on audio-convert (TASK-235): the app's input screen in this module records Music and
+ * takes audio files, converting them in the person's browser with the audio-convert module's
+ * browser half (platform/voice/browser-audio.ts, browser-recorder.ts) before they are sent.
+ *
  * @module platform/translation
  */
 
@@ -16,6 +20,7 @@ import { createGoogleTranslateProbe, GOOGLE_TRANSLATE_PROBE } from "./google-hea
 
 export const TRANSLATION_MODULE = definePlatformModule({
   id: "translation",
+  dependsOn: ["audio-convert"],
   providers: [
     {
       slot: "translation",

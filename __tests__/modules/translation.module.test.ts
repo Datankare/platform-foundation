@@ -13,6 +13,7 @@ jest.mock("@/lib/logger", () => ({
 }));
 
 import { TRANSLATION_MODULE } from "@/platform/translation/module";
+import { AUDIO_CONVERT_MODULE } from "@/platform/voice/audio-convert-module";
 import { runWithModules, restoreAppModules } from "../helpers/modules";
 
 const KEYS = [
@@ -28,7 +29,9 @@ beforeEach(() => {
     saved[k] = process.env[k];
     delete process.env[k];
   }
-  runWithModules([TRANSLATION_MODULE]);
+  // TASK-235: with its one dependency, the audio converter (the input screen converts in the
+  // browser).
+  runWithModules([AUDIO_CONVERT_MODULE, TRANSLATION_MODULE]);
 });
 
 afterEach(() => {
@@ -51,7 +54,11 @@ async function boot() {
 describe("translation module — definition", () => {
   it("declares its slot like a core slot", () => {
     expect(TRANSLATION_MODULE.id).toBe("translation");
-    expect(TRANSLATION_MODULE.dependsOn).toEqual([]);
+    expect(TRANSLATION_MODULE.dependsOn).toEqual(["audio-convert"]);
+    expect(() => runWithModules([TRANSLATION_MODULE])).toThrow(
+      /module "translation": depends on module "audio-convert", which is not registered/
+    );
+    runWithModules([AUDIO_CONVERT_MODULE, TRANSLATION_MODULE]);
     const [slot] = TRANSLATION_MODULE.providers;
     expect(slot).toMatchObject({
       slot: "translation",
@@ -106,9 +113,11 @@ describe("translation module — provider slot", () => {
   it("logs a selection outside its values and passes it on", async () => {
     process.env.TRANSLATION_PROVIDER = "deepl";
     const { selections, warn } = await boot();
-    expect(selections.translation).toBe("deepl");
+    // Passed to the slot as given, but answered and logged only as "(unrecognised)" (platform
+    // TASK-235 R3/R4: a key pasted into a selector setting never reaches a log or a response).
+    expect(selections.translation).toBe("(unrecognised)");
     expect(warn).toHaveBeenCalledWith(
-      'TRANSLATION_PROVIDER="deepl" is not one of google, mock — passed to the slot as given',
+      "TRANSLATION_PROVIDER is set to a value that is not one of google, mock — passed to the slot as given",
       { route: "platform/providers/registry" }
     );
   });

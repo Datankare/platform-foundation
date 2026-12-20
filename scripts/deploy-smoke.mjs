@@ -59,6 +59,12 @@
  *                          A probe still pending (a paid probe's first call, answered "degraded:
  *                          check pending" — TASK-197 round 1, M-1) is polled like the commit
  *   SMOKE_POLL_MS          optional — the wait between readiness polls (default 10000)
+ *   SMOKE_ENVIRONMENT      optional — the environment deployed (dev, staging, production): its
+ *                          expected feature booleans are read from SMOKE_FEATURES_FILE and any
+ *                          difference fails step 2 (TASK-235, CA-16: a deployment that does not
+ *                          offer what it should — Music, audio upload — fails its smoke)
+ *   SMOKE_FEATURES_FILE    optional — default scripts/deploy-features.app.json (the app's own):
+ *                          { "environments": { "<environment>": { "<feature>": true|false } } }
  *   SMOKE_DISPATCH_INTENT  optional — the intent, JSON; default
  *                          {"type":"translate","text":"Good morning","additionalLanguages":[]}
  *
@@ -66,6 +72,7 @@
  * No dependencies; Node 20+.
  */
 
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_DISPATCH_INTENT = Object.freeze({
@@ -73,6 +80,49 @@ const DEFAULT_DISPATCH_INTENT = Object.freeze({
   text: "Good morning",
   additionalLanguages: [],
 });
+
+/**
+ * The feature booleans an environment must show (TASK-235): from the app's file, or an Error that
+ * says what is missing — an environment named with no expectations is a misconfigured smoke.
+ */
+export function expectedFeatures(file, environment) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`features: ${file} cannot be read as JSON`);
+  }
+  const want = parsed?.environments?.[environment];
+  if (!want || typeof want !== "object" || Array.isArray(want)) {
+    throw new Error(`features: ${file} has no expectations for "${environment}"`);
+  }
+  for (const [id, v] of Object.entries(want)) {
+    if (typeof v !== "boolean")
+      throw new Error(`features: ${file} ${environment}.${id} must be true or false`);
+  }
+  return want;
+}
+
+/** Each feature whose availability differs from what the environment expects (one line each). */
+export function featureMismatches(expected, features) {
+  const out = [];
+  for (const [id, want] of Object.entries(expected)) {
+    // A feature the deployment does not report, or reports without a boolean, fails whatever is
+    // expected (R2, review B-L2): a field dropped from /api/features must never pass as "off".
+    const entry = features?.[id];
+    if (!entry || typeof entry !== "object" || typeof entry.available !== "boolean") {
+      out.push(`${id} is missing from /api/features or has no boolean "available"`);
+      continue;
+    }
+    const got = entry.available;
+    if (got !== want) {
+      out.push(
+        `${id} is ${got ? "available" : "not available"}, expected ${want ? "available" : "not available"}`
+      );
+    }
+  }
+  return out;
+}
 
 /** Parse and check the settings. Throws with every problem named. */
 export function readSettings(env) {
@@ -157,6 +207,12 @@ export function readSettings(env) {
       problems.push("SMOKE_DISPATCH_INTENT must be a JSON object");
     }
   }
+  const environment = (env.SMOKE_ENVIRONMENT ?? "").trim();
+  if (environment !== "" && !/^[a-z][a-z0-9-]*$/.test(environment))
+    problems.push("SMOKE_ENVIRONMENT must be an environment name such as staging");
+  const featuresFile = (
+    env.SMOKE_FEATURES_FILE ?? "scripts/deploy-features.app.json"
+  ).trim();
   const poll = Number(env.SMOKE_POLL_MS ?? 10000);
   if (!Number.isFinite(poll) || poll < 0)
     problems.push("SMOKE_POLL_MS must be a non-negative number");
@@ -165,6 +221,8 @@ export function readSettings(env) {
     session: sessionPath ? { sessionPath, dispatchPath, intent: dispatchIntent } : null,
     healthyProbes,
     pollMs: poll,
+    environment: environment || null,
+    featuresFile,
     skipTranslate: skip === "1",
     base: url.origin,
     expected: expected || null,
@@ -400,6 +458,19 @@ export async function runSmoke(settings, log = console.log) {
     .filter(([, f]) => f?.available)
     .map(([id]) => id);
   log(`✓ features: ${available.length ? available.join(", ") : "none optional"}`);
+  if (settings.environment) {
+    let expected;
+    try {
+      expected = expectedFeatures(settings.featuresFile, settings.environment);
+    } catch (e) {
+      fail(String(e instanceof Error ? e.message : e));
+    }
+    const wrong = featureMismatches(expected, features.json.features);
+    if (wrong.length) fail(`features (${settings.environment}): ${wrong.join("; ")}`);
+    log(
+      `✓ features as ${settings.environment} expects: ${Object.keys(expected).join(", ")}`
+    );
+  }
 
   // 3 — an anonymous request is refused with a code
   const anon = await call(settings, "POST", settings.translatePath, {

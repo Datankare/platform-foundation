@@ -192,6 +192,50 @@ export const PLATFORM_ERROR_CODES = {
       "The connection was lost while the change was saved (review 14 L-2; TASK-199): it may or may not have taken effect — check before you retry.",
   },
 
+  // TASK-235 (ADR-061 Part 2): what an audio route answers when its audio is refused — the one
+  // mapping of every conversion failure (platform/voice/audio-request.ts respondToConversionError).
+  "audio.converter_unavailable": {
+    status: 503,
+    params: [],
+    action:
+      "Audio can't be processed on this deployment right now; retry after the Retry-After seconds when given, otherwise in a minute. The operator has been alerted when it is a configuration fault.",
+  },
+  "audio.invalid": {
+    status: 422,
+    params: [],
+    action:
+      "The audio is not 16 kHz mono 16-bit PCM WAV with the canonical 44-byte header (or is damaged); convert it and send it again.",
+  },
+  "audio.too_large": {
+    status: 413,
+    params: [{ name: "maxMb", kind: "number" }],
+    action: "Send a shorter clip: the audio is larger than maxMb MB.",
+  },
+  "audio.too_long": {
+    status: 422,
+    params: [{ name: "maxSeconds", kind: "number" }],
+    action: "Send at most maxSeconds seconds of audio.",
+  },
+  // R3 (review R2-B M2 / NF-6): the route's one deadline passed — the body arrived too slowly or
+  // the provider did not answer in time. A paid call that was already made has spent its quota;
+  // R5: a unit counted for a call that was then never sent is given back.
+  "audio.timeout": {
+    status: 504,
+    params: [],
+    action:
+      "The audio was not received and processed in time — a slow upload, or a provider that did not answer within the route's deadline or its own timeout; retry, ideally on a stronger connection. A unit of the daily paid quota is spent only for a provider call handed to the network: a deadline that passed before the call — even while the quota was being counted — spends none, unless the quota store then fails to give the unit back or does not answer within a second (that is logged, and the unit stays counted); a call that was handed to the network spends its unit even if it timed out.",
+  },
+  "audio.too_short": {
+    status: 422,
+    params: [{ name: "minSeconds", kind: "number" }],
+    action: "Send at least minSeconds seconds of audio.",
+  },
+  "audio.unsupported_format": {
+    status: 415,
+    params: [],
+    action:
+      "This deployment takes canonical WAV only (GET /api/features: server_audio_conversion is false); convert the audio before sending it.",
+  },
   // The model declined the request (stop_reason "refusal", AIRefusalError): not an outage, so not
   // service.unavailable — the same request is declined again (TASK-186).
   "ai.request_declined": {

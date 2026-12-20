@@ -31,6 +31,7 @@
  */
 
 import type { RateLimitRule } from "@/platform/rate-limit/types";
+import type { CanonicalWav } from "./canonical-wav";
 
 // ── Intent Mapping (P17) ────────────────────────────────────────────────
 
@@ -64,10 +65,12 @@ export interface SongMatch {
 // ── Request / Result ────────────────────────────────────────────────────
 
 export interface IdentifyRequest {
-  /** Audio data in canonical WAV format (16kHz mono s16 PCM) */
-  readonly audioData: Buffer;
-  /** Duration of the audio clip in seconds (for validation) */
-  readonly durationSeconds: number;
+  /**
+   * The checked canonical audio (./canonical-wav.ts) — never raw bytes: the provider calls
+   * requireCanonicalWav at its boundary (TASK-235). Its length is `audio.seconds`; the client's
+   * word for it is never asked.
+   */
+  readonly audio: CanonicalWav;
   /** Request ID for tracing (P9) */
   readonly requestId?: string;
 

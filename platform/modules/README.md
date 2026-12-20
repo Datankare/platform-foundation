@@ -9,17 +9,18 @@ what the registered modules add to it.
 
 ## Files
 
-| File                | What it is                                                                                                              |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `types.ts`          | `PlatformModule` — what a module may declare                                                                            |
-| `define.ts`         | `definePlatformModule` — validates and freezes a declaration                                                            |
-| `registry.ts`       | `registerModules` (once, at boot), `getModules`, `isModuleEnabled`, `getModule`; `resetModuleRegistry` (tests)          |
-| `compose.ts`        | How a core registry adds the modules' entries to its own, refusing a name already taken                                 |
-| `contributions.ts`  | What boot does with the modules: `assertModuleContributions`, `registerModuleContentTypes`, `createModuleHealthProbes`  |
-| `app-modules.ts`    | **Consumer seam** — the app's list of modules                                                                           |
-| `app-home.tsx`      | **Consumer seam** — what the app's home page shows (PF: the translation demo)                                           |
-| `manifest.json`     | Where each module's files are: code, prompts, evals, routes, components, tests, kits, migrations                        |
-| `app-manifest.json` | **Consumer seam** — the app's own: paths it adds to a platform module, its own modules, its migration prefix (TASK-157) |
+| File                      | What it is                                                                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`                | `PlatformModule` — what a module may declare                                                                            |
+| `define.ts`               | `definePlatformModule` — validates and freezes a declaration                                                            |
+| `registry.ts`             | `registerModules` (once, at boot), `getModules`, `isModuleEnabled`, `getModule`; `resetModuleRegistry` (tests)          |
+| `compose.ts`              | How a core registry adds the modules' entries to its own, refusing a name already taken                                 |
+| `contributions.ts`        | What boot does with the modules: `assertModuleContributions`, `registerModuleContentTypes`, `createModuleHealthProbes`  |
+| `app-modules.ts`          | **Consumer seam** — the app's list of modules                                                                           |
+| `app-home.tsx`            | **Consumer seam** — what the app's home page shows (PF: the translation demo)                                           |
+| `app-audio-converters.ts` | **Consumer seam** — the app's own audio converters (TASK-235; none in PF), after the platform's passthrough             |
+| `manifest.json`           | Where each module's files are: code, prompts, evals, routes, components, tests, kits, migrations                        |
+| `app-manifest.json`       | **Consumer seam** — the app's own: paths it adds to a platform module, its own modules, its migration prefix (TASK-157) |
 
 `scripts/module-manifest.cjs` is the one reader of `manifest.json` (the lint boundary, the boundary
 and manifest tests, the conformance composition and the migration replay all use it). It merges
@@ -128,8 +129,8 @@ the test setup the same way:
 
 ```typescript
 export const APP_MODULES: readonly PlatformModule[] = [
-  TRANSLATION_MODULE,
   AUDIO_CONVERT_MODULE, // a module follows the modules it depends on
+  TRANSLATION_MODULE, // depends on audio-convert (TASK-235: its input screen converts audio)
   VOICE_MODULE,
   SONG_ID_MODULE,
   SOCIAL_MODULE,

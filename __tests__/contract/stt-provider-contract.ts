@@ -5,16 +5,8 @@
  * Not a *.test.ts. GenAI principles: P1, P7, P9.
  */
 
-import type { STTProvider, AudioEncoding } from "@/platform/voice/types";
-
-const VALID_ENCODINGS: AudioEncoding[] = [
-  "WEBM_OPUS",
-  "OGG_OPUS",
-  "MP3",
-  "WAV",
-  "FLAC",
-  "LINEAR16",
-];
+import type { STTProvider } from "@/platform/voice/types";
+import type { CanonicalWav } from "@/platform/voice/canonical-wav";
 
 export const STT_CONTRACT = {
   languageCode: "en-US",
@@ -22,8 +14,11 @@ export const STT_CONTRACT = {
 
 export interface STTContractFixtures {
   makeProvider: () => STTProvider | Promise<STTProvider>;
-  /** Impl-specific: audio the implementation can transcribe offline. */
-  sampleAudioBase64: string;
+  /**
+   * Checked canonical audio the implementation can transcribe offline (TASK-235: a provider takes
+   * only a CanonicalWav and refuses anything else with a TypeError at its boundary).
+   */
+  sampleAudio: CanonicalWav;
 }
 
 export function runSTTProviderContract(fx: STTContractFixtures): void {
@@ -43,7 +38,7 @@ export function runSTTProviderContract(fx: STTContractFixtures): void {
 
   describe("transcribe", () => {
     it("returns a transcript with confidence in [0,1]", async () => {
-      const r = await provider.transcribe({ audioBase64: fx.sampleAudioBase64 });
+      const r = await provider.transcribe({ audio: fx.sampleAudio });
       expect(typeof r.transcript).toBe("string");
       expect(r.confidence).toBeGreaterThanOrEqual(0);
       expect(r.confidence).toBeLessThanOrEqual(1);
@@ -54,7 +49,7 @@ export function runSTTProviderContract(fx: STTContractFixtures): void {
 
     it("returns a language consistent with the request", async () => {
       const r = await provider.transcribe({
-        audioBase64: fx.sampleAudioBase64,
+        audio: fx.sampleAudio,
         languageCode: C.languageCode,
       });
       // The returned code is the detected/normalized language, which a real
@@ -75,12 +70,15 @@ export function runSTTProviderContract(fx: STTContractFixtures): void {
     });
   });
 
-  describe("getSupportedEncodings", () => {
-    it("returns a non-empty list of valid audio encodings", () => {
-      const encs = provider.getSupportedEncodings();
-      expect(Array.isArray(encs)).toBe(true);
-      expect(encs.length).toBeGreaterThan(0);
-      encs.forEach((e) => expect(VALID_ENCODINGS).toContain(e));
+  describe("the canonical boundary (TASK-235)", () => {
+    it("refuses raw bytes and a look-alike with a TypeError", async () => {
+      const raw = fx.sampleAudio.copyBytes();
+      await expect(provider.transcribe({ audio: raw as never })).rejects.toThrow(
+        TypeError
+      );
+      await expect(
+        provider.transcribe({ audio: { ...fx.sampleAudio } as never })
+      ).rejects.toThrow(TypeError);
     });
   });
 }

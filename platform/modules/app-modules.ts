@@ -24,8 +24,8 @@ import { SOCIAL_MODULE } from "@/platform/social/module";
 import { GAMES_MODULE } from "@/games/module";
 
 export const APP_MODULES: readonly PlatformModule[] = [
-  TRANSLATION_MODULE,
   AUDIO_CONVERT_MODULE,
+  TRANSLATION_MODULE,
   VOICE_MODULE,
   SONG_ID_MODULE,
   SOCIAL_MODULE,

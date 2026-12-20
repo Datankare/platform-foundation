@@ -41,6 +41,7 @@ import {
 } from "@/platform/observability/external-failure";
 import { logger, generateRequestId } from "@/lib/logger";
 import { parseCreditAlertAt, recordAcrCloudRequest } from "./acrcloud-usage";
+import { requireCanonicalWav, type CanonicalWav } from "./canonical-wav";
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -50,12 +51,6 @@ const SIGNATURE_VERSION = "1";
 
 /** Estimated cost per identification on ACRCloud paid tier */
 const ESTIMATED_COST_PER_CALL_USD = 0.01;
-
-/** Canonical format: 16kHz mono 16-bit = 32,000 bytes/second */
-const BYTES_PER_SECOND = 32_000;
-
-/** WAV header size in bytes */
-const WAV_HEADER_SIZE = 44;
 
 // ── ACRCloud Response Types ─────────────────────────────────────────────
 
@@ -102,11 +97,17 @@ export class ACRCloudIdentifier implements SongIdentificationProvider {
     const start = Date.now();
     const requestId = request.requestId ?? generateRequestId();
 
+    // The boundary (TASK-235): only audio canonical-wav.ts made and checked is sent — raw bytes, a
+    // copy or a look-alike throw a TypeError here, before anything leaves the process.
+    const audio = requireCanonicalWav(request.audio);
     this.validateConfig();
-    this.validateAudio(request);
+    this.validateAudio(audio);
 
-    const audioPayload = this.enforceClipLimit(request.audioData);
-    const clipDuration = Math.min(request.durationSeconds, MAX_CLIP_SECONDS);
+    // At most MAX_CLIP_SECONDS, cut on a sample with its header rewritten (it used to cut the bytes
+    // and leave the header claiming the whole length).
+    const clip = audio.slice(MAX_CLIP_SECONDS);
+    const audioPayload = clip.copyBytes();
+    const clipDuration = clip.seconds;
 
     logger.debug("ACRCloudIdentifier: sending identification request", {
       requestId,
@@ -150,28 +151,18 @@ export class ACRCloudIdentifier implements SongIdentificationProvider {
     }
   }
 
-  private validateAudio(request: IdentifyRequest): void {
-    if (request.audioData.length === 0) {
-      throw new Error("Audio data is empty");
-    }
-    if (request.durationSeconds < MIN_CLIP_SECONDS) {
+  private validateAudio(audio: CanonicalWav): void {
+    if (audio.seconds < MIN_CLIP_SECONDS) {
       throw new Error(
-        `Audio clip too short: ${request.durationSeconds}s (minimum: ${MIN_CLIP_SECONDS}s)`
+        `Audio clip too short: ${audio.seconds}s (minimum: ${MIN_CLIP_SECONDS}s)`
       );
     }
-  }
-
-  private enforceClipLimit(audioData: Buffer): Buffer {
-    const maxBytes = MAX_CLIP_SECONDS * BYTES_PER_SECOND;
-    return audioData.length > maxBytes + WAV_HEADER_SIZE
-      ? audioData.subarray(0, maxBytes + WAV_HEADER_SIZE)
-      : audioData;
   }
 
   // ── Request Building ──────────────────────────────────────────────
 
   /** Build HMAC-SHA1 signed multipart form for ACRCloud API */
-  private buildSignedFormData(audioPayload: Buffer): FormData {
+  private buildSignedFormData(audioPayload: Uint8Array): FormData {
     const timestamp = Math.floor(Date.now() / 1000).toString();
 
     const stringToSign = [

@@ -22,6 +22,7 @@
  * @module platform/voice
  */
 
+import type { CanonicalWav } from "./canonical-wav";
 import type { TTSProvider, STTProvider, TTSResult, STTResult } from "./types";
 import type {
   TranslationProvider,
@@ -53,8 +54,8 @@ const STEP_INTENT_MAP: Record<string, PipelineIntent> = {
 // ── Pipeline Types ──────────────────────────────────────────────────────
 
 export interface PipelineRequest {
-  /** Base64-encoded audio (for STT → translate → TTS flow) */
-  readonly audioBase64?: string;
+  /** Checked canonical audio (for STT → translate → TTS flow; ./canonical-wav.ts, TASK-235) */
+  readonly audio?: CanonicalWav;
   /** Text input (for translate → TTS flow, skips STT) */
   readonly text?: string;
   /** Target language for translation */
@@ -186,7 +187,7 @@ export class VoicePipeline {
    * Execute the full voice pipeline.
    *
    * Flow:
-   * 1. STT (if audioBase64 provided) — intent: inform
+   * 1. STT (if audio provided) — intent: inform
    * 2. Safety screen (if configured) — intent: checkpoint
    * 3. Translate (with cache check) — intent: propose
    * 4. TTS (if synthesize=true) — intent: commit
@@ -210,7 +211,7 @@ export class VoicePipeline {
       trajectoryId,
       actorType,
       actorId,
-      hasAudio: !!request.audioBase64,
+      hasAudio: !!request.audio,
       hasText: !!request.text,
       targetLanguage: request.targetLanguage,
       synthesize,
@@ -261,11 +262,11 @@ export class VoicePipeline {
     let transcript: string | undefined;
     let sourceLanguage: string | undefined = request.sourceLanguage;
 
-    if (request.audioBase64) {
+    if (request.audio) {
       const sttStart = Date.now();
       try {
         const sttResult: STTResult = await this.stt.transcribe({
-          audioBase64: request.audioBase64,
+          audio: request.audio,
           autoDetect: request.autoDetect ?? true,
           languageCode: request.sourceLanguage,
         });

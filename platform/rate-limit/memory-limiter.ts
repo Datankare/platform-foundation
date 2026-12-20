@@ -16,17 +16,26 @@
  * @module platform/rate-limit
  */
 
-import type { RateLimiter, RateLimitResult, RateLimitRule } from "./types";
+import type {
+  RateLimitCheckOptions,
+  RateLimiter,
+  RateLimitResult,
+  RateLimitRule,
+} from "./types";
 import { memoryPartition } from "@/platform/tenancy/partition";
 
+/** Each counted unit: its time, and its name (`units[i]` names `timestamps[i]`). */
 interface WindowEntry {
   timestamps: number[];
+  units: string[];
 }
 
 export class InMemoryRateLimiter implements RateLimiter {
   readonly name = "memory";
   private store = new Map<string, WindowEntry>();
   private readonly namespace: string;
+  /** Names each unit counted, so a refund removes that unit and no other (TASK-235 R5). */
+  private nextUnit = 0;
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options?: { namespace?: string; cleanupIntervalMs?: number }) {
@@ -54,17 +63,23 @@ export class InMemoryRateLimiter implements RateLimiter {
   private getWindow(key: string): WindowEntry {
     let entry = this.store.get(key);
     if (!entry) {
-      entry = { timestamps: [] };
+      entry = { timestamps: [], units: [] };
       this.store.set(key, entry);
     }
     return entry;
   }
 
   private pruneWindow(entry: WindowEntry, windowStart: number): void {
-    entry.timestamps = entry.timestamps.filter((ts) => ts > windowStart);
+    const keep = entry.timestamps.map((ts) => ts > windowStart);
+    entry.timestamps = entry.timestamps.filter((_, i) => keep[i]);
+    entry.units = entry.units.filter((_, i) => keep[i]);
   }
 
-  async check(identifier: string, rule: RateLimitRule): Promise<RateLimitResult> {
+  async check(
+    identifier: string,
+    rule: RateLimitRule,
+    options: RateLimitCheckOptions = {}
+  ): Promise<RateLimitResult> {
     const key = this.buildKey(identifier, rule);
     const now = Date.now();
     const windowStart = now - rule.windowSeconds * 1000;
@@ -87,7 +102,9 @@ export class InMemoryRateLimiter implements RateLimiter {
     }
 
     // Consume: add timestamp
+    const unit = `${now}:${this.nextUnit++}`;
     entry.timestamps.push(now);
+    entry.units.push(unit);
 
     return {
       allowed: true,
@@ -95,6 +112,7 @@ export class InMemoryRateLimiter implements RateLimiter {
       remaining: rule.maxRequests - entry.timestamps.length,
       resetAt,
       retryAfterSeconds: 0,
+      ...(options.refundable ? { unit } : {}),
     };
   }
 
@@ -120,6 +138,16 @@ export class InMemoryRateLimiter implements RateLimiter {
 
   async reset(identifier: string, rule: RateLimitRule): Promise<void> {
     this.store.delete(this.buildKey(identifier, rule));
+  }
+
+  /** The unit named, removed in one synchronous step: only that unit, and only once. */
+  async refund(identifier: string, rule: RateLimitRule, unit: string): Promise<boolean> {
+    const entry = this.store.get(this.buildKey(identifier, rule));
+    const at = entry ? entry.units.indexOf(unit) : -1;
+    if (!entry || at < 0) return false;
+    entry.timestamps.splice(at, 1);
+    entry.units.splice(at, 1);
+    return true;
   }
 
   /** Remove expired windows */

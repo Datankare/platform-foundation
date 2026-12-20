@@ -43,8 +43,8 @@ function emulateUpstash(): void {
       case "ZCARD":
         return zset(key).size;
       case "ZREM":
-        zset(key).delete(args[0]);
-        return 1;
+        // Redis answers the number of members removed: 0 once the member is gone.
+        return zset(key).delete(args[0]) ? 1 : 0;
       case "EXPIRE":
         return 1;
       case "DEL":
@@ -163,5 +163,36 @@ describe("RedisRateLimiter — tenants (REST emulation)", () => {
       String(mockFetch.mock.calls[mockFetch.mock.calls.length - 1][1]?.body)
     ) as string[][];
     expect(commands[1][1]).toBe(`rl:${tenantId}:iso:ip:a`);
+  });
+});
+
+describe.each([
+  ["memory", () => new InMemoryRateLimiter({ cleanupIntervalMs: 0 })],
+  [
+    "redis",
+    () => {
+      emulateUpstash();
+      return new RedisRateLimiter({ url: "https://redis.example", token: "t" });
+    },
+  ],
+] as const)("%s store — a refund stays in its tenant (TASK-235 R5)", (_name, make) => {
+  it("another tenant's refund of the same unit gives back nothing", async () => {
+    const l: RateLimiter = make();
+    const a = { tenantId: randomUUID(), mode: "shared" as const };
+    const b = { tenantId: randomUUID(), mode: "shared" as const };
+    const { unit } = await runWithTenant(a, () =>
+      l.check("ip:a", ISO_RULE, { refundable: true })
+    );
+    await expect(
+      runWithTenant(b, () => l.refund("ip:a", ISO_RULE, unit as string))
+    ).resolves.toBe(false);
+    await expect(runWithTenant(a, () => l.peek("ip:a", ISO_RULE))).resolves.toMatchObject(
+      {
+        remaining: ISO_RULE.maxRequests - 1,
+      }
+    );
+    await expect(
+      runWithTenant(a, () => l.refund("ip:a", ISO_RULE, unit as string))
+    ).resolves.toBe(true);
   });
 });

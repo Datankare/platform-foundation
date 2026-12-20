@@ -127,6 +127,31 @@ describe("daily paid-request quota on every paid route (audit X-12)", () => {
     expect(problems).toEqual([]);
   });
 
+  it("(R2, A-M4) every paid name the app declares is still called somewhere — a stale name disarms the rule", () => {
+    const sources = productionSources().map((f) => code(read(f)));
+    const stale = (APP_ROUTE_POLICY.paidCalls ?? []).filter(
+      (name) => !sources.some((src) => new RegExp(`\\b${name}\\s*\\(`).test(src))
+    );
+    expect(stale).toEqual([]);
+  });
+
+  it("(R2, A-M4) every declared audio route is found as a paid route (speech-to-text and song identification are paid)", () => {
+    const audio = (
+      JSON.parse(read("platform/modules/app-manifest.json")) as { audioRoutes?: string[] }
+    ).audioRoutes;
+    expect(Array.isArray(audio)).toBe(true);
+    expect((audio ?? []).filter((f) => !PAID_ROUTES.includes(f))).toEqual([]);
+  });
+
+  it("[self-test] (R2, A-M4) a stale paid name is reported", () => {
+    const src =
+      "export async function POST(r) { await getSTTProvider().transcribe({ audio }); }";
+    const stale = ["transcribeAudio", "transcribe"].filter(
+      (name) => !new RegExp(`\\b${name}\\s*\\(`).test(src)
+    );
+    expect(stale).toEqual(["transcribeAudio"]);
+  });
+
   it("lists no exempt route that does not exist, and gives each a reason", () => {
     for (const [f, reason] of Object.entries(EXEMPT)) {
       expect({
@@ -149,6 +174,17 @@ describe("daily paid-request quota on every paid route (audit X-12)", () => {
     ],
   ])("[self-test] the checker catches %s", (_label, src) => {
     expect(quotaProblem(src)).not.toBeNull();
+  });
+
+  it("[self-test] a member call of a declared paid name counts: speech-to-text through its provider (TASK-235, CF2-5)", () => {
+    const before =
+      "export async function POST(r) { const t = await getSTTProvider().transcribe({ audio }); await enforceDailyPaidQuota(r, id); }";
+    const after =
+      "export async function POST(r) { await enforceDailyPaidQuota(r, id); await getSTTProvider().transcribe({ audio }); }";
+    expect(quotaProblem(before, ["transcribe"])).toBe(
+      "counts the quota only after a paid call"
+    );
+    expect(quotaProblem(after, ["transcribe"])).toBeNull();
   });
 
   it("the checker accepts the quota before the paid call, and ignores unpaid routes", () => {

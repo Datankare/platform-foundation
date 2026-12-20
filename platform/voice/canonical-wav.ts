@@ -387,6 +387,26 @@ export async function encodeCanonicalPcm(
   return new CanonicalWav(MINT, pcm);
 }
 
+/**
+ * Silence for a health probe, `seconds` long (TASK-235). Imported only by the two readiness probes
+ * (song-id-health.ts, health-probe.ts) — guard G9 holds that, so silence can never again reach a
+ * paid call for a person (CA-3). Throws RangeError unless 0 < seconds ≤ 60.
+ */
+export function canonicalSilence(seconds: number): CanonicalWav {
+  if (
+    typeof seconds !== "number" ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0 ||
+    seconds > 60
+  ) {
+    throw new RangeError("canonicalSilence needs 0 < seconds <= 60");
+  }
+  const n = samplesIn(seconds);
+  if (n === 0) throw new RangeError("canonicalSilence would make no samples");
+  return new CanonicalWav(MINT, new Uint8Array(n * 2));
+}
+
+Object.freeze(canonicalSilence);
 Object.freeze(audioTypesFor);
 Object.freeze(samplesIn);
 Object.freeze(requireCanonicalWav);

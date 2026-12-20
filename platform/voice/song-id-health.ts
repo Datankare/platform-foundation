@@ -9,6 +9,7 @@
  */
 
 import type { SongIdentificationProvider } from "./identify-types";
+import { canonicalSilence } from "./canonical-wav";
 import type { HealthProbe, HealthCheckResult } from "@/platform/observability/types";
 import {
   probeResponsive,
@@ -23,13 +24,12 @@ export async function checkSongIdHealth(
   provider: SongIdentificationProvider,
   timeoutMs?: number
 ): Promise<ProviderHealthStatus> {
-  // Minimal WAV-like buffer — provider may return no match (healthy)
-  // or throw a validation error (also healthy — means it's reachable)
-  const minimalAudio = Buffer.alloc(160_000, 0); // ~5s at 32kB/s
+  // Five seconds of canonical silence (TASK-235: a real canonical WAV, made only for the two
+  // readiness probes — guard G9). The provider may answer "no match" (healthy) or refuse it (also
+  // healthy — it answered).
   return probeResponsive(provider.name, () =>
     provider.identify({
-      audioData: minimalAudio,
-      durationSeconds: 5,
+      audio: canonicalSilence(5),
       requestId: "health-check",
       // The probe's budget bounds the billed call (TASK-197 review round 3, N4).
       ...(timeoutMs !== undefined

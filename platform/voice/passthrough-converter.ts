@@ -1,62 +1,52 @@
 /**
- * platform/voice/passthrough-converter.ts — Passthrough audio converter
+ * platform/voice/passthrough-converter.ts — the default audio converter: it converts nothing and
+ * checks everything (TASK-235, ADR-061 Part 2; DESIGN-56f2 §4.3)
  *
- * Optimization path: if audio is already WAV, passes through without
- * re-encoding. Non-authoritative — does NOT validate WAV header parameters.
- * Use FfmpegServiceConverter for guaranteed canonical format compliance.
+ * Declares `convertsArbitraryAudio: false`, so the app converts in the person's browser
+ * (./browser-audio.ts) and sends canonical WAV. Here the bytes get the strict canonical check
+ * (./canonical-wav.ts checkCanonicalWav: the 44-byte header byte for byte, no other chunk, the
+ * limits); any other format is refused `unsupported_format`. Nothing leaves the process, so its
+ * cost is 0 and its readiness is local.
  *
- * Use cases:
- *   - Development/testing without ffmpeg service dependency
- *   - Pre-converted audio from trusted sources
- *   - Reducing latency when source is known to be canonical
- *
- * GenAI Principles:
- *   P5  — estimatedCostUsd = 0 (no processing)
- *   P7  — Provider abstraction: swappable via AUDIO_CONVERTER env var
- *   P11 — Graceful degradation: works offline, no external dependency
+ * Imported only by the registry (./audio-converters.ts) and the kits — guard G1.
  *
  * @module platform/voice/audio-convert
  */
 
-import type {
-  AudioFormatConverter,
-  ConversionRequest,
-  ConversionResult,
-  SourceAudioFormat,
+import { AudioLimitsError, checkCanonicalWav } from "./canonical-wav";
+import {
+  AudioConversionError,
+  type AudioConverterCapabilities,
+  type AudioFormatConverter,
+  type ConversionRequest,
+  type ConversionResult,
+  type SourceAudioFormat,
 } from "./audio-format-types";
 
-// ── Implementation ──────────────────────────────────────────────────────
+const CAPABILITIES: AudioConverterCapabilities = Object.freeze({
+  convertsArbitraryAudio: false,
+});
 
 export class PassthroughConverter implements AudioFormatConverter {
-  readonly name = "passthrough";
+  readonly capabilities: AudioConverterCapabilities = CAPABILITIES;
 
-  async convert(request: ConversionRequest): Promise<ConversionResult> {
-    const start = Date.now();
-    const { audioData, sourceFormat } = request;
-
-    if (sourceFormat !== "wav") {
-      throw new Error(
-        `PassthroughConverter only accepts WAV input, got: ${sourceFormat}. ` +
-          `Use ffmpeg-service converter for format conversion.`
-      );
-    }
-
-    return {
-      audioData,
-      sourceFormat,
-      converted: false,
-      latencyMs: Date.now() - start,
-      sourceSizeBytes: audioData.length,
-      outputSizeBytes: audioData.length,
-      estimatedCostUsd: 0,
-    };
-  }
-
-  supportsFormat(format: SourceAudioFormat): boolean {
+  accepts(format: SourceAudioFormat): boolean {
     return format === "wav";
   }
 
-  getSupportedFormats(): SourceAudioFormat[] {
-    return ["wav"];
+  async convert(request: ConversionRequest): Promise<ConversionResult> {
+    if (request.sourceFormat !== "wav") {
+      throw new AudioConversionError("unsupported_format");
+    }
+    let checked;
+    try {
+      checked = checkCanonicalWav(request.audio, request.limits);
+    } catch (e) {
+      // Unusable limits are a configuration fault, never the audio's.
+      if (e instanceof AudioLimitsError) throw new AudioConversionError("misconfigured");
+      throw e;
+    }
+    if (!checked.ok) throw new AudioConversionError(checked.code);
+    return { audio: checked.wav, converted: false, estimatedCostUsd: 0 };
   }
 }

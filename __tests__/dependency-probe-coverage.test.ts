@@ -50,6 +50,15 @@ const CORE_SETTING: Readonly<Record<keyof typeof CORE_DEPENDENCY_COVERAGE, strin
   jobStore: "JOB_STORE",
 };
 
+/**
+ * Every selection exempt from a readiness probe today, by owner=selection (TASK-235: pinned; a new
+ * exemption is a reviewed change here, and one that goes must leave this list).
+ */
+const PINNED_EXEMPTIONS: readonly string[] = [
+  "core.embeddingProvider=openai",
+  "core.errorReporter=sentry",
+];
+
 interface Row {
   readonly owner: string;
   readonly setting: string;
@@ -171,6 +180,18 @@ describe("every dependency a selection reaches has a readiness probe (TASK-197, 
         }).toEqual({ who: `${r.owner}=${r.selection}`, len: true });
       }
     }
+  });
+
+  it("pins the exemptions: the list only shrinks (TASK-235 removed the audio converter's)", () => {
+    const exempt = rows()
+      .filter(
+        (r) => r.coverage && typeof r.coverage === "object" && "exempt" in r.coverage
+      )
+      .map((r) => `${r.owner}=${r.selection}`)
+      .sort();
+    expect(exempt).toEqual(PINNED_EXEMPTIONS.filter((e) => exempt.includes(e)));
+    expect(exempt.filter((e) => !PINNED_EXEMPTIONS.includes(e))).toEqual([]);
+    expect(exempt.some((e) => e.includes(".audioConverter="))).toBe(false);
   });
 
   it("registers, for each selection that names a probe, that probe", () => {

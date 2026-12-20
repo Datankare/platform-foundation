@@ -93,7 +93,7 @@ const OTHERS: readonly Fixture[] = [
   {
     name: "song-id → audio-convert (declared)",
     filePath: SONG_ID,
-    code: importing("./audio-converter-readiness", "isAudioConverterReady"),
+    code: importing("./audio-converters", "getAudioConverter"),
   },
   {
     name: "song-id → voice (undeclared)",
@@ -102,7 +102,7 @@ const OTHERS: readonly Fixture[] = [
   },
   {
     name: "audio-convert → song-id (undeclared)",
-    filePath: "platform/voice/ffmpeg-converter.ts",
+    filePath: "platform/voice/passthrough-converter.ts",
     code: importing("./mock-identify", "MockSongIdentifier"),
   },
   {

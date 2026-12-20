@@ -237,7 +237,7 @@ Four architectural commitments span all phases (see ADR-014, ADR-015, ADR-016, A
 | VoicePipeline orchestrator — STT → safety → translate → TTS    | ✅     |
 | Agentic voice pipeline (P15-P18: identity, intent, trajectory) | ✅     |
 | SongIdentificationProvider (ACRCloud, mock)                    | ✅     |
-| AudioFormatConverter (ffmpeg-service, passthrough, mock)       | ✅     |
+| AudioFormatConverter (one interface, passthrough by default)   | ✅     |
 | Canonical audio format — WAV 16kHz mono s16 PCM                | ✅     |
 | Privacy: metadata stripping, clip limits, no-audio-in-logs     | ✅     |
 | Health probes for all voice providers                          | ✅     |

@@ -1,6 +1,9 @@
 # ADR-061: Audio in the Browser — One Strictly Checked WAV
 
-Status: Part 1 Accepted (2026-11-17, batch 56f-1, TASK-234; §5 added 2026-11-18 from the first run on the owner's Mac, §6 from the second). Decision maker: Raman Sud — the decisions marked **Owner's decision** were his, on the dates given. Parts 2 and 3 are appended by the batches that build them.
+Status: Part 1 Accepted (2026-11-17, batch 56f-1, TASK-234; §5 added 2026-11-18 from the first run
+on the owner's Mac, §6 from the second). Part 2 Accepted (2026-11-21, batch 56f-2, TASK-235).
+Decision maker: Raman Sud — the decisions marked **Owner's decision** were his, on the dates given.
+Part 3 is appended by the batch that builds it.
 Related: ADR-054 (the audio-convert module), ADR-055 (deploy anywhere); `docs/AUDIO_CONVERSION.md` (the adopter's guide); `platform/voice/canonical-wav.ts`, `platform/voice/browser-audio.ts`, `platform/voice/browser-recorder.ts`; `e2e/audio/` and `.github/workflows/browser-audio.yml` (platform-foundation's cross-browser gate).
 
 ---
@@ -93,3 +96,109 @@ The last cell is where the safety would be lost silently, so it asserts the boun
 **What the third run (`b56f1r4-mac-pf-1`) tests first.** (1) Safari's own WebM recording as an **upload** in Firefox, WebKit and Safari — a new case; its cell ("decodes") is written from the second run's separate observations of the probe and of the decoder on that file. (2) The `bounded-by-declared-length` assertion itself (its values are the second run's). (3) Reported, with no cell: how much each engine's decoder alone makes of the lying file, and what the probe answers for an 80 s duration-less WebM made in code from Safari's own recording (`nodur-80s-safari-form.webm`) — whether the seek probe in WebKit and Safari finds the real end of a long file of a real recorder's form, which the generated files could not show there. **Still open after it, and said so:** why the generated form is refused, and what Safari does with a duration-less WebM written by Firefox's recorder or by another tool. If a claimed kind of file turns out not to be convertible in Safari, it is the owner's decision as §5 says.
 
 Sources added: WebKit Bugzilla 198015, "Cannot play audio created from blob" (reported by jordan.michael.last; analysis by Jer Noble) — read through a page summary, not the page itself. "MIME Sniffing" (WHATWG; editor Gordon P. Hemsley) — the practice of naming a media type from leading bytes; its text could not be fetched while this was written, so the table in `browser-audio.ts` is built from each format's own specification and is stricter.
+
+---
+
+## Part 2 — audio through one interface: the server path, the routes and screens, the guards, and
+
+the old service retired (2026-11-21)
+
+### 7. Context
+
+After Part 1 the browser could make canonical WAV, but nothing used it: Playform's routes still
+chose a converter by name (`mock` by default — which sent 100 bytes of silence to the paid
+song-identification call), labelled an iPhone `.m4a` as MP3 to Google, and showed Music where it
+could not work. Production still named a hosted converter in an AWS account the owner lost in
+September 2026.
+
+**Owner's decisions (2026-11-17):** one documented abstraction that the platform itself uses, with
+exactly one path; capability read from what an implementation declares; one conformance kit for
+every implementation including ours; production settings change only at promotion, each owner step
+with a state check first; nothing fails silently; a missed production setting must not take the site
+down. D-1 the Music clip 15 s; D-3 Safari before 18.4 not claimed; D-4 keep `/api/transcribe`.
+
+### 8. Decisions
+
+**D5 — One interface, one registry, one door.** `AudioFormatConverter` (capabilities, `accepts`,
+`convert` throwing `AudioConversionError` only) in `platform/voice/audio-format-types.ts`.
+`platform/voice/audio-converters.ts` lists every implementation an app can select — the platform's
+`passthrough` and then the app's own (`platform/modules/app-audio-converters.ts`, excluded from the
+platform sync) — and `getAudioConverter()` returns the selected one wrapped: a result that is not a
+genuine `CanonicalWav` within the limits, a bad cost or a foreign error becomes `misconfigured`, and
+a WAV-only implementation is never handed another format. An instance has no id, so nothing can
+branch on which implementation runs. `mock` and the hosted client are deleted, not hidden.
+
+**D6 — Capability, not identity.** The app reads `convertsArbitraryAudio` and nothing else. False
+(passthrough): the browser converts. True: uploads go untouched; recordings are always converted.
+
+**D7 — Every provider boundary takes `CanonicalWav`.** `IdentifyRequest.audio`, `STTRequest.audio`,
+`PipelineRequest.audio`; each provider calls `requireCanonicalWav`. Song identification sends
+`audio.slice(15)` (the header rewritten); Google always receives `LINEAR16` at 16 000 Hz. The
+client's word for the length (`duration`) and the encoding fields are gone. Health probes send
+`canonicalSilence`, which only the two probes may import. One Google Speech-to-Text client:
+Playform's second one is deleted, and the STT slot stores its provider (`getSTTProvider`) — Google
+by default, the mock only in local and CI runs.
+
+**D8 — Availability follows configuration.** One set of feature checks answers the page,
+`GET /api/features` and `requireFeature`: `music_identification` (ACRCloud configured, or the mock
+identifier as a preview in local and CI runs), `audio_upload` (speech-to-text usable),
+`server_audio_conversion` (a converting implementation) — each with the converter configured. A
+configured service that is down still offers the feature and answers `audio.converter_unavailable`
+at use; unusable stored Music limits do the same, with an operator alert and readiness's
+`song-limits` degraded.
+
+**D9 — Settings refused at build, and at boot.** One function per module names every problem: an
+unknown `AUDIO_CONVERTER`, any `AUDIO_CONVERTER_*` the selection does not read, the mock
+speech-to-text on a deployment. npm's `prebuild` runs it in plain Node, so a host that builds from
+the repository marks the new deployment failed and keeps serving the old one; the environment
+contract runs the same functions at boot (refusing in production — the module slots declare them,
+because the core may not import a module, ADR-054 D3).
+
+**D10 — The guards.** `__tests__/audio-one-path-guard.test.ts` (G1–G10, re-exports) and
+`__tests__/browser-audio-imports.test.ts` (R3 with `AudioContext`, R5: who may import the browser
+modules) hold the one path; each rule has an exact per-repository count, a planted violation and a
+clean snippet.
+
+**D11 — The routes, one order.** Sign-in → rate limit → shape (400; 413 when the body is too
+large: from its declared Content-Length before a byte is read, or by a counting read that stops at
+the limit — R2) → feature (501) → limits → format → convert → the paid quota → provider.
+`/api/identify` reads one multipart `audio` part; `/api/extract` chooses its audio branch only from
+the declared MIME's essence; `/api/transcribe` takes
+`{ audioBase64 ≤ 4 194 304 chars, format?, languageCode?, autoDetect? }` and nothing else, each
+value of its type. One 28 s deadline (`maxDuration` 30) covers reading the body, conversion and the
+provider, started once per request; when it passes — a body that has not arrived, a conversion or a
+provider call that has not finished — or the provider's own timer fires, the answer is 504
+`audio.timeout` (R3, R4; `/api/extract`'s
+body: `app.extract.timeout`), never a 500. The quota is counted only after the deadline is checked,
+and the deadline is checked again immediately before the call is sent: a deadline passed before the
+count spends nothing; one that passed during the limiter's round trip gives the unit back
+(`RateLimiter.refund`, atomic, at most once) and answers 504 — a refund that fails is logged, still
+504 (R5); the count may take only the time left before the deadline and the refund one second (R6);
+the deadline is taken at the top of the handler, the count's bound covers its stored rule, the
+output screen gets the time left less one second, and the route answers by the deadline plus one
+second — 29 s from the handler's start, under `maxDuration` — whatever any step does (R7; exactly
+what holds, and the one thing that does not, in AUDIO_CONVERSION.md ch. 1); a call handed to `fetch`
+spends its unit. `/api/transcribe`'s raw body may be six times its base64 limit plus 1 KiB (JSON's
+six-byte `\uXXXX` escapes); its audio is then held to the limit, 413 past it (R3, R4). A language
+tag is used only as given (absent: en-US; sent empty: refused).
+
+### 9. Consequences
+
+- The retired service is **abandoned, not deleted**: it may still run in the lost account, which
+  nothing of ours can reach. What is verifiable is that nothing of ours names it: the guard (G7),
+  the build and boot checks (no setting can select it or carry its URL or key), the owner's Vercel
+  steps (O-1 to O-3) and a read-only DNS check that no record names the old host (the owner's
+  lost-account housekeeping, outside this repository). No ffmpeg build is built, distributed or run
+  by the platform (TASK-125's codec question is moot).
+- An app that registers the translation module now also registers audio-convert (its input screen
+  converts audio in the browser).
+- Not verified here and said so: Vercel's handling of `prebuild` and of a failed build is from its
+  documentation (the first dev deploy after O-1 is the first proof); ACRCloud's acceptance of our
+  WAV is first proven by the live journey on staging (O-6); Google's acceptance of LINEAR16 at 16
+  kHz by every CI run with the speech key.
+
+Sources: Google Cloud, "Introduction to audio encoding for Speech-to-Text" and "Speech-to-Text v1
+quotas and limits"; ACRCloud, "Identification API" and "Recognize music"; Node.js documentation,
+"Module customization hooks" (OpenJS Foundation); Vercel, "Configuring a Build" and "Performing an
+Instant Rollback on a Deployment"; PLAN-REVIEW-A/-B, BROWSER-AUDIO-REVIEW-A/-B and CONFIRM-56f2
+(Datankare, 2026-11-17).

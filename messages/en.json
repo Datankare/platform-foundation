@@ -48,6 +48,15 @@
       "self_approval": "You cannot approve your own change; another approver must clear it.",
       "stale": "What this change would replace changed after it was requested, so nothing was changed. Request the change again."
     },
+    "audio": {
+      "converter_unavailable": "Audio can't be processed right now. Please try again in a minute.",
+      "invalid": "This audio couldn't be read. It may be damaged or in a format your browser can't open.",
+      "timeout": "This took too long, so it was stopped. Please try again, ideally on a stronger connection.",
+      "too_large": "This audio is too large. The limit is {maxMb, number} MB.",
+      "too_long": "This audio is longer than {maxSeconds, number} seconds. Use a shorter clip.",
+      "too_short": "This audio is too short. It must be at least {minSeconds, number} seconds long.",
+      "unsupported_format": "This audio format isn't accepted here."
+    },
     "auth": {
       "account_exists": "An account with this email already exists.",
       "challenge_failed": "Verification did not complete. Try again.",
@@ -1975,7 +1984,10 @@
       "mode_music_title": "Hold your mic near a song to identify it",
       "mode_file_label": "File",
       "mode_file_title": "Upload audio, PDF, or text files to extract content",
-      "default_placeholder": "Type, speak, or drop a file..."
+      "mode_file_title_text": "Upload a PDF or text file to extract its content",
+      "default_placeholder": "Type, speak, or drop a file...",
+      "mode_music_preview": "Sample results",
+      "mode_music_preview_aria": "Music — sample results (a preview)"
     },
     "appeal": {
       "your_appeal_has_been_submitted": "Your appeal has been submitted. A moderator will review it.",

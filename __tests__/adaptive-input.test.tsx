@@ -605,3 +605,51 @@ describe("AdaptiveInput — edge cases", () => {
     expect(clearBtn.disabled).toBe(true);
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════ OFFERED MODES (TASK-235;
+// R2, reviews A-L21, A-N9, A-L17)
+// ═══════════════════════════════════════════════════════════════════════
+
+describe("AdaptiveInput — the modes this deployment offers", () => {
+  it("renders only the offered pills, in order; aria-pressed on the active one", () => {
+    renderInput({ modes: ["text", "file"], output: makeOutput({ mode: "file" }) });
+    expect(screen.queryByTestId("mode-pill-music")).toBeNull();
+    expect(screen.queryByTestId("mode-pill-speech")).toBeNull();
+    expect(screen.getByTestId("mode-pill-text").getAttribute("aria-pressed")).toBe(
+      "false"
+    );
+    expect(screen.getByTestId("mode-pill-file").getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    const pills = screen
+      .getAllByRole("button")
+      .filter((b) => b.getAttribute("data-testid")?.startsWith("mode-pill-"));
+    expect(pills.map((b) => b.getAttribute("data-testid"))).toEqual([
+      "mode-pill-text",
+      "mode-pill-file",
+    ]);
+  });
+
+  it("a Music preview reads Sample results and keeps Music in its accessible name", () => {
+    renderInput({ musicPreview: true });
+    const pill = screen.getByTestId("mode-pill-music");
+    expect(pill.textContent).toBe("Sample results");
+    expect(screen.getByRole("button", { name: /Music — sample results/ })).toBe(pill);
+    renderInput({ musicPreview: false });
+    expect(screen.getAllByTestId("mode-pill-music")[1].textContent).toBe("Music");
+    expect(
+      screen.getAllByTestId("mode-pill-music")[1].getAttribute("aria-label")
+    ).toBeNull();
+  });
+
+  it("the File hint names audio only where audio upload is offered", () => {
+    renderInput({ fileAudio: false });
+    expect(screen.getByTestId("mode-pill-file").getAttribute("title")).toBe(
+      "Upload a PDF or text file to extract its content"
+    );
+    renderInput({ fileAudio: true });
+    expect(screen.getAllByTestId("mode-pill-file")[1].getAttribute("title")).toMatch(
+      /audio/i
+    );
+  });
+});

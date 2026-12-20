@@ -16,6 +16,7 @@ jest.mock("@/shared/config/apiKeys", () => ({
 
 import { runSTTProviderContract } from "./contract/stt-provider-contract";
 import { GoogleSTTProvider } from "@/platform/voice/google-stt";
+import { genuineWav } from "./helpers/canonical-audio";
 
 function ok(body: Record<string, unknown>) {
   return { ok: true, status: 200, json: async () => body };
@@ -44,6 +45,31 @@ afterAll(() => {
 describe("STTProvider contract — Google (PF reference impl)", () => {
   runSTTProviderContract({
     makeProvider: () => new GoogleSTTProvider(),
-    sampleAudioBase64: Buffer.from("contract-fake-audio").toString("base64"),
+    sampleAudio: genuineWav(2),
+  });
+});
+
+describe("the request Google receives (TASK-235, S1: CA-2 cannot come back)", () => {
+  it("is LINEAR16 at 16 000 Hz with the canonical WAV's bytes, always", async () => {
+    const audio = genuineWav(2);
+    await new GoogleSTTProvider().transcribe({ audio, languageCode: "en-US" });
+    const calls = (global.fetch as jest.Mock).mock.calls;
+    const [url, init] = calls[calls.length - 1] as [string, RequestInit];
+    expect(url).toBe("https://speech.googleapis.com/v1/speech:recognize");
+    const body = JSON.parse(String(init.body)) as {
+      config: Record<string, unknown>;
+      audio: { content: string };
+    };
+    expect(body.config.encoding).toBe("LINEAR16");
+    expect(body.config.sampleRateHertz).toBe(16000);
+    expect(body.audio.content).toBe(audio.toBase64());
+  });
+
+  it("sends nothing for raw bytes: a TypeError before any request", async () => {
+    const before = (global.fetch as jest.Mock).mock.calls.length;
+    await expect(
+      new GoogleSTTProvider().transcribe({ audio: genuineWav(2).copyBytes() as never })
+    ).rejects.toThrow(TypeError);
+    expect((global.fetch as jest.Mock).mock.calls.length).toBe(before);
   });
 });

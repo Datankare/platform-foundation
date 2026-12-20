@@ -3,6 +3,11 @@
 Status: Accepted (Phase 5 Sprint 6). Decision maker: Raman Sud.
 Related: ADR-015 (GenAI-native stack), ADR-017 §8 (GenAI-native surface map $\u2014 multimodal), ADR-022 (agent runtime / provider orchestration), ADR-014 (observability), ADR-045 (governed image generation), ADR-046 (multimodal content safety), ADR-047 (provenance & synthetic-media detection). `platform/ai/types.ts`, `platform/ai/provider.ts`, `platform/ai/orchestrator.ts`.
 
+> **Superseded in part by ADR-061 (2026-11-21, TASK-235).** The hosted ffmpeg-service converter and
+> the `mock` converter this record names are retired: audio is converted in the person's browser,
+> and every audio route goes through one interface whose default, `passthrough`, checks the
+> canonical WAV. The rest of this record stands.
+
 ---
 
 ## 1. The end state

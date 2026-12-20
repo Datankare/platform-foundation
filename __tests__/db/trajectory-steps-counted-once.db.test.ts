@@ -354,22 +354,23 @@ dbDescribe("R2: a statement's steps update each trajectory once (TASK-230)", () 
         throw e;
       }
     };
-    const toastPages = async () =>
-      Number(
-        (
-          await owner.query<{ n: string }>(
-            `select (pg_relation_size(c.reltoastrelid) / current_setting('block_size')::int)::text as n
-               from pg_class c where c.oid = 'public.agent_trajectory_steps'::regclass`
-          )
-        ).rows[0].n
-      );
     const empty = await trajectory();
     const full = await trajectory();
     for (let i = 0; i < 20; i++) await appendBig(full, i);
-    const pagesBefore = await toastPages();
     const onEmpty = await toastReadsOf(() => appendBig(empty, 0));
-    // One large step's own pages: what reading a single other step would cost at the least.
-    const stepPages = (await toastPages()) - pagesBefore;
+    // One large step's own pages, from its stored size: what reading a single other step would cost
+    // at the least. Not from the toast table's growth: under parallel load another worker's freed
+    // space can take the insert, and the table does not grow (seen on the owner's Mac at 12
+    // workers: 0 pages).
+    const stepPages = Number(
+      (
+        await owner.query<{ n: string }>(
+          `select ceil(pg_column_size(step)::numeric / current_setting('block_size')::int)::text as n
+             from agent_trajectory_steps where trajectory_id = $1::uuid and seq = 0`,
+          [empty]
+        )
+      ).rows[0].n
+    );
     const onFull = await toastReadsOf(() => appendBig(full, 20));
     // The 20 large steps already there (≈ 5.8 MB) are not read: the reads are the new step's own,
     // measured once by the statement trigger, either way. Not exact equality: the toast table is

@@ -9,7 +9,10 @@ import { RedisRateLimiter } from "./redis-limiter";
 import { PostgresRateLimiter } from "./postgres-limiter";
 import type { RateLimiter } from "./types";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
-import { getRateLimitStoreSetting } from "@/platform/providers/environment-contract";
+import {
+  getRateLimitStoreSetting,
+  shownSetting,
+} from "@/platform/providers/environment-contract";
 import { hasDatabase } from "@/platform/data";
 
 /**
@@ -70,7 +73,7 @@ export function createRateLimiter(config?: {
       return new InMemoryRateLimiter({ namespace, cleanupIntervalMs: 0 });
     default:
       throw new Error(
-        `RATE_LIMIT_STORE="${String(provider)}" is not a rate-limit store (postgres, supabase, upstash, memory).`
+        `RATE_LIMIT_STORE is ${shownSetting(String(provider))}, not a rate-limit store (postgres, supabase, upstash, memory).`
       );
   }
 }

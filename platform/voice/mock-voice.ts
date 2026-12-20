@@ -3,7 +3,8 @@
  *
  * Deterministic results for tests. Zero API cost.
  * TTS returns a predictable base64 string.
- * STT returns input-dependent transcription.
+ * STT checks its audio as the real provider does (requireCanonicalWav) and returns a fixed
+ * transcript (TASK-235, WA-11): it is honoured only under the harness (./stt-settings.ts).
  *
  * @module platform/voice
  */
@@ -15,8 +16,8 @@ import type {
   TTSResult,
   STTRequest,
   STTResult,
-  AudioEncoding,
 } from "./types";
+import { requireCanonicalWav } from "./canonical-wav";
 import { VOICE_SUPPORTED_CODES } from "./voices";
 import { getByteLength, chunkText } from "./chunker";
 
@@ -67,6 +68,9 @@ export class MockTTSProvider implements TTSProvider {
   }
 }
 
+/** What MockSTTProvider always hears. */
+export const MOCK_TRANSCRIPT = "mock transcription";
+
 // ── Mock STT ────────────────────────────────────────────────────────────
 
 export class MockSTTProvider implements STTProvider {
@@ -83,18 +87,11 @@ export class MockSTTProvider implements STTProvider {
   }
 
   async transcribe(request: STTRequest): Promise<STTResult> {
+    // The same boundary as the real provider: raw bytes or a look-alike throw TypeError.
+    requireCanonicalWav(request.audio);
     this._callCount++;
-
-    // Decode the base64 to get a predictable transcript
-    let transcript: string;
-    try {
-      transcript = Buffer.from(request.audioBase64, "base64").toString("utf-8");
-    } catch {
-      transcript = "mock transcription";
-    }
-
     return {
-      transcript,
+      transcript: MOCK_TRANSCRIPT,
       confidence: 0.95,
       languageCode: request.languageCode ?? "en-US",
       latencyMs: 1,
@@ -103,9 +100,5 @@ export class MockSTTProvider implements STTProvider {
 
   getSupportedLanguages(): string[] {
     return [...VOICE_SUPPORTED_CODES];
-  }
-
-  getSupportedEncodings(): AudioEncoding[] {
-    return ["WEBM_OPUS", "OGG_OPUS", "MP3", "WAV", "FLAC", "LINEAR16"];
   }
 }

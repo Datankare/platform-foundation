@@ -1618,3 +1618,53 @@ hash of the screened text and no model words; its own moves in a session it shar
 their action and time, with their input and output emptied. A shared session's **state** is the
 participants' together and stays; an app that keeps a participant's words in its state erases them
 in its own deletion module.
+
+## Audio (TASK-234–236)
+
+**Settings to delete, per environment, before the deploy that carries TASK-235** (Vercel → Project →
+Settings → Environment Variables; the new build stops at `prebuild` while any is set, and the
+deployment serving keeps serving):
+
+| Setting                                        | Why                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `AUDIO_CONVERTER` = `mock` or `ffmpeg-service` | Removed values: unset it (→ `passthrough`), or name an id your app registered                           |
+| `AUDIO_CONVERTER_URL`, `AUDIO_CONVERTER_KEY`   | No converter in this release reads them; refused when set. Delete the key from your credential register |
+| `STT_PROVIDER` = `mock` on a deployment        | The mock returns a fixed transcript: local and CI runs only. Unset it (→ `google`)                      |
+
+**Code changes:** `IdentifyRequest` takes `audio: CanonicalWav` (no `audioData`, no
+`durationSeconds`); `STTRequest` takes `audio: CanonicalWav` (no `audioBase64`, `encoding`,
+`sampleRateHertz`); `STTProvider.getSupportedEncodings` is gone; `PipelineRequest.audio` replaces
+`audioBase64`; `AudioFormatConverter` is `{ capabilities, accepts, convert }` with
+`ConversionRequest { audio, sourceFormat, limits, requestId, signal, deadline }` and
+`ConversionResult { audio, converted, estimatedCostUsd }`, throwing `AudioConversionError`;
+`MockAudioConverter`, `FfmpegServiceConverter`, `checkAudioConverterHealth` and
+`isAudioConverterReady` are deleted (`audioConverterOffer`, `getAudioConverter`). Your app's
+`app-modules.ts` lists `AUDIO_CONVERT_MODULE` before `TRANSLATION_MODULE` (translation now depends
+on it). Your `app/HomeClient.tsx` is the platform's (it forwards the page's props to your
+`AppHome`). Add `platform/modules/app-audio-converters.ts` to your sync excludes and keep your own
+copy (`APP_AUDIO_CONVERTERS = []` if you register none); your app manifest may declare
+`audioRoutes`, `binaryBodyRoutes` and `browserAudioConsumers` (each list held exact by the guards).
+A sync does not delete files: delete `platform/voice/ffmpeg-converter.ts`,
+`platform/voice/mock-audio-converter.ts`, `platform/voice/audio-convert-health.ts` and
+`platform/voice/audio-converter-readiness.ts` yourself. `RateLimiter` gains
+`refund(identifier, rule, unit)` and `check(identifier, rule, { refundable })` names the unit it
+counted (`RateLimitResult.unit`, R5): a store of your own implements both and passes the kit's
+refund cases (`__tests__/contract/rate-limiter-contract.ts`); a test double typed as `RateLimiter`
+adds `refund`.
+R6: `RateLimitCharge` takes `{ checkWithinMs }` (a check slower than that is
+abandoned: send nothing when `charge.abandoned`); `offeredAudio(host, forwardedHost)` takes no third
+argument (tests use `offeredAudioForTests`); EMBEDDING_PROVIDER, ERROR_REPORTER, REALTIME_PROVIDER
+and every store selector must be one of their names (`CORE_SELECTOR_VALUES`) or boot refuses in
+production; the import guards refuse source twins, tracked symlinks, string-named imports and
+exports, wildcard ambient modules and specifiers with a query or fragment — fix any your app has
+before syncing. The canary `next build` (minutes; next/font's Google request is stood in for, so no
+network is needed) runs in its own step, `npm run test:canary` (R7B): add it to your CI after the
+build, as platform-foundation's ci.yml does; `npm test` and the other jest passes leave it out and
+say so.
+
+**API changes:** `/api/transcribe` takes
+`{ audioBase64 (≤ 4 194 304 characters), format?: "wav", languageCode?, autoDetect? }` — `encoding`
+and `sampleRateHertz` are refused 400 — and is gated on `audio_upload`. `/api/identify` no longer
+reads `duration`. Refusals of audio are the six `audio.*` codes (`audio.unsupported_format` 415,
+`audio.invalid` 422, `audio.too_large` 413, `audio.too_short` / `audio.too_long` 422,
+`audio.converter_unavailable` 503); Playform's `app.song_id.recording_too_long/short` are gone.

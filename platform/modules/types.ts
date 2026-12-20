@@ -73,12 +73,26 @@ export interface ModuleProviderSlot {
   readonly values: readonly string[];
   /** The selection when the setting is unset. */
   readonly defaultValue: string;
+  /**
+   * How the slot reads its setting, when it has its own rule (platform TASK-235 R4: AUDIO_CONVERTER
+   * is trimmed and a blank value is unset, as its build and boot checks read it). Absent: the raw
+   * setting, or `defaultValue` when unset.
+   */
+  readonly select?: (env: EnvSource) => string;
   /** Present for a durable store: see DurableSlot. */
   readonly durable?: DurableSlot;
   /** Every singleton init writes, so resetProviders() clears it (ADR-032). */
   readonly singletonKeys: readonly string[];
   /** Install the slot's provider for `selection`. Synchronous, like the core's slots. */
   readonly init: (selection: string, context: ProviderSlotContext) => void;
+  /**
+   * What is wrong with the slot's settings, in words naming settings and never their values
+   * (TASK-235). Run at boot by initProviders, right after the environment contract: in the
+   * production context the problems refuse the boot (EnvironmentContractError), elsewhere each is a
+   * warning. A build may run the same function before it replaces a deployment
+   * (scripts/check-build-settings.ts). Absent: no settings check of the slot's own.
+   */
+  readonly settingsProblems?: (env: EnvSource) => readonly string[];
   /**
    * TASK-197 (audit D-2): for each selection, what tells readiness the dependency it reaches
    * works — the name of the health probe that checks it, or why none does — or "local" for a

@@ -309,6 +309,9 @@ const STRING_METHODS = new Set([
   "toUpperCase",
 ]);
 
+/** join/resolve normalise a path; a .js-style spelling names its source (R2, B-H2). */
+const stripExt = (p: string): string => p.replace(/\.[cm]?[jt]sx?$/, "");
+
 /**
  * The flow from an expression back to the string literals it can hold (rule A; rule F reuses it):
  * names, property chains, aliases, callbacks' elements, destructured defaults, functions'
@@ -326,8 +329,8 @@ function flowOf(src: Sources, root: string, options: FlowOptions = {}) {
     if (!base) return undefined;
     for (const c of [
       base,
-      `${base}.ts`,
-      `${base}.tsx`,
+      `${stripExt(base)}.ts`,
+      `${stripExt(base)}.tsx`,
       join(base, "index.ts"),
       join(base, "index.tsx"),
     ])

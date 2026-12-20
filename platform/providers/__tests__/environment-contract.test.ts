@@ -1290,6 +1290,25 @@ describe("audit G-13 — AI provider, public Google key; X-18 provenance key", (
     ).not.toMatch(/AI_PROVIDER/);
   });
 
+  it.each([
+    ["EMBEDDING_PROVIDER", "openai, mock"],
+    ["ERROR_REPORTER", "sentry, noop"],
+    ["REALTIME_PROVIDER", "supabase, mock"],
+    ["MODERATION_STORE", "postgres, supabase, memory"],
+    ["JOB_STORE", "postgres, supabase, memory"],
+  ])(
+    "(R6, R5-A M-3) refuses %s set to anything but its names, never printing the value",
+    (name, expected) => {
+      const pasted = "f".repeat(32);
+      const v = checkEnvironmentContract(valid({ [name]: pasted }));
+      expect(v).toContain(`${name} has the wrong shape — expected one of: ${expected}`);
+      expect(v.join("\n")).not.toContain(pasted);
+      expect(
+        checkEnvironmentContract(valid({ [name]: expected.split(", ")[0] })).join("\n")
+      ).not.toMatch(new RegExp(`${name} has the wrong shape`));
+    }
+  );
+
   it.each(["openai", "Anthropic", " mock", ""])("refuses AI_PROVIDER=%p", (value) => {
     const v = checkEnvironmentContract(valid({ AI_PROVIDER: value })).join("\n");
     if (value === "") expect(v).not.toMatch(/AI_PROVIDER/);

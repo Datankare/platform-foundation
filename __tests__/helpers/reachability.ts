@@ -10,8 +10,9 @@
  * never a path: a module only a test loads is not reached.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
-import { dirname, join, normalize, sep } from "path";
+import { join, sep } from "path";
 import { specifiersIn } from "./import-graph";
+import { resolveFile } from "./specifier";
 
 const SKIP_DIRS = new Set(["node_modules", ".next", ".git", "coverage"]);
 /** A JavaScript or TypeScript source file. */
@@ -40,24 +41,16 @@ export function isTest(rel: string): boolean {
 
 /** The repository file a specifier names from `from`, or null (a package, or no such file). */
 export function resolveIn(root: string, from: string, specifier: string): string | null {
-  let base: string;
-  if (specifier.startsWith("@/")) base = specifier.slice(2);
-  else if (specifier.startsWith("."))
-    base = toPosix(normalize(join(dirname(from), specifier)));
-  else return null;
-  for (const candidate of [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.js`,
-    `${base}.jsx`,
-    `${base}/index.ts`,
-    `${base}/index.tsx`,
-  ]) {
-    const abs = join(root, candidate);
-    if (existsSync(abs) && statSync(abs).isFile()) return candidate;
-  }
-  return null;
+  // The shared normaliser (R2, B-H2).
+  return resolveFile(
+    from,
+    specifier,
+    (rel) => {
+      const abs = join(root, rel);
+      return existsSync(abs) && statSync(abs).isFile();
+    },
+    root
+  );
 }
 
 /** Every file the given entries reach (the entries included), never through a test file. */

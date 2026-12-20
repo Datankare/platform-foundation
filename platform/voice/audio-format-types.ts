@@ -1,100 +1,132 @@
 /**
- * platform/voice/audio-format-types.ts — Audio format conversion contracts
+ * platform/voice/audio-format-types.ts — the one audio interface every audio route goes through
+ * (TASK-235, ADR-061 Part 2; DESIGN-56f2 §4.1)
  *
- * Defines the canonical audio format for the platform and the converter
- * interface for normalizing arbitrary audio inputs.
+ * Every route that receives audio hands it to `getAudioConverter().convert(...)` (the registry,
+ * ./audio-converters.ts). An implementation turns what it is given into a checked `CanonicalWav`
+ * (./canonical-wav.ts: 16 kHz mono 16-bit PCM WAV, nothing else) or throws an
+ * `AudioConversionError`. What it can take is declared, never inferred from which one is
+ * selected: `convertsArbitraryAudio: false` (the default, passthrough) accepts canonical WAV only,
+ * so the app converts in the browser; `true` accepts every `SourceAudioFormat`.
  *
- * Platform Decision: ALL audio entering the platform is normalized to
- * WAV 16kHz mono 16-bit PCM. This strips container metadata (privacy P12)
- * and ensures consistent input to all downstream providers (STT, song ID).
- *
- * GenAI Principles:
- *   P1  — All conversion through AudioFormatConverter, never direct ffmpeg
- *   P3  — Canonical conversion strips metadata (privacy by design)
- *   P5  — estimatedCostUsd in every ConversionResult
- *   P7  — Provider abstraction: swap ffmpeg-service → browser → wasm via env
- *   P9  — Every conversion returns latencyMs for instrumentation
- *   P10 — MockAudioConverter for tests
- *   P12 — Metadata stripping during canonical conversion
+ * An instance has no id: nothing outside the registry can branch on which implementation runs
+ * (guard G5, __tests__/audio-one-path-guard.test.ts). Latency is measured by the registry's
+ * wrapper, not reported here.
  *
  * @module platform/voice/audio-convert
  */
 
-// ── Canonical Format ────────────────────────────────────────────────────
+import type { AudioLimits, CanonicalWav } from "./canonical-wav";
+
+/** The formats an implementation may be asked to take (CA-25). */
+export type SourceAudioFormat = "wav" | "webm" | "ogg" | "mp4" | "mp3" | "flac";
+
+/** Every source format, in one list (tests and the kit walk it). */
+export const SOURCE_AUDIO_FORMATS: readonly SourceAudioFormat[] = Object.freeze([
+  "wav",
+  "webm",
+  "ogg",
+  "mp4",
+  "mp3",
+  "flac",
+]);
 
 /**
- * Platform canonical audio format.
- * All audio is normalized to this format before processing.
+ * What an implementation declares about itself; the app reads this, never the implementation's id.
  */
-export const CANONICAL_FORMAT = {
-  /** Container format */
-  format: "wav",
-  /** Sample rate in Hz */
-  sampleRate: 16000,
-  /** Number of channels */
-  channels: 1,
-  /** Bits per sample */
-  bitDepth: 16,
-  /** PCM encoding */
-  encoding: "s16le",
-  /** MIME type */
-  mimeType: "audio/wav",
-} as const;
-
-/**
- * Supported source formats for conversion.
- */
-export type SourceAudioFormat = "webm" | "mp3" | "ogg" | "flac" | "wav" | "opus";
-
-// ── Conversion Types ────────────────────────────────────────────────────
+export interface AudioConverterCapabilities {
+  /**
+   * true: accepts every SourceAudioFormat. false: canonical WAV only — the app converts in the
+   * browser.
+   */
+  readonly convertsArbitraryAudio: boolean;
+}
 
 export interface ConversionRequest {
-  /** Raw audio bytes as Buffer */
-  readonly audioData: Buffer;
-  /** Source format hint (required for correct decoding) */
+  readonly audio: Uint8Array;
   readonly sourceFormat: SourceAudioFormat;
-  /** Request ID for tracing (P9) */
-  readonly requestId?: string;
+  /**
+   * Validated limits (canonical-wav validateAudioLimits): finite, 0 < min ≤ max, maxBytes ≤ 4 MiB.
+   */
+  readonly limits: AudioLimits;
+  readonly requestId: string;
+  /**
+   * Aborts the conversion: the route's one deadline (28 s) for conversion and the provider call.
+   */
+  readonly signal: AbortSignal;
+  /**
+   * The same deadline as a `performance.now()` value (CONFIRM-56f3 CF3-3); in-process
+   * implementations ignore it.
+   */
+  readonly deadline: number;
 }
 
 export interface ConversionResult {
-  /** Converted audio in canonical format (WAV 16kHz mono s16) */
-  readonly audioData: Buffer;
-  /** Source format that was converted from */
-  readonly sourceFormat: SourceAudioFormat;
-  /** Whether the audio was actually converted (false = already canonical) */
+  /**
+   * Genuine (made by canonical-wav.ts) and within the request's limits — the registry checks both.
+   */
+  readonly audio: CanonicalWav;
+  /** true: samples were decoded from another format; false: the input was already canonical. */
   readonly converted: boolean;
-  /** Conversion latency in ms */
-  readonly latencyMs: number;
-  /** Source audio size in bytes */
-  readonly sourceSizeBytes: number;
-  /** Output audio size in bytes */
-  readonly outputSizeBytes: number;
-  /** Estimated cost in USD for this conversion (P5) */
+  /** This call's cost outside our process, in USD; 0 in-process. Finite, ≥ 0; logged only. */
   readonly estimatedCostUsd: number;
 }
 
-// ── Provider Interface ──────────────────────────────────────────────────
+export type AudioConversionErrorCode =
+  | "unsupported_format"
+  | "invalid_audio"
+  | "too_large"
+  | "too_short"
+  | "too_long"
+  | "unavailable"
+  | "timeout"
+  | "misconfigured";
 
-export interface AudioFormatConverter {
-  /** Provider name (e.g., "ffmpeg-service", "passthrough", "mock") */
-  readonly name: string;
+/** The complete list of conversion failures (the route maps each to one response). */
+export const AUDIO_CONVERSION_ERROR_CODES: readonly AudioConversionErrorCode[] =
+  Object.freeze([
+    "unsupported_format",
+    "invalid_audio",
+    "too_large",
+    "too_short",
+    "too_long",
+    "unavailable",
+    "timeout",
+    "misconfigured",
+  ]);
 
-  /**
-   * Convert audio to canonical platform format.
-   * Strips all container metadata during conversion (P3/P12).
-   *
-   * @throws Error if conversion fails (422) or audio exceeds size limit (413)
-   */
-  convert(request: ConversionRequest): Promise<ConversionResult>;
-
-  /**
-   * Check if a source format is supported for conversion.
-   */
-  supportsFormat(format: SourceAudioFormat): boolean;
-
-  /**
-   * Get the list of supported source formats.
-   */
-  getSupportedFormats(): SourceAudioFormat[];
+/** The only error `convert` may throw; the registry wraps anything else as `misconfigured`. */
+export class AudioConversionError extends Error {
+  readonly code: AudioConversionErrorCode;
+  /** Seconds to wait before retrying, when the implementation knows (unavailable/timeout). */
+  readonly retryAfterSeconds: number | undefined;
+  constructor(code: AudioConversionErrorCode, retryAfterSeconds?: number) {
+    // A code outside the list (a typo, a cast, a newer implementation) is a misconfiguration, never
+    // passed on to the route as is (R2, review B-M2).
+    const known = (AUDIO_CONVERSION_ERROR_CODES as readonly string[]).includes(code);
+    super(known ? code : "misconfigured");
+    this.name = "AudioConversionError";
+    this.code = known ? code : "misconfigured";
+    this.retryAfterSeconds =
+      typeof retryAfterSeconds === "number" &&
+      Number.isInteger(retryAfterSeconds) &&
+      retryAfterSeconds > 0
+        ? retryAfterSeconds
+        : undefined;
+  }
 }
+
+/** The interface. `convert` throws AudioConversionError only. */
+export interface AudioFormatConverter {
+  readonly capabilities: AudioConverterCapabilities;
+  accepts(format: SourceAudioFormat): boolean;
+  convert(request: ConversionRequest): Promise<ConversionResult>;
+}
+
+/**
+ * A refused setting's value as a build or boot message describes it (R2, review A-L7; R3, review
+ * R2-A NF-7) — the core's one rule, re-exported here (R7: the rate-limit store's message uses it
+ * too, and the core cannot import a module). AUDIO_CONVERTER's messages do not describe its value
+ * at all.
+ */
+export { shownSetting } from "@/platform/providers/environment-contract";

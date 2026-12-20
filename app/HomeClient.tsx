@@ -10,13 +10,25 @@
 
 "use client";
 
+import type { ComponentProps } from "react";
 import AppHome from "@/platform/modules/app-home";
 import { AppShell } from "@/components/app/ui/AppShell";
 
-export default function HomeClient() {
+/**
+ * What the app's home takes from the server page (TASK-235): Playform's page passes the audio offer
+ * read at render (first paint, no layout shift); Platform Foundation's home takes nothing.
+ */
+export type HomeProps =
+  ComponentProps<typeof AppHome> extends infer P
+    ? P extends object
+      ? P
+      : Record<string, never>
+    : never;
+
+export default function HomeClient(props: HomeProps) {
   return (
     <AppShell wide>
-      <AppHome />
+      <AppHome {...props} />
     </AppShell>
   );
 }

@@ -235,8 +235,8 @@ export const RETENTION_STORES: Readonly<Record<string, string>> = {
     "a text to translate or speak, or a recording to transcribe, is sent per request and is the provider's to keep under the owner's agreement with it; the platform keeps none of it outside its tables",
   "song identification (ACRCloud)":
     "a recording's sample is sent per request and is the provider's to keep under the owner's agreement with it; no recording is stored (an app's identify route holds it for the request only); the billed requests are counted (provider_usage)",
-  "audio conversion service (AUDIO_CONVERTER_URL)":
-    "a recording is sent per request to the deployment's conversion service, which answers with the converted audio; what that service keeps is set where it is deployed",
+  "audio conversion (AUDIO_CONVERTER)":
+    "converted on the person's device and checked in memory for the one request (TASK-235): the platform never stores audio, and the default converter (passthrough) sends it nowhere",
   "logs and error reports (the deployment's log drain and Sentry)":
     "kept by the provider for its configured period (the owner sets it: docs/APP_ENV_REFERENCE.md); what reaches them is redacted (lib/logger.ts, lib/log-fields.ts)",
 };
@@ -261,7 +261,7 @@ export const RETENTION_STORE_SOURCES: Readonly<Record<string, string>> = {
   TTS_PROVIDER: "translation and speech providers (Google Cloud)",
   STT_PROVIDER: "translation and speech providers (Google Cloud)",
   SONG_ID_PROVIDER: "song identification (ACRCloud)",
-  AUDIO_CONVERTER: "audio conversion service (AUDIO_CONVERTER_URL)",
+  AUDIO_CONVERTER: "audio conversion (AUDIO_CONVERTER)",
   RATE_LIMIT_STORE: "rate limiter (Valkey, Redis or memory)",
   MODERATION_STORE: "the database's tables",
   STRIKE_STORE: "the database's tables",

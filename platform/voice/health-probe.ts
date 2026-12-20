@@ -5,8 +5,8 @@
  * - TTS provider (connectivity + latency)
  * - STT provider (connectivity)
  *
- * The song identification and audio converter probes belong to their own modules
- * (song-id-health.ts, audio-convert-health.ts — ADR-054 D2).
+ * The song identification probe belongs to its own module (song-id-health.ts — ADR-054 D2). The
+ * default audio converter (passthrough) reaches nothing outside the process, so it has no probe.
  *
  * @module platform/voice
  */
@@ -19,6 +19,7 @@ import {
 } from "@/platform/observability/provider-health";
 import { PROBE_FAILED, logCaught } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
+import { canonicalSilence } from "./canonical-wav";
 
 // ── Health Probe Results ────────────────────────────────────────────────
 
@@ -93,13 +94,11 @@ export async function checkTTSHealth(provider: TTSProvider): Promise<VoiceHealth
  * Sends a tiny silent audio clip; an error for silent audio still means the provider answered.
  */
 export async function checkSTTHealth(provider: STTProvider): Promise<VoiceHealthStatus> {
-  // Minimal valid base64 audio (silence)
-  const silentAudio = Buffer.from([0, 0, 0, 0]).toString("base64");
+  // One second of canonical silence (TASK-235): the provider's own boundary accepts only checked
+  // canonical audio, and silence is made only for the two readiness probes (guard G9).
   return probeResponsive(provider.name, () =>
     provider.transcribe({
-      audioBase64: silentAudio,
-      encoding: "LINEAR16",
-      sampleRateHertz: 8000,
+      audio: canonicalSilence(1),
       languageCode: "en-US",
       autoDetect: false,
     })

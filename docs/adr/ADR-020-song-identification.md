@@ -5,6 +5,11 @@
 **Decision Makers:** Raman Sud
 **Sprint:** Phase 3 Sprint 4a
 
+> **Superseded in part by ADR-061 (2026-11-21, TASK-235).** The hosted ffmpeg-service converter and
+> the `mock` converter this record names are retired: audio is converted in the person's browser,
+> and every audio route goes through one interface whose default, `passthrough`, checks the
+> canonical WAV. The rest of this record stands.
+
 ## Context
 
 Playform needs to identify songs from ambient audio captured via the browser. Users tap "Identify" and the platform records a short clip, identifies the song, and returns title/artist/album metadata.

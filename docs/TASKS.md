@@ -7,6 +7,335 @@ Security-specific items live in SECURITY_DEBT.md.
 
 ## Open Items
 
+### TASK-235 — Audio through one interface: every audio route converts through
+
+`AudioFormatConverter`; the default checks the browser's WAV; `mock` and the hosted converter
+retired; Music and upload offered only when they can work
+
+| Field        | Detail                                                                                                              |
+| ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| **ID**       | TASK-235                                                                                                            |
+| **Type**     | Architecture, security and defect (ADR-061 Part 2)                                                                  |
+| **Severity** | High (CA-3: the default converter sent 100 bytes of silence to a paid call; CA-2: an uploaded m4a was labelled MP3) |
+| **Phase**    | Phase 5                                                                                                             |
+| **Target**   | v6.0.0 (RC)                                                                                                         |
+| **Status**   | Built (batch 56f-2); production settings change only at promotion (owner steps O-1, O-1b, O-2, O-3, O-6)            |
+| **Logged**   | 2026-11-17 (owner's decisions: browser conversion 18:02; one documented abstraction the platform itself uses)       |
+
+Batch 56f-2, in both repositories (Playform: its TASK-5037, the three routes, the two hooks, the
+home page's offer and the Chromium journey). No migration, no stored data.
+
+| Finding (review)                | Before                                                                                                   | After                                                                                                                                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CA-3 silence to a paid call     | The default converter was `mock`: 100 bytes of silence went to ACRCloud and the person saw "no match"    | `mock` deleted; the default is `passthrough` (the strict canonical check); an unknown `AUDIO_CONVERTER` stops the build and refuses the boot; silence is made only for the two readiness probes (G9) |
+| CA-2, CB-12 upload and the pill | An iPhone `.m4a` was sent to Google labelled MP3 and refused; Music shown where it could not work        | Uploads converted in the browser, Google always gets LINEAR16 at 16 kHz; Music and upload offered from one set of feature checks (page, `/api/features`, `requireFeature`)                           |
+| CA-4, CA-13, CA-24 the routes   | Each route chose a converter by name, read `duration` from the client, decided by file name              | One order on all three routes; the format from the MIME essence only; one 28 s deadline; the quota spent only after a valid conversion                                                               |
+| CA-16, CA-22 settings           | A stray or retired setting was found at use                                                              | Refused at build (`prebuild`) and at boot; the deploy smoke fails when an environment does not offer what it should                                                                                  |
+| WA-1, WA-2 the one path         | A route could check, mint or convert audio itself                                                        | Guards G1–G10 and R5 with planted violations; every provider calls `requireCanonicalWav`                                                                                                             |
+| WA-13, CF2-2 one Google client  | Playform had a second, hand-written Speech-to-Text client; the STT slot defaulted to `mock`              | One client; the slot stores its provider (`getSTTProvider`), Google by default, the mock only in local and CI runs                                                                                   |
+| CF2-3, CF2-4 the offer          | The CI harness offered Music and the route refused it; unusable stored limits made page and API disagree | `music_identification` includes the harness preview; offered by configuration only — unusable limits answer 503 with an alert and degrade readiness (`song-limits`)                                  |
+| TASK-025, TASK-125              | An open ALB task for a service that no longer exists; a codec licence question                           | TASK-025 closed (superseded by this task); no ffmpeg build is built, distributed or run by the platform                                                                                              |
+
+The guards' exact counts on this tree (`__tests__/audio-one-path-guard.test.ts`, platform-foundation
+/ Playform): G1 implementation imports 1 / 1; G2 casts 1 / 1; G3 tags 5 (canonical-wav 3, the
+browser's container sniff 2) / 5; G5 `AUDIO_CONVERTER` reads 2 / 2, id literals 2 / 2, `.id` readers
+2 files / 2; G6 body readers 0 / 3 (the three audio routes); G6b provider builders 7 / 7, route
+importers 0 / 3; G7 history files 16 / 18; G8 `checkCanonicalWav` importers 1 / 1; G9 2 / 2;
+G10 Speech-to-Text host 2 (google-stt, the CI model check) / 2, `ACRCLOUD_HOST` reads 1 / 1,
+identify path 2 / 2; re-exports 0 / 0; R5 browser consumers 0 / 2.
+
+**Design check**
+
+- **Reach:** `platform/voice/*` (the interface, the registry and its wrapper, the app seam, the
+  settings check, the offer, the request helpers, the STT slot, every provider boundary),
+  `platform/modules` (a slot's `settingsProblems`, the app manifest's audio lists, the seam),
+  `environment-contract.ts`, the error registry, the catalogue, `scripts/run-ts.mjs`,
+  `scripts/check-build-settings.ts`, `scripts/deploy-smoke.mjs`, the home page's props, the input
+  component's modes; Playform's three audio routes, two hooks and home page; docs.
+- **Races:** Stop pressed while preparing (the hook's state machine sends at most one request);
+  unmount during conversion (no request after it); the timer's stop against a manual stop (one stop,
+  56f-1); the route's deadline (one 28 s signal for conversion and the provider).
+- **Dependencies down:** Google or ACRCloud down keep their handling (`voice.provider_unavailable`,
+  the external-failure alerts); a configured converter failing answers `audio.converter_unavailable`
+  and alerts; unusable Music limits the same, with readiness degraded.
+- **Erasure leftovers:** none: audio is never stored or logged, only its length and the result.
+- **Screens × responses:** every browser code and every `audio.*` server code has its message
+  (Playform's hook tests and route fixtures); a rethrown bug goes to the error reporter.
+- **Journeys touched:** Music, Upload a file and the `/api/transcribe` API; Playform's Chromium
+  journey records with a fake device and uploads `tone.m4a`.
+- **Weakens a tenant's protection?** No — the server parses a 44-byte header instead of arbitrary
+  media, refusals are stricter, and no key can be forwarded anywhere.
+- **R7 / R7B (the canary and the guards):** reach `scripts/canary-build-check.mjs`, the guards'
+  helpers (`audio-path-scan`, `module-identity`, `server-read`, `canary-pass`, `canary-run`,
+  `db-global-setup`), `package.json`'s jest block and `test:canary`, `ci.yml` and `macos.yml`.
+  Races: two canary builds (a lock file, and a reap lock so two waiters never both remove a dead
+  holder's); a signal mid-build (the build's and the server's process groups stopped, the scratch
+  copy removed). Dependencies down: none (the render runs on in-memory stores; no network but the
+  loopback). No screen or stored data changes; the audio routes' 29 s bound (R7, R6-B M1) changes
+  only when they answer (`audio-request.ts`, `enforce.ts`, `daily-quota.ts` and Playform's routes).
+- _Credits._ ADR-061 Part 2 and docs/AUDIO_CONVERSION.md §15: "Web Audio API" (W3C; P. Adenot, H.
+  Choi); RIFF/WAVE (IBM and Microsoft); Google Cloud "Introduction to audio encoding for
+  Speech-to-Text" and "Speech-to-Text v1 quotas and limits"; ACRCloud "Identification API" and
+  "Recognize music"; Node.js documentation "Module customization hooks" (OpenJS Foundation); Vercel
+  "Configuring a Build" and "Performing an Instant Rollback on a Deployment"; PLAN-REVIEW-A and -B,
+  BROWSER-AUDIO-REVIEW-A and -B, CONFIRM-56f2 (Datankare).
+- _Credits (the canary build, R7 and R7B)._ Next.js documentation (Vercel): "output" — `output` set
+  to `standalone` writes `.next/standalone/server.js`, run in place of `next start`, and copies
+  neither `public` nor `.next/static` (so the check copies both in, as the container image does,
+  renders through that server, and scans `.next/static` itself); "turbopack" — `resolveExtensions`
+  defaults to `.tsx`, `.ts`, `.jsx`, `.js`, `.mjs`, `.json` in that order (`TURBOPACK_EXTENSIONS`),
+  and files outside `turbopack.root` are not resolved (why `node_modules` is mirrored as hard links,
+  never a symbolic link); "How to use environment variables in Next.js" — a `NEXT_PUBLIC_` value is
+  inlined at build time, any other is read on the server (why a canary is in every setting at the
+  build and at the server's boot). Node.js documentation (OpenJS Foundation): "Modules: CommonJS
+  modules", "Folders as modules" (a directory's `package.json` entry, then its index) and "Child
+  process", `options.detached` (a new process group, which the check stops as one). webpack
+  documentation (OpenJS Foundation), "Resolve", `resolve.mainFields` (`browser`, `module`, `main`
+  for a web target): the order `turbopackResolve` models, held to what Turbopack chose by
+  `canary-build.outcome.test.ts`. Each read on 2026-12-19 (the Next.js pages as last updated
+  2026-12-01 and 2026-12-15; Node.js v26).
+
+**Threat model**
+
+- **Boundary:** a browser or an API client and `/api/identify`, `/api/extract` (audio),
+  `/api/transcribe`; the server and ACRCloud and Google; a deployment's settings and its build.
+- **Actors that exist today:** any person with an account on the dev deployment (develop) can send
+  any bytes with any MIME type to the three routes with their own session and forgery token; staging
+  and production hold no users (not live). The owner and Vercel's build, for settings.
+- **Bypasses:** WebM posted straight to passthrough is refused 415 and nothing is forwarded; a
+  crafted WAV (sizes that lie, extra chunks, another rate, channels or format) is refused 422; a
+  well-formed WAV of arbitrary samples is by definition PCM: forwarded as noise, at most 15 s to
+  ACRCloud or 60 s to Google, counted against that person's paid quota and rate limit — the same as
+  recording noise; an oversized body is refused 413 from its declared length before it is read, or
+  by a counting read that stops at the limit; a feature that is off answers 501; the retired values
+  are refused at build and boot; a route that skips the converter cannot obtain a `CanonicalWav`
+  (G8) and raw bytes throw at the provider.
+- **Forgeries:** a forged MIME type only declares a format, and passthrough checks the bytes; a
+  forged capability in a browser changes only what that browser sends; the file name decides
+  nothing; a `CanonicalWav` not made by its module throws at the provider. No identity or tenant is
+  read from audio.
+- **Legitimate flows:** recordings and uploads from current Chrome, Edge, Firefox and Safari 18.4 or
+  later; an API client posting canonical WAV; a CI run with the mock identifier (a preview).
+- **Agreed before code:** the owner's decisions of 2026-11-17 (18:02 browser conversion; one
+  documented abstraction; D-1 15 s, D-3 Safari before 18.4 not claimed, D-4 keep `/api/transcribe`);
+  the design DESIGN-56f2 with CONFIRM-56f2's edits E1–E18.
+- **R7 / R7B (a high-tier path: `.github/workflows`):** the new CI step runs `npm run test:canary`
+  with no secret of its job (the script builds its environment from scratch: PATH, HOME, the proxy
+  settings) and every canary random per run; only the one owner pushes, so the actor is the owner's
+  own code. G11 and the canary guard against an honest change that leaks or loads code by a path the
+  guards cannot see — not a determined insider, who can always write past a static rule; the
+  canary's planted leaks prove it is not blind, every run. What the canary does not cover is named
+  in its header and is the repository-wide leak check's (its own batch).
+
+**Self-review**
+
+- **Consumers checked:** both repositories' module manifests and lint boundary (the translation
+  module now depends on audio-convert: its input screen converts audio), the reachability guard (the
+  browser modules are Playform's entries), the feature list's declared answer, the conformance
+  coverage, the dependency-probe list (the converter's exemption gone, the list pinned), the error
+  registry and catalogue, the deploy smoke, `platform-paths.json` regenerated, and Playform's copies
+  of every shared file.
+- **Hostile re-read:** each fix named in the batch's without-fix runner (evidence
+  `without-fix-56f2.py`, every case listed in its output) was taken out and its test failed; the
+  guard rules G1, G2, G3, G5, G6, G6b, G7, G8, G9, G10, E6 and R5 are each disabled there in turn
+  and fail their planted violations; the build check was run in plain Node with the retired values,
+  a stray key and a pasted secret, the value never printed. Light checks ran in the cloud; the full
+  gates run on the owner's Mac.
+- **R7 / R7B:** every R7 and R7B fix has its case in the without-fix runner with its stated reason;
+  the R7 audit's four G11 respellings and their class are self-tests; the canary build ran on Node
+  24 (ci.yml's pin) with its planted leaks found, and with the old server-output check it fails as
+  blind; comments and Markdown checked at 100 by a script over the batch's own lines
+  (`width_check.py`: 0 long, 0 broken early). Not proved here: the harness on macOS (CI's macOS job
+  runs it; the owner's Mac job runs it once its runner has a unit for it — runner 2026-11-22.1 has
+  none, and its ci-drift check stops at this batch's new CI steps until the runner mirrors them).
+- **R9 (the owner's Mac gate, runner 2026-12-19.1):** the core-without-modules pass (ADR-054 §4)
+  failed two capabilities-selections tests that assumed the app's modules; each now asserts the mode
+  it runs in (as dependency-probe-coverage does) — core only: exactly the eighteen core slots, no
+  module slot answered; with modules: the module slots too — and in both the list equals the
+  registry's slots and a declared core value is answered. Every jest mode CI and the runner use was
+  run here in parallel (evidence r9: npm test as the owner's script runs it, the runner's npm test,
+  coverage, core, the other time zone, serial; 8 workers where the Mac runs 8).
+- **R9b (the Mac gate's 12-worker database unit):** TASK-239's toast-reads test read 0 pages for one
+  step under that load; repaired here and recorded in TASK-239 (reopened): the step's pages come
+  from its stored size.
+
+**R2 (independent reviews A and B, 2026-11-22: 3 High, 11 Medium, 29 Low, 14 Nit — every one fixed;
+the batch's REPORT has the finding → fix → test table).** The security-relevant changes:
+
+- **A security guard changed (ADR-057 note of 2026-11-22).** `serverReads`
+  (`client-credential-register.json`) lets a server component page read through ONE module whose
+  imports are not followed into the client scope; the value that crosses is checked instead
+  (`__tests__/helpers/server-read.ts`): the module starts with `import "server-only"`, passes
+  nothing on, its own text passes the body scan; the page imports only the registered names; each
+  export's return type is booleans, numbers, `null` and plain objects with exactly the registered
+  keys. Round 1's version let a returned token through (A-H1 = B-H1): hostile self-tests now prove a
+  token, a string secret and a re-exported key each fail.
+- **One specifier normaliser for every import guard** (`__tests__/helpers/specifier.ts`, B-H2):
+  `@/a/../b`, `./x`, doubled slashes, `.js` spellings and index files resolve as the compiler does;
+  a specifier that leaves the repository is refused; E6 also catches a mint passed on through a
+  local binding (A-M2).
+- **The body bound is real** (A-M1 = B-L1): `readBoundedBody` refuses a declared Content-Length over
+  the limit before a byte is read and stops a counting read at it; the deadline starts before the
+  read. **Timeouts are timeouts** (B-M2): the wrapper races the signal and the deadline; a code
+  outside the list is misconfigured. **The page's Music limits are the request's tenant's** (B-M1).
+  Build messages never echo an unrecognised setting's value (A-L7).
+
+**R3 (independent reviews R2-A and R2-B, 2026-11-22: 3 High, 4 Medium, 8 Low, 6 Nit — every one
+fixed; the batch's REPORT has the R3 table).** R2's two High fixes still leaked:
+
+- **The server read is judged by its value, not its type (R2-A NF-1 = R2-B M1, ADR-057 §4a
+  corrected).** TypeScript's types are not exact, so a secret built in a variable, spread from an
+  `object` or cast crossed with R2's type check green. The page now passes the read through
+  `toClientPlain(await read(…), [the registered keys])` (`platform/security/client-plain.ts`), which
+  rebuilds the value key by key — only booleans, finite numbers, `null` and the registered nested
+  objects; never a getter, a class instance, a Promise or an extra property — and the guard requires
+  exactly that form at the boundary. The type check, `server-only` and the name register stay as
+  further layers. Every probe of both reviews runs against it.
+- **`@//x` evaded every import guard (R2-A NF-2 = R2-B H1).** Slashes right after `@/` are dropped,
+  an absolute result is refused, and an oracle test holds the normaliser equal to
+  `ts.resolveModuleName` for every spelling. A computed `import()` / `require()` is refused (G11;
+  two registered exceptions then, each loading nothing of the audio path — NF-3; R4 to R7B
+  registered more, each with its reason, in `audio-one-path-guard.test.ts`).
+- **The routes' deadline is a timeout answer**: a body that has not arrived, or a provider cut off
+  by the deadline, is 504 `audio.timeout` (a new code), never 400 or 500; a provider call already
+  made has spent its quota (R2-B M2 / L1, NF-6). `/api/transcribe` answers 413 when its audio is too
+  large and accepts JSON's `\/` escaping within the documented size (R2-B L2).
+- The home page offers audio only when the routes serve the request's address (shared mode on an
+  unmapped host: nothing offered — NF-4); a broken converter is one alert for the deployment, tagged
+  with its tenants (R2-B L3); no build or boot message shows `AUDIO_CONVERTER`'s value, and a module
+  slot's unrecognised value is never logged (NF-7).
+
+**R4 (independent reviews R3-A and R3-B, 2026-11-22: 1 High, 4 Medium, 7 Low, 8 Nit — every one
+fixed; the batch's REPORT has the R4 table).**
+
+- **The boundary is a binding (R3-A H-1).** The type checker resolves the projection's callee: a
+  page-local `toClientPlain` (a const, a parameter, a destructured local, an inner function) is not
+  it, and no production file but `client-plain.ts` may declare, import as or export the name. A
+  registered read takes only strings, numbers, booleans, `null` or `undefined` (R3-A M-1: the page
+  passes the two header values); only the registering page may import a server-read module, the
+  module's entry no longer re-exports it (R3-A L-2). ADR-057 §4a says so.
+- **G11 refuses every other way to load code** (`module.require`, `createRequire`, `require` as a
+  value, `require.context`, `import.meta.webpackContext`, `eval`, `Function`; R3-A M-2). **The
+  guards key modules by `ts.resolveModuleName`'s own answer** and G12 holds the app's imports to one
+  spelling (R3-A M-3).
+- **A provider's own timer is a timeout** (R3-B M1: 504 `audio.timeout`, tested with the real
+  providers over the real `fetchWithTimeout`); one deadline per request, pinned (L1); the quota is
+  counted only after the deadline is checked, just before the call (L2); `/api/transcribe`'s raw cap
+  allows six-byte `\uXXXX` escapes (N3).
+- The capabilities answers never carry an unrecognised selector value (R3-A L-1 = R3-B L3);
+  `AUDIO_CONVERTER` has one parser (N-2 = N4); a deployment alert's tenants tag fits 200 characters,
+  the full list in the report's context (R3-B L4).
+
+**R5 (2026-11-22, the owner: no residuals — R4's one recorded deviation closed).** The quota gap R4
+left — a deadline passing during the limiter's own round trip — is closed: after the unit is counted
+the route checks the deadline again immediately before the send; if it passed, the unit is given
+back and the answer is 504 `audio.timeout`. `RateLimiter` gains `refund(identifier, rule, unit)`,
+and a check made with `{ refundable: true }` names the unit it counted: memory removes that
+timestamp, Redis ZREMs that member, Postgres deletes that row by the id read in the check's own
+transaction under `rate_limit_hit`'s lock (no migration) — one atomic step, never below zero, never
+twice; `enforceRateLimit` / `enforceDailyPaidQuota` take a `RateLimitCharge` that refunds at most
+once per request; `refundedTimeoutResponse` logs a failed refund and still answers 504. The
+conformance kit has the refund cases (memory, Redis emulation, Postgres in test:db). Every
+without-fix reason was re-checked against its case's own failure: 14 named a consequence of the
+fault (a later crash or check, or a generic line shared by cases of one test) and were corrected —
+the test now asserts the fault first, labelled, and the S1 and B-L2 cases' edits now produce the
+fault itself; 34 named only what was expected and now name what happened too (the batch's REPORT,
+R5).
+
+**R6 (independent reviews R5-A and R5-B, 2026-11-22: 1 High, 5 Medium, 5 Low, 7 Nit — every one
+fixed; the batch's REPORT has the R6 table).** The client boundary is now proved by outcome:
+`scripts/canary-build-check.mjs` (in R6, in `npm test` through `__tests__/canary-build.test.ts`;
+from R7B in its own step, `npm run test:canary`) builds the app with `next build` (Turbopack) with a
+random canary in every secret-bearing setting and fails on any canary in `.next/static`, the HTML or
+the RSC payload of `/` and every server-read page, in both tenancy modes. The guards are further
+layers, widened: no source twins (Turbopack tries `.tsx` before `.ts` — R5-A H-1), symlinks,
+string-named imports or exports, or wildcard ambient modules, and Turbopack's order held equal to
+the compiler's; the scope is every tracked source; the server-read modules are derived; G11 counts
+workers, `new URL(…, import.meta.url)`, `Function` and `.constructor` as values, computed members of
+the global object, `vm`, `process.binding`, `__webpack_require__`, `importScripts` and string
+timers; G12 refuses queries and fragments; every core slot is answered only by its names and
+EMBEDDING_PROVIDER, ERROR_REPORTER, REALTIME_PROVIDER and the store selectors join the contract; the
+read takes only two strings (no cast behind them), is called straight in the page's component
+outside any `try`, and never throws. The quota's every store round trip is bounded (the check by the
+deadline, the refund by one second; R7 makes the 29 s hold end to end — see below); the Postgres
+unit is the insert's own `currval`; a charge is for one check whatever it answered.
+
+**R7 (independent reviews R6-A and R6-B, 2026-11-23: 1 High, 4 Medium, 7 Low, 6 Nit — every one in
+this batch's scope fixed; the batch's REPORT has the R7 table).** The owner decided (2026-11-23)
+that a complete repository-wide "no secret can reach a browser" check — every page and route
+handler, metadata routes, headers, cookies, encoded forms — is its own batch, designed problem-first
+and landed before this promotion; this batch's canary is fixed and stated exactly. It now also scans
+the prerendered output (`.next/server/app` and `pages`: `.html`, `.rsc`, segment `.rsc`, `.body`,
+`.meta`); gives a canary to every setting the harness boots with (inactive providers' keys and URLs,
+`SENTRY_DSN`, `UPSTASH_REDIS_REST_URL`, `DATABASE_URL` and the rest, each in its shape — only the
+selectors and the harness's own settings are fixed, each with its reason); fails unless every
+setting the app's code reads is canaried or listed as not secret with a reason, and every read by a
+computed name is a listed site; plants, every run, a force-static route returning a build-time
+setting and a page rendering a runtime-only one, and fails unless it finds both (R7B: and a third,
+in the server's log); renders through the standalone server production runs; mirrors node_modules
+file by file as hard links (a copy across volumes), never a symbolic link; throws on a missing or
+unparsable register; takes the cookie name from session-cookie.ts's own function; runs one build at
+a time (a lock), and on SIGTERM/SIGINT/ SIGHUP stops its build and server (their own process groups)
+and removes its scratch copy; its jest test stops the script's whole group on a timeout and reads
+only the script's own leak block. It runs once per pipeline, in its own step — `npm run test:canary`
+(CANARY_BUILD=1): CI's "Layer 2 — The canary build" after the build on every push, and the macOS
+job's own step (the owner's Mac job once its runner has a unit for it); every other jest pass leaves
+its file (`__tests__/canary-build.outcome.test.ts`) out by testPathIgnorePatterns and says so on
+stderr, and a pass that loads it without the switch fails, naming its step (never a skip: TASK-209).
+Measured in the build sandbox (Linux, 4 CPUs, Node 24): 41–44 s, 3.1–3.5 GB at peak across its
+processes (Playform's: 42–47 s, 3.1–3.5 GB). The same build is the resolution oracle's real
+Turbopack run: a directory with a package.json, a `.json` beside a directory index and a `.tsx`
+beside a `.ts`, each held to `turbopackResolve`'s model; the guard refuses a package.json in the
+source tree whose entry fields name different files and a `.json` (or other file) sharing a module's
+or a directory index's spelling. G11 counts by shape: eval, Function, constructor and require
+reached by a dot or any string-valued key (a string constant included), any computed member of the
+global object or a local alias of it, a string-named member of `module`, `process` or `navigator`, a
+global held in a local (but a per-process symbol-keyed slot), `Reflect.get/apply/construct` and
+`Object.getOwnPropertyDescriptor(s)` on them, string timers however reached (`setImmediate` too),
+`new window.Worker`, `createElement("script")` and `import.meta["url"]`. The read's arguments must
+be a string literal, null, or a header read (`headers().get("<name>")`), directly or through a
+const. The audio routes' time: the deadline is taken at the top of the handler, the quota's count
+bound runs from the charge's creation and covers its stored rule, the output screen gets the time
+left less one second, and the answer comes by the deadline plus one second (29 s from the handler's
+start) whatever any step does (`answeredInTime`); the late give-back runs under `after()`
+(AUDIO_CONVERSION.md ch. 1 says exactly what holds, and the one thing that does not). The rate-limit
+store's refusal names its value by length only.
+
+**R7, finished (R7B, 2026-12-19: the R7 audit's partly and not-done items).** G11 also counts a key
+folded from a concatenation or a template of constants (`"con" + "structor"`); a computed key the
+type checker cannot prove names no loading member (a `string` parameter, `any`, a generic key, a
+cast) on a value that may be a function, the global object, or the answer of such a read; a
+destructured `constructor` (a binding or an assignment's target); and the global object handed on as
+a value (`{ a: globalThis }`, `f(window)`) — one program over the repository gives it its checker,
+each counted place is listed, and the registered exceptions grow by the typed rule's counts, each
+with its reason; an exception in an app's own file is expected only where that file is, and in the
+app it must be one the sync excludes. The canary's check of the server's output fires (it skipped
+every setting the server was given, so it never could): a canary in the standalone server's log is a
+leak, and the planted page logs a third plant that must be found. A read of `process.env` by a key
+built from parts, or `process.env` destructured, spread or handed to a call (but to a parameter or
+const named `env`), is a computed read that must be listed. Two waiters that find one dead lock
+holder never both take the lock. The module oracle test also resolves every directory index's
+directory spelling. Every comment and Markdown line the batch writes wraps at 100, checked by a
+script. The full jest pass (R7B step 5) found three more, fixed: the canary's seed step named
+`npx jest <file>` as its replay, which leaves the file out (and which TASK-223's leftover check
+reads as a jest pass after it) — it names `npm run test:canary`; the canary step inherited the job's
+database settings, so its pass copied the database it never uses — the step empties them; the
+build's file skipped its test when loaded without the switch, which TASK-209 refuses — it fails and
+names its step. The second pass found a fourth: the new check of CI's canary step reads `ci.yml`, so
+TASK-200 counts it a scan — it is tagged a guard, with a `[self-test]` that plants a jest replay and
+a kept database setting. In Playform the canary runs after the bundle's PDF check, which stays
+straight after the build.
+
+**R8 (2026-12-19: the R7 completeness table's rows that need no Mac).** The canary build's practices
+are credited by title and author (the second Credits line above), each read again at its source. Its
+measured range is restated over every recorded run (Playform's peak of 3.1 GB was below the range
+written). Every text the batch adds that says something is refused and names the places that do it
+was held to the code's own sites by a script: the settings check's header named the registry as the
+boot's refusal, where the environment contract refuses and the registry only warns, and left out the
+offer, which the same check decides — both said now. The STT and song-id kits gain their without-fix
+cases (a provider double that takes raw bytes fails the kit's boundary test). Playform's part:
+Journey A checks Music and audio upload on playform-dev (PLAYFORM_TASKS, TASK-5037).
+
 ### TASK-239 — TASK-230's toast-reads test bounded by one step's pages, not exact equality (flaky under parallel load)
 
 | Field        | Detail                                                                                   |
@@ -49,6 +378,11 @@ costs its own pages.
   1-point margin, never lowered); `coverage-baseline.json` carries it, so the gate's tree stays
   clean. The build sandbox's Linux runs had raised the floors to 94.46 and 94.51, i.e. actuals of
   95.46 and 95.51, both above the new floors.
+- **Reopened 2026-12-19 (with batch 56f-2):** under the Mac gate's 12-worker database unit
+  `stepPages` read 0: another worker's freed space took the insert, so the toast table did not grow,
+  and the size-difference measure saw nothing. `stepPages` is now the stored step's own size
+  (`pg_column_size` over the block size: 36 pages for the ≈ 288 KB step), which no parallel writer
+  changes; the bound and the mutant's failure (37 against less than 9) are as before.
 
 ### TASK-238 — Three runtime dependencies moved past new advisories: glob, minimatch, semver (lockfile only)
 
@@ -4307,15 +4641,15 @@ components/auth/SsoButtons.tsx
 
 ### TASK-025 — ALB for ffmpeg-service (stable URL)
 
-| Field        | Detail                 |
-| ------------ | ---------------------- |
-| **ID**       | TASK-025               |
-| **Type**     | Infrastructure         |
-| **Severity** | Medium                 |
-| **Phase**    | Phase 5, Sprint 6      |
-| **Target**   | Phase 5, Sprint 7P     |
-| **Status**   | Open — service retired |
-| **Logged**   | 2026-04-16             |
+| Field        | Detail                          |
+| ------------ | ------------------------------- |
+| **ID**       | TASK-025                        |
+| **Type**     | Infrastructure                  |
+| **Severity** | Medium                          |
+| **Phase**    | Phase 5, Sprint 6               |
+| **Target**   | Phase 5, Sprint 7P              |
+| **Status**   | Closed — superseded by TASK-235 |
+| **Logged**   | 2026-04-16                      |
 
 **What:** ECS Fargate public IP changes on task restart.
 Add ALB or Elastic IP for stable URL.
@@ -4326,6 +4660,10 @@ not production.
 and the `ffmpeg` DNS record was removed in the 2026-10 hardening. Song identification cannot convert
 audio until the service is back. Decision deferred to Sprint 7P: rebuild it as a container on the AWS
 environment (TASK-128), or retire server-side conversion for client-side WAV capture.
+
+**Closed (2026-11-21, TASK-235):** server-side conversion is retired. Audio is converted in the
+person's browser (ADR-061) and every audio route goes through one interface whose default checks the
+canonical WAV; no setting can select the old service or carry its URL or key.
 
 **Migrated from:** SECURITY_DEBT.md (Sprint 3c — not security-related)
 
@@ -6908,6 +7246,9 @@ in `ROTATION_RUNBOOK.md`, with rotation dates. Each key is created as a **Sensit
 **What:** the copyright notice named "RKS"; it now names the owner, Raman K. Sud. Once Datankare is
 registered as an LLC, a written IP assignment transfers the platform to it and the notice in `LICENSE` is
 updated. The MIT terms are unchanged either way.
+
+No ffmpeg build is distributed or run by the platform (TASK-235): there is no codec licence to
+settle.
 
 ### TASK-126 — Tenancy model: one codebase, shared or dedicated deployment
 

@@ -318,6 +318,21 @@ describe("Rate limiter factory (ADR-052)", () => {
     }
   });
 
+  it("(R7, review R6-B N1) an unknown store is refused by its length, never its value", () => {
+    const pasted = "sk-live-0123456789abcdef0123456789abcdef";
+    let message = "";
+    try {
+      createRateLimiter({ provider: pasted as "memory" });
+    } catch (e) {
+      message = e instanceof Error ? e.message : String(e);
+    }
+    expect(["names the value", message.includes(pasted)]).toEqual([
+      "names the value",
+      false,
+    ]);
+    expect(message).toContain(`an unrecognised value (${pasted.length} characters)`);
+  });
+
   it("refuses a shared store with missing credentials instead of falling back to memory", () => {
     delete process.env.UPSTASH_REDIS_REST_TOKEN;
     process.env.UPSTASH_REDIS_REST_URL = "https://redis.test";

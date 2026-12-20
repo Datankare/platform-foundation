@@ -16,7 +16,12 @@
  * @module platform/rate-limit
  */
 
-import type { RateLimiter, RateLimitResult, RateLimitRule } from "./types";
+import type {
+  RateLimitCheckOptions,
+  RateLimiter,
+  RateLimitResult,
+  RateLimitRule,
+} from "./types";
 import { memoryPartition } from "@/platform/tenancy/partition";
 import { generateId } from "@/platform/agents/utils";
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
@@ -162,7 +167,11 @@ export class RedisRateLimiter implements RateLimiter {
     }
   }
 
-  async check(identifier: string, rule: RateLimitRule): Promise<RateLimitResult> {
+  async check(
+    identifier: string,
+    rule: RateLimitRule,
+    options: RateLimitCheckOptions = {}
+  ): Promise<RateLimitResult> {
     const key = this.buildKey(identifier, rule);
     const now = Date.now();
     const windowStart = now - rule.windowSeconds * 1000;
@@ -204,6 +213,8 @@ export class RedisRateLimiter implements RateLimiter {
       remaining: rule.maxRequests - count,
       resetAt,
       retryAfterSeconds: 0,
+      // The member added is the unit: refund removes exactly it.
+      ...(options.refundable ? { unit: member } : {}),
     };
   }
 
@@ -233,5 +244,20 @@ export class RedisRateLimiter implements RateLimiter {
 
   async reset(identifier: string, rule: RateLimitRule): Promise<void> {
     await this.execute(["DEL", this.buildKey(identifier, rule)]);
+  }
+
+  /**
+   * One ZREM of the member the check added (TASK-235 R5): atomic in Redis, removes that member and
+   * no other, and answers 0 once it is gone — never below zero, never twice.
+   */
+  async refund(identifier: string, rule: RateLimitRule, unit: string): Promise<boolean> {
+    const { result } = await this.execute([
+      "ZREM",
+      this.buildKey(identifier, rule),
+      unit,
+    ]);
+    if (result === 1) return true;
+    if (result === 0) return false;
+    throw externalFailure("upstash", "bad_response", "Redis ZREM answered no count");
   }
 }

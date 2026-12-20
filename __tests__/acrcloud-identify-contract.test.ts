@@ -14,6 +14,7 @@ jest.mock("@/lib/logger", () => ({
 
 import { runSongIdProviderContract } from "./contract/song-id-provider-contract";
 import { ACRCloudIdentifier } from "@/platform/voice/acrcloud-identify";
+import { genuineWav } from "./helpers/canonical-audio";
 
 let acrMode: "match" | "nomatch" = "match";
 
@@ -73,7 +74,23 @@ describe("SongIdentificationProvider contract — ACRCloud (PF reference impl)",
       acrMode = "nomatch";
       return new ACRCloudIdentifier();
     },
-    sampleAudio: Buffer.from("contract-fake-audio-bytes-long-enough-to-pass"),
-    durationSeconds: 10,
+    sampleAudio: genuineWav(10),
+  });
+});
+
+describe("the clip ACRCloud receives (TASK-235, S1)", () => {
+  it("a 20 s recording is cut to 15 s on a sample, its header rewritten to the length sent", async () => {
+    acrMode = "match";
+    await new ACRCloudIdentifier().identify({ audio: genuineWav(20) });
+    const calls = (global.fetch as jest.Mock).mock.calls;
+    const init = calls[calls.length - 1][1] as RequestInit;
+    const form = init.body as FormData;
+    const sample = form.get("sample") as Blob;
+    const bytes = new Uint8Array(await sample.arrayBuffer());
+    expect(form.get("sample_bytes")).toBe(String(44 + 15 * 32000));
+    expect(bytes.length).toBe(44 + 15 * 32000);
+    const v = new DataView(bytes.buffer);
+    expect(v.getUint32(4, true)).toBe(bytes.length - 8);
+    expect(v.getUint32(40, true)).toBe(15 * 32000);
   });
 });

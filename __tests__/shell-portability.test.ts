@@ -357,6 +357,10 @@ export const EXECUTED_STEPS: Record<string, ExecutedStep[]> = {
       workflow: ".github/workflows/ci.yml",
       name: "Layer 3 — The key the translation journeys need",
     },
+    {
+      workflow: ".github/workflows/ci.yml",
+      name: "Layer 3 — The key the speech journey needs",
+    },
     { workflow: ".github/workflows/deploy-smoke.yml", id: "secrets" },
   ],
 };

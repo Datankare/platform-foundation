@@ -3,7 +3,9 @@
   "compositionRoots": [
     "platform/modules/app-modules.ts",
     "platform/modules/app-home.tsx",
-    "platform/modules/app-account.tsx"
+    "platform/modules/app-account.tsx",
+    "platform/modules/app-audio-converters.ts",
+    "app/page.tsx"
   ],
   "seamTests": ["platform/modules/__tests__/app-modules.test.ts"],
   "sharedDirectories": ["platform/voice"],
@@ -11,7 +13,7 @@
     "translation": {
       "definition": "platform/translation/module.ts",
       "entry": "platform/translation/index.ts",
-      "dependsOn": [],
+      "dependsOn": ["audio-convert"],
       "code": [
         "platform/translation",
         "lib/translate.ts",
@@ -41,16 +43,16 @@
       "entry": "platform/voice/audio-convert.ts",
       "dependsOn": [],
       "code": [
-        "platform/voice/audio-convert.ts",
-        "platform/voice/audio-convert-health.ts",
         "platform/voice/audio-convert-module.ts",
-        "platform/voice/audio-converter-readiness.ts",
+        "platform/voice/audio-convert.ts",
+        "platform/voice/audio-converter-settings.ts",
+        "platform/voice/audio-converters.ts",
         "platform/voice/audio-format-types.ts",
+        "platform/voice/audio-offer.ts",
+        "platform/voice/audio-request.ts",
         "platform/voice/browser-audio.ts",
         "platform/voice/browser-recorder.ts",
         "platform/voice/canonical-wav.ts",
-        "platform/voice/ffmpeg-converter.ts",
-        "platform/voice/mock-audio-converter.ts",
         "platform/voice/passthrough-converter.ts"
       ],
       "prompts": [],
@@ -58,11 +60,17 @@
       "routes": [],
       "components": [],
       "tests": [
-        "__tests__/audio-converter.test.ts",
+        "__tests__/audio-bounded-body.test.ts",
+        "__tests__/audio-converter-kit.test.ts",
+        "__tests__/audio-offer.test.ts",
+        "__tests__/audio-one-path-guard.test.ts",
+        "__tests__/audio-request.test.ts",
         "__tests__/browser-audio-imports.test.ts",
         "__tests__/browser-audio.test.ts",
         "__tests__/browser-recorder.test.ts",
         "__tests__/canonical-wav.test.ts",
+        "__tests__/contract/helpers/oracle-converter.ts",
+        "__tests__/helpers/canonical-audio.ts",
         "__tests__/modules/audio-convert.module.test.ts"
       ],
       "kits": ["__tests__/contract/audio-converter-contract.ts"],
@@ -84,15 +92,20 @@
         "platform/voice/index.ts",
         "platform/voice/mock-voice.ts",
         "platform/voice/pipeline.ts",
+        "platform/voice/stt-settings.ts",
+        "platform/voice/stt.ts",
         "platform/voice/types.ts",
         "platform/voice/voice-module.ts",
-        "platform/voice/voices.ts"
+        "platform/voice/voices.ts",
+        "scripts/check-build-settings.ts"
       ],
       "prompts": [],
       "evals": [],
       "routes": [],
       "components": [],
       "tests": [
+        "__tests__/audio-one-path.types.test.ts",
+        "__tests__/build-settings-check.test.ts",
         "__tests__/google-readiness-probes.test.ts",
         "__tests__/google-stt-contract.test.ts",
         "__tests__/google-tts-contract.test.ts",

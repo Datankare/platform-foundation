@@ -31,7 +31,16 @@ function resolveSpec(from: string, spec: string): string | null {
   if (spec.startsWith("@/")) p = join(ROOT, spec.slice(2));
   else if (spec.startsWith(".")) p = join(dirname(from), spec);
   else return null;
-  for (const c of [p, `${p}.ts`, `${p}.tsx`, join(p, "index.ts"), join(p, "index.tsx")]) {
+  // path.join normalises `..`, `.` and doubled slashes; a .js-style spelling names its source (R2,
+  // B-H2).
+  const bare = p.replace(/\.[cm]?[jt]sx?$/, "");
+  for (const c of [
+    p,
+    `${bare}.ts`,
+    `${bare}.tsx`,
+    join(p, "index.ts"),
+    join(p, "index.tsx"),
+  ]) {
     if (existsSync(c) && statSync(c).isFile()) return c;
   }
   return null;

@@ -252,6 +252,7 @@ describe("the page's read of its session is counted per session, not per address
       },
       peek: (identifier, rule) => real.peek(identifier, rule),
       reset: (identifier, rule) => real.reset(identifier, rule),
+      refund: (identifier, rule, unit) => real.refund(identifier, rule, unit),
     });
     const s = await startTestSession();
     await status(s.cookie);

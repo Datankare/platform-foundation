@@ -207,25 +207,25 @@ describe("MockTTSProvider", () => {
 // ── Mock STT ────────────────────────────────────────────────────────────
 
 describe("MockSTTProvider", () => {
-  it("returns transcription from base64 input", async () => {
-    const { MockSTTProvider } = await import("@/platform/voice/mock-voice");
+  it("returns its fixed transcript for checked canonical audio (WA-11)", async () => {
+    const { MockSTTProvider, MOCK_TRANSCRIPT } =
+      await import("@/platform/voice/mock-voice");
+    const { genuineWav } = await import("./helpers/canonical-audio");
     const provider = new MockSTTProvider();
 
-    const audio = Buffer.from("Hello from audio").toString("base64");
-    const result = await provider.transcribe({ audioBase64: audio });
+    const result = await provider.transcribe({ audio: genuineWav(2) });
 
-    expect(result.transcript).toBe("Hello from audio");
+    expect(result.transcript).toBe(MOCK_TRANSCRIPT);
     expect(result.confidence).toBe(0.95);
   });
 
-  it("returns all supported encodings", async () => {
+  it("refuses raw bytes as the real provider does (TypeError)", async () => {
     const { MockSTTProvider } = await import("@/platform/voice/mock-voice");
     const provider = new MockSTTProvider();
-    const encodings = provider.getSupportedEncodings();
-
-    expect(encodings).toContain("WEBM_OPUS");
-    expect(encodings).toContain("MP3");
-    expect(encodings).toContain("WAV");
+    await expect(
+      provider.transcribe({ audio: new Uint8Array(100) as never })
+    ).rejects.toThrow(TypeError);
+    expect(provider.callCount).toBe(0);
   });
 });
 
@@ -343,12 +343,10 @@ describe("GoogleSTTProvider", () => {
     }));
 
     const { GoogleSTTProvider } = await import("@/platform/voice/google-stt");
+    const { genuineWav } = await import("./helpers/canonical-audio");
     const provider = new GoogleSTTProvider();
 
-    const result = await provider.transcribe({
-      audioBase64: "dGVzdA==",
-      encoding: "WEBM_OPUS",
-    });
+    const result = await provider.transcribe({ audio: genuineWav(1) });
 
     expect(result.transcript).toBe("Hello world");
     expect(result.confidence).toBe(0.96);
@@ -378,9 +376,10 @@ describe("GoogleSTTProvider", () => {
     }));
 
     const { GoogleSTTProvider } = await import("@/platform/voice/google-stt");
+    const { genuineWav } = await import("./helpers/canonical-audio");
     const provider = new GoogleSTTProvider();
 
-    const result = await provider.transcribe({ audioBase64: "dGVzdA==" });
+    const result = await provider.transcribe({ audio: genuineWav(1) });
     expect(result.languageCode).toBe("zh");
   });
 
@@ -399,9 +398,10 @@ describe("GoogleSTTProvider", () => {
     }));
 
     const { GoogleSTTProvider } = await import("@/platform/voice/google-stt");
+    const { genuineWav } = await import("./helpers/canonical-audio");
     const provider = new GoogleSTTProvider();
 
-    const result = await provider.transcribe({ audioBase64: "dGVzdA==" });
+    const result = await provider.transcribe({ audio: genuineWav(1) });
     expect(result.transcript).toBe("");
     expect(result.confidence).toBe(0);
   });
@@ -429,12 +429,10 @@ describe("GoogleSTTProvider", () => {
     }));
 
     const { GoogleSTTProvider } = await import("@/platform/voice/google-stt");
+    const { genuineWav } = await import("./helpers/canonical-audio");
     const provider = new GoogleSTTProvider();
 
-    await provider.transcribe({
-      audioBase64: "dGVzdA==",
-      autoDetect: true,
-    });
+    await provider.transcribe({ audio: genuineWav(1), autoDetect: true });
 
     const body = JSON.parse(mockFetch.mock.calls[0][1].body);
     expect(body.config.alternativeLanguageCodes).toBeDefined();
@@ -449,14 +447,14 @@ describe("Provider Registry — voice slots", () => {
     jest.resetModules();
   });
 
-  it("defaults to mock TTS and STT", async () => {
+  it("defaults to mock TTS, and to Google speech-to-text (the mock STT only under the harness — CF2-2)", async () => {
     delete process.env.TTS_PROVIDER;
     delete process.env.STT_PROVIDER;
 
     const { getActiveProviders } = await import("@/platform/providers/registry");
     const providers = getActiveProviders();
     expect(providers.tts).toBe("mock");
-    expect(providers.stt).toBe("mock");
+    expect(providers.stt).toBe("google");
   });
 
   it("reads TTS_PROVIDER and STT_PROVIDER from env", async () => {

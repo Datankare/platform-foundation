@@ -12,7 +12,8 @@
  * @module platform/voice
  */
 
-import type { STTProvider, STTRequest, STTResult, AudioEncoding } from "./types";
+import type { STTProvider, STTRequest, STTResult } from "./types";
+import { CANONICAL, requireCanonicalWav } from "./canonical-wav";
 import { AUTO_DETECT_POOL, VOICE_SUPPORTED_CODES } from "./voices";
 import { logger, generateRequestId } from "@/lib/logger";
 import { sanitizeLanguageCode } from "@/lib/sanitize";
@@ -26,23 +27,20 @@ import { getGoogleApiKey } from "@/shared/config/apiKeys";
 
 const STT_URL = "https://speech.googleapis.com/v1/speech:recognize";
 
-const SUPPORTED_ENCODINGS: AudioEncoding[] = [
-  "WEBM_OPUS",
-  "OGG_OPUS",
-  "MP3",
-  "WAV",
-  "FLAC",
-  "LINEAR16",
-];
-
 export class GoogleSTTProvider implements STTProvider {
   readonly name = "google";
 
   async transcribe(request: STTRequest): Promise<STTResult> {
+    // The boundary (TASK-235): only audio canonical-wav.ts made and checked is sent — raw bytes, a
+    // copy or a look-alike throw a TypeError here, before anything leaves the process.
+    const audio = requireCanonicalWav(request.audio);
     const requestId = generateRequestId();
     const start = Date.now();
-    const encoding = request.encoding ?? "WEBM_OPUS";
-    const sampleRate = request.sampleRateHertz ?? this.getDefaultSampleRate(encoding);
+    // Canonical audio is 16-bit PCM at 16 kHz (Google Cloud, "Introduction to audio encoding for
+    // Speech-to-Text": LINEAR16 with its sample rate) — always, so nothing is ever mislabelled
+    // (CA-2).
+    const encoding = "LINEAR16";
+    const sampleRate = CANONICAL.sampleRate;
     const languageCode = request.languageCode
       ? sanitizeLanguageCode(request.languageCode)
       : "en-US";
@@ -77,8 +75,9 @@ export class GoogleSTTProvider implements STTProvider {
       },
       body: JSON.stringify({
         config,
-        audio: { content: request.audioBase64 },
+        audio: { content: audio.toBase64() },
       }),
+      ...(request.signal ? { signal: request.signal } : {}),
     });
 
     const latencyMs = Date.now() - start;
@@ -128,22 +127,7 @@ export class GoogleSTTProvider implements STTProvider {
     return [...VOICE_SUPPORTED_CODES];
   }
 
-  getSupportedEncodings(): AudioEncoding[] {
-    return [...SUPPORTED_ENCODINGS];
-  }
-
   // ── Private ─────────────────────────────────────────────────────────
-
-  private getDefaultSampleRate(encoding: AudioEncoding): number {
-    switch (encoding) {
-      case "WAV":
-      case "LINEAR16":
-      case "FLAC":
-        return 44100;
-      default:
-        return 48000; // WEBM_OPUS, OGG_OPUS, MP3
-    }
-  }
 
   private normalizeLanguageCode(code: string): string {
     // Google returns codes like "en-us", "zh-cn", "cmn-cn"

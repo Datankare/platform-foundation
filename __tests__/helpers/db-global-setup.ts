@@ -12,9 +12,13 @@
  * (`reclaimKilledCopies`: marked, their owner no longer running, nobody connected — a live run's
  * are never touched), and each copy made here is marked with this run and this process
  * (`markCopy`), so the teardown can check they are gone and a later run can tell whose they are.
+ *
+ * Platform TASK-235 R7B: a pass whose ignore patterns leave out the canary build says so on stderr
+ * (it runs in its own step, `npm run test:canary`; helpers/canary-pass.ts).
  */
 import { randomBytes } from "node:crypto";
 import { Client } from "pg";
+import { CANARY_LEFT_OUT_LINE, canaryLeftOut } from "./canary-pass";
 import {
   copyDatabase,
   databaseOf,
@@ -28,9 +32,17 @@ import {
   type WorkerDatabases,
 } from "./db-workers";
 
-export default async function globalSetup(globalConfig: {
-  maxWorkers: number;
-}): Promise<void> {
+export default async function globalSetup(
+  globalConfig: { maxWorkers: number },
+  projectConfig?: { rootDir?: string; testPathIgnorePatterns?: readonly string[] }
+): Promise<void> {
+  // The canary build runs in its own step (platform TASK-235 R7B): a pass that leaves its file out
+  // says so, never silently.
+  if (
+    projectConfig?.rootDir &&
+    canaryLeftOut(projectConfig.testPathIgnorePatterns ?? [], projectConfig.rootDir)
+  )
+    process.stderr.write(CANARY_LEFT_OUT_LINE);
   // A run started inside another (a test's own jest run) is a run of its own: it starts from the
   // database the enclosing run copied, and makes copies of its own (TASK-219).
   leaveEnclosingRun();

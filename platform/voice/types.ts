@@ -10,6 +10,8 @@
  * @module platform/voice
  */
 
+import type { CanonicalWav } from "./canonical-wav";
+
 // ── Voice Configuration ─────────────────────────────────────────────────
 
 export interface VoiceConfig {
@@ -59,16 +61,18 @@ export type AudioEncoding =
   "WEBM_OPUS" | "OGG_OPUS" | "MP3" | "WAV" | "FLAC" | "LINEAR16";
 
 export interface STTRequest {
-  /** Base64-encoded audio content */
-  readonly audioBase64: string;
-  /** Audio encoding format */
-  readonly encoding?: AudioEncoding;
-  /** Sample rate in Hz (default varies by encoding) */
-  readonly sampleRateHertz?: number;
+  /**
+   * The checked canonical audio (16 kHz mono 16-bit WAV, ./canonical-wav.ts) — never raw bytes: the
+   * provider calls requireCanonicalWav at its boundary (TASK-235). Its encoding and rate are fixed,
+   * so a request names neither.
+   */
+  readonly audio: CanonicalWav;
   /** Language code hint (used when autoDetect=false) */
   readonly languageCode?: string;
   /** Enable multi-language auto-detection */
   readonly autoDetect?: boolean;
+  /** Aborts the call (the route's one deadline, kept). */
+  readonly signal?: AbortSignal;
 }
 
 export interface STTResult {
@@ -113,11 +117,6 @@ export interface STTProvider {
    * Get supported language codes for STT.
    */
   getSupportedLanguages(): string[];
-
-  /**
-   * Get supported audio encoding formats.
-   */
-  getSupportedEncodings(): AudioEncoding[];
 }
 
 // ── Voice Metrics (for MetricsSink) ─────────────────────────────────────

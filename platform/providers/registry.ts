@@ -95,6 +95,7 @@ import { getSingleton, resetSingleton, setSingleton } from "@/platform/kernel/si
 import {
   allowsHarnessSwitches,
   assertEnvironmentContract,
+  CORE_SELECTOR_VALUES,
   getAuthProviderSetting,
   getCacheProviderSetting,
   getCognitoSettings,
@@ -244,16 +245,39 @@ function getCoreSelections(): CoreProviderSelections {
   };
 }
 
-/** A module slot's selection: its setting, or its default when unset (as the core's slots). */
+/**
+ * A module slot's selection: read by the slot's own rule when it has one (AUDIO_CONVERTER: trimmed,
+ * blank = unset — the same parser its build and boot checks use), else its setting, or its default
+ * when unset (as the core's slots).
+ */
 function moduleSelection(slot: ModuleProviderSlot): string {
-  return process.env[slot.envVar] ?? slot.defaultValue;
+  return slot.select
+    ? slot.select(process.env)
+    : (process.env[slot.envVar] ?? slot.defaultValue);
 }
 
-/** The core's selections, then each registered module slot's under its slot name. */
+/** What a module slot's selection is shown as when it is not one the slot declares. */
+export const UNRECOGNISED_SELECTION = "(unrecognised)";
+
+/**
+ * The core's selections, then each registered module slot's under its slot name. Every slot's value
+ * — the core's too (R6, review R5-A M-3) — is shown only when it is one the slot (or the core
+ * selector, CORE_SELECTOR_VALUES) declares; anything else is UNRECOGNISED_SELECTION (platform
+ * TASK-235 R3/R4, reviews R2-A NF-7, R3-A L1 = R3-B L3): these selections are logged at boot and
+ * answered by /api/agent/capabilities (any verified caller, guests included) and
+ * /api/admin/capabilities, so a key pasted into a selector setting never reaches either.
+ */
 function getProviderSelections(): ProviderSelections {
-  const selections: Record<string, string> = { ...getCoreSelections() };
+  // R6 (review R5-A M-3): a core slot is answered only as a name its selector accepts.
+  const selections: Record<string, string> = {};
+  for (const [slot, value] of Object.entries(getCoreSelections())) {
+    const accepted =
+      CORE_SELECTOR_VALUES[CORE_SLOT_SETTINGS[slot as keyof CoreProviderSelections]];
+    selections[slot] = accepted?.includes(value) ? value : UNRECOGNISED_SELECTION;
+  }
   for (const { value: slot } of moduleSlots()) {
-    selections[slot.slot] = moduleSelection(slot);
+    const value = moduleSelection(slot);
+    selections[slot.slot] = slot.values.includes(value) ? value : UNRECOGNISED_SELECTION;
   }
   return selections as ProviderSelections;
 }
@@ -595,8 +619,10 @@ function initEmbeddingProvider(type: EmbeddingProviderType): void {
  */
 function initModuleSlot(slot: ModuleProviderSlot, selection: string): void {
   if (!slot.values.includes(selection)) {
+    // The value itself is never logged (platform TASK-235 R3, review R2-A NF-7): a key pasted into
+    // the wrong setting would land in the logs.
     logger.warn(
-      `${slot.envVar}="${selection}" is not one of ${slot.values.join(", ")} — passed to the slot as given`,
+      `${slot.envVar} is set to a value that is not one of ${slot.values.join(", ")} — passed to the slot as given`,
       { route: "platform/providers/registry" }
     );
   }
@@ -606,6 +632,11 @@ function initModuleSlot(slot: ModuleProviderSlot, selection: string): void {
     } else {
       requireDurableStoreInProduction(slot.envVar, slot.durable.noun);
     }
+  }
+  // TASK-235: the slot's own settings check. In the production context its problems already refused
+  // the boot (checkEnvironmentContract); elsewhere each is a warning.
+  for (const problem of slot.settingsProblems?.(process.env) ?? []) {
+    logger.warn(problem, { route: "platform/providers/registry" });
   }
   slot.init(selection, {
     env: process.env,

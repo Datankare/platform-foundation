@@ -59,14 +59,38 @@ export interface AdaptiveInputProps {
   readonly onUpload: () => void;
   readonly languageBar?: React.ReactNode;
   readonly audioFeedback?: React.ReactNode;
+  /**
+   * The input modes this deployment offers (TASK-235): a mode the server does not offer has no pill
+   * — Music without song identification, for one. Every mode when absent.
+   */
+  readonly modes?: readonly InputMode[];
+  /** Music is offered as a preview (the mock identifier, CI and local only): its pill says so. */
+  readonly musicPreview?: boolean;
+  /**
+   * The File pill's hint names audio only when audio upload is offered (R2, review A-L17); audio is
+   * named when absent.
+   */
+  readonly fileAudio?: boolean;
 }
 
 // ── Mode Configuration ────────────────────────────────────────────────
 
-/** A mode's pill text, from the catalog (screens.adaptive_input.mode_<mode>_*). */
-const modeConfig = (mode: InputMode) => ({
-  label: msg(`mode_${mode}_label`),
-  title: msg(`mode_${mode}_title`),
+/**
+ * A mode's pill text, from the catalog (screens.adaptive_input.mode_<mode>_*); Music offered as a
+ * preview reads "Sample results" (mode_music_preview), and its accessible name keeps "Music"
+ * (mode_music_preview_aria — R2, A-N9). The File hint names audio only where it is offered.
+ */
+const modeConfig = (mode: InputMode, musicPreview: boolean, fileAudio: boolean) => ({
+  label:
+    mode === "music" && musicPreview
+      ? msg("mode_music_preview")
+      : msg(`mode_${mode}_label`),
+  ariaLabel:
+    mode === "music" && musicPreview ? msg("mode_music_preview_aria") : undefined,
+  title:
+    mode === "file" && !fileAudio
+      ? msg("mode_file_title_text")
+      : msg(`mode_${mode}_title`),
 });
 
 /**
@@ -98,6 +122,9 @@ export default function AdaptiveInput({
   onUpload,
   languageBar,
   audioFeedback,
+  modes,
+  musicPreview = false,
+  fileAudio = true,
 }: AdaptiveInputProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const charCount = text.length;
@@ -126,15 +153,16 @@ export default function AdaptiveInput({
         role="group"
         aria-label={msg("input_mode_selection")}
       >
-        {MODES.map((mode) => {
+        {MODES.filter((mode) => !modes || modes.includes(mode)).map((mode) => {
           const isActive = output.mode === mode;
-          const config = modeConfig(mode);
+          const config = modeConfig(mode, musicPreview, fileAudio);
           return (
             <button
               key={mode}
               type="button"
               onClick={() => onModeSelect(mode)}
               aria-pressed={isActive}
+              aria-label={config.ariaLabel}
               title={config.title}
               disabled={disabled}
               className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
@@ -167,7 +195,7 @@ export default function AdaptiveInput({
           aria-live="polite"
           data-testid="listening-badge"
         >
-          <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+          <span className="inline-block w-2 h-2 rounded-full bg-red-500 motion-safe:animate-pulse" />
           <span>{msg("listening")}</span>
         </div>
       )}

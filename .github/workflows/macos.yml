@@ -97,6 +97,11 @@ jobs:
         run: |
           env -u CI npm test -- --json --outputFile=jest-results-macos.json
 
+      # Platform TASK-235 R7B (review R6-B M2): the canary build on macOS, in its own step as in CI
+      # — its scratch copy, hard links, lock and process groups as the owner's Mac runs them.
+      - name: The canary build — npm run test:canary
+        run: env -u CI npm run test:canary -- --json --outputFile=jest-results-macos-canary.json
+
       - name: Test results (on failure)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

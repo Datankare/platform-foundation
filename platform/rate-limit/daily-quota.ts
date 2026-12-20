@@ -20,7 +20,7 @@
 
 import type { NextResponse } from "next/server";
 import { getConfig } from "@/platform/auth/platform-config";
-import { enforceRateLimit } from "./enforce";
+import { enforceRateLimit, type RateLimitCharge } from "./enforce";
 import type { RateLimitRule } from "./types";
 
 /** The governed setting, and the cap used when it is missing or invalid. */
@@ -51,16 +51,21 @@ interface RequestLike {
 
 /**
  * Count one paid call against the actor's daily quota. Returns a 429 response when the quota is
- * spent (or 503 when the limiter's store fails — fail closed), otherwise null.
+ * spent (or 503 when the limiter's store fails — fail closed), otherwise null. With a `charge`, the
+ * unit counted can be given back once (`charge.refund()`) when the call is not sent after all — an
+ * audio route whose deadline passed during the limiter's round trip (TASK-235 R5).
  */
 export async function enforceDailyPaidQuota(
   request: RequestLike,
-  actorId: string
+  actorId: string,
+  charge?: RateLimitCharge
 ): Promise<NextResponse | null> {
-  const rule: RateLimitRule = {
+  // Read inside the check (R7, review R6-B M1): the stored quota is part of what a charge's bound
+  // covers, not a wait before it starts.
+  const rule = async (): Promise<RateLimitRule> => ({
     id: "ai:daily-paid",
     maxRequests: await dailyPaidQuota(),
     windowSeconds: 86_400,
-  };
-  return enforceRateLimit(request, rule, { actorId });
+  });
+  return enforceRateLimit(request, rule, { actorId }, charge);
 }

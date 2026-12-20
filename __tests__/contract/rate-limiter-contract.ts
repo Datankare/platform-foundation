@@ -7,6 +7,9 @@
  *   - callers and rules are counted independently;
  *   - concurrent checks never admit more than the limit;
  *   - requests age out of the window; reset forgets a caller;
+ *   - a refundable check names the unit it counted, and refund gives back that unit and no other
+ *     — atomically, never below zero, never twice (TASK-235 R5: an audio route whose deadline
+ *     passed during the limiter's round trip gives its daily paid unit back);
  *   - a store that answers wrongly fails closed (TASK-197, audit D-7): an error where a count
  *     should be — an Upstash `{ error }` item inside an HTTP 200 — throws (enforceRateLimit then
  *     refuses with 503), never admits. A store with such a failure mode supplies it.
@@ -120,11 +123,89 @@ export function runRateLimiterContract(fx: RateLimiterContractFixtures): void {
     });
   });
 
+  it("a refundable check names the unit it counted; any other check, and a refusal, name none", async () => {
+    const plain = await limiter.check("ip:a", RULE);
+    expect(plain.unit).toBeUndefined();
+    const units = [];
+    for (let i = 0; i < 2; i++) {
+      units.push((await limiter.check("ip:a", RULE, { refundable: true })).unit);
+    }
+    expect(units).toHaveLength(2);
+    expect(units.every((u) => typeof u === "string" && u.length > 0)).toBe(true);
+    expect(new Set(units).size).toBe(2);
+    const refused = await limiter.check("ip:a", RULE, { refundable: true });
+    expect(refused).toMatchObject({ allowed: false });
+    expect(refused.unit).toBeUndefined();
+  });
+
+  it("refund gives back the unit counted: the count drops by one and the room returns", async () => {
+    await limiter.check("ip:a", RULE);
+    const { unit } = await limiter.check("ip:a", RULE, { refundable: true });
+    await limiter.check("ip:a", RULE);
+    await expect(limiter.peek("ip:a", RULE)).resolves.toMatchObject({ remaining: 0 });
+    await expect(limiter.refund("ip:a", RULE, unit as string)).resolves.toBe(true);
+    await expect(limiter.peek("ip:a", RULE)).resolves.toMatchObject({
+      allowed: true,
+      remaining: 1,
+    });
+    await expect(limiter.check("ip:a", RULE)).resolves.toMatchObject({ allowed: true });
+    await expect(limiter.check("ip:a", RULE)).resolves.toMatchObject({ allowed: false });
+  });
+
+  it("a refund is never applied twice and never takes the count below zero", async () => {
+    await limiter.check("ip:a", RULE);
+    const { unit } = await limiter.check("ip:a", RULE, { refundable: true });
+    await expect(limiter.refund("ip:a", RULE, unit as string)).resolves.toBe(true);
+    await expect(limiter.refund("ip:a", RULE, unit as string)).resolves.toBe(false);
+    // One unit given back, not two: the other request is still counted.
+    await expect(limiter.peek("ip:a", RULE)).resolves.toMatchObject({ remaining: 2 });
+    await limiter.reset("ip:a", RULE);
+    await expect(limiter.refund("ip:a", RULE, unit as string)).resolves.toBe(false);
+    await expect(limiter.peek("ip:a", RULE)).resolves.toMatchObject({ remaining: 3 });
+  });
+
+  it("concurrent refunds of one unit give it back once", async () => {
+    await limiter.check("ip:a", RULE);
+    const { unit } = await limiter.check("ip:a", RULE, { refundable: true });
+    const given = await Promise.all(
+      Array.from({ length: 5 }, () => limiter.refund("ip:a", RULE, unit as string))
+    );
+    expect(given.filter(Boolean)).toHaveLength(1);
+    await expect(limiter.peek("ip:a", RULE)).resolves.toMatchObject({ remaining: 2 });
+  });
+
+  it("a refund removes only its own caller's and rule's unit", async () => {
+    const { unit } = await limiter.check("ip:a", RULE, { refundable: true });
+    await limiter.check("ip:b", RULE);
+    await limiter.check("ip:a", OTHER);
+    await expect(limiter.refund("ip:b", RULE, unit as string)).resolves.toBe(false);
+    await expect(limiter.refund("ip:a", OTHER, unit as string)).resolves.toBe(false);
+    await expect(limiter.peek("ip:a", RULE)).resolves.toMatchObject({ remaining: 2 });
+    await expect(limiter.peek("ip:b", RULE)).resolves.toMatchObject({ remaining: 2 });
+    await expect(limiter.peek("ip:a", OTHER)).resolves.toMatchObject({ remaining: 2 });
+  });
+
+  it("concurrent refundable checks each name their own unit, and each refund gives back one", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 3 }, () =>
+        limiter.check("ip:race", RULE, { refundable: true })
+      )
+    );
+    const units = results.map((r) => r.unit as string);
+    expect(new Set(units).size).toBe(3);
+    for (const unit of units) {
+      await expect(limiter.refund("ip:race", RULE, unit)).resolves.toBe(true);
+    }
+    await expect(limiter.peek("ip:race", RULE)).resolves.toMatchObject({ remaining: 3 });
+  });
+
   for (const [failure, make] of Object.entries(fx.brokenStores ?? {})) {
     it(`fails closed when the store answers wrongly: ${failure}`, async () => {
       const broken = await make();
       await expect(broken.check("ip:broken", RULE)).rejects.toThrow();
       await expect(broken.peek("ip:broken", RULE)).rejects.toThrow();
+      // A refund the store cannot confirm throws: the caller logs it, never reads it as done.
+      await expect(broken.refund("ip:broken", RULE, "1")).rejects.toThrow();
     });
   }
 }

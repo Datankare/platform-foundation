@@ -12,15 +12,18 @@
  */
 
 import type { SongIdentificationProvider } from "@/platform/voice/identify-types";
+import type { CanonicalWav } from "@/platform/voice/canonical-wav";
 
 export interface SongIdContractFixtures {
   makeMatchingProvider: () =>
     SongIdentificationProvider | Promise<SongIdentificationProvider>;
   makeNoMatchProvider: () =>
     SongIdentificationProvider | Promise<SongIdentificationProvider>;
-  /** Impl-specific: audio the implementation accepts (canonical WAV bytes). */
-  sampleAudio: Buffer;
-  durationSeconds: number;
+  /**
+   * Checked canonical audio the implementation accepts (TASK-235: a provider takes only a
+   * CanonicalWav; its length is the audio's own).
+   */
+  sampleAudio: CanonicalWav;
 }
 
 export function runSongIdProviderContract(fx: SongIdContractFixtures): void {
@@ -28,8 +31,7 @@ export function runSongIdProviderContract(fx: SongIdContractFixtures): void {
     it("returns a structured match with contract-conformant fields", async () => {
       const provider = await fx.makeMatchingProvider();
       const r = await provider.identify({
-        audioData: fx.sampleAudio,
-        durationSeconds: fx.durationSeconds,
+        audio: fx.sampleAudio,
         requestId: "contract-req-1",
       });
       expect(r.matched).toBe(true);
@@ -42,7 +44,8 @@ export function runSongIdProviderContract(fx: SongIdContractFixtures): void {
       expect(r.provider).toBe(provider.name);
       expect(typeof r.requestId).toBe("string");
       expect(r.requestId.length).toBeGreaterThan(0);
-      expect(r.clipDurationSeconds).toBe(fx.durationSeconds);
+      // The analysed length is the audio's own, at most the 15 s clip (never a client's word).
+      expect(r.clipDurationSeconds).toBe(Math.min(fx.sampleAudio.seconds, 15));
       expect(typeof r.estimatedCostUsd).toBe("number");
       expect(r.estimatedCostUsd).toBeGreaterThanOrEqual(0);
       expect(r.intent).toBe("inform");
@@ -51,8 +54,7 @@ export function runSongIdProviderContract(fx: SongIdContractFixtures): void {
     it("passes trajectory context through to the result", async () => {
       const provider = await fx.makeMatchingProvider();
       const r = await provider.identify({
-        audioData: fx.sampleAudio,
-        durationSeconds: fx.durationSeconds,
+        audio: fx.sampleAudio,
         trajectoryId: "traj-42",
         stepIndex: 7,
       });
@@ -65,13 +67,23 @@ export function runSongIdProviderContract(fx: SongIdContractFixtures): void {
     it("returns match=null without throwing (graceful degradation)", async () => {
       const provider = await fx.makeNoMatchProvider();
       const r = await provider.identify({
-        audioData: fx.sampleAudio,
-        durationSeconds: fx.durationSeconds,
+        audio: fx.sampleAudio,
       });
       expect(r.matched).toBe(false);
       expect(r.match).toBeNull();
       expect(r.provider).toBe(provider.name);
       expect(r.intent).toBe("inform");
+    });
+  });
+
+  describe("the canonical boundary (TASK-235)", () => {
+    it("refuses raw bytes and a look-alike with a TypeError", async () => {
+      const provider = await fx.makeMatchingProvider();
+      const raw = fx.sampleAudio.copyBytes();
+      await expect(provider.identify({ audio: raw as never })).rejects.toThrow(TypeError);
+      await expect(
+        provider.identify({ audio: { ...fx.sampleAudio } as never })
+      ).rejects.toThrow(TypeError);
     });
   });
 }

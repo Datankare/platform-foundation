@@ -5,10 +5,11 @@
 
 import { runSTTProviderContract } from "./contract/stt-provider-contract";
 import { MockSTTProvider } from "@/platform/voice/mock-voice";
+import { genuineWav } from "./helpers/canonical-audio";
 
 describe("STTProvider contract — mock provider", () => {
   runSTTProviderContract({
     makeProvider: () => new MockSTTProvider(),
-    sampleAudioBase64: Buffer.from("hello world").toString("base64"),
+    sampleAudio: genuineWav(2),
   });
 });

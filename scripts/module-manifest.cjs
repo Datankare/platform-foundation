@@ -101,6 +101,9 @@ const APP_KEYS = [
   "noUserData",
   "retention",
   "retentionStores",
+  "audioRoutes",
+  "binaryBodyRoutes",
+  "browserAudioConsumers",
 ];
 /** A table name as the app declares one: lower-case, digits and "_". */
 const TABLE_NAME = /^[a-z_][a-z0-9_]*$/;
@@ -369,6 +372,29 @@ function appManifestShapeProblems(platform, app) {
         if (typeof rule !== "string" || rule.trim().length < 10)
           problems.push(
             `${where} retentionStores.${store}: say how long it keeps what it holds (a sentence)`
+          );
+      }
+    }
+  }
+  // TASK-235 (ADR-061 Part 2): the app's own audio routes, the routes that read a binary body for
+  // another reason (each with why), and the browser-side files that import the browser audio
+  // modules. __tests__/audio-one-path-guard.test.ts and __tests__/browser-audio-imports.test.ts
+  // hold each list exact (a stale entry fails).
+  for (const key of ["audioRoutes", "browserAudioConsumers"]) {
+    if (app[key] !== undefined && !isStringList(app[key]))
+      problems.push(`${where}: "${key}" must be a list of repository paths`);
+  }
+  if (app.binaryBodyRoutes !== undefined) {
+    const b = app.binaryBodyRoutes;
+    if (b === null || typeof b !== "object" || Array.isArray(b)) {
+      problems.push(
+        `${where}: "binaryBodyRoutes" must be an object { "<route file>": "<why it reads a binary body>" }`
+      );
+    } else {
+      for (const [route, why] of Object.entries(b)) {
+        if (typeof why !== "string" || why.trim().length < 10)
+          problems.push(
+            `${where} binaryBodyRoutes.${route}: say why it reads a binary body (a sentence)`
           );
       }
     }

@@ -443,6 +443,34 @@ export const DATABASE_SELECTORS: readonly string[] = [
   "JOB_STORE",
 ];
 
+/**
+ * Every core slot's selector and the names it accepts (R6, review R5-A M-3). The provider registry
+ * answers a slot's selection — in the boot log and both capabilities routes — only when it is one
+ * of these, otherwise "(unrecognised)"; and boot refuses any other value of a selector the contract
+ * does not already shape (EMBEDDING_PROVIDER, ERROR_REPORTER, REALTIME_PROVIDER, the store
+ * selectors), naming the setting, never its value.
+ */
+export const CORE_SELECTOR_VALUES: Readonly<Record<string, readonly string[]>> = {
+  AUTH_PROVIDER: ["cognito", "mock"],
+  CACHE_PROVIDER: ["upstash", "valkey", "memory"],
+  AI_PROVIDER: ["anthropic", "mock"],
+  ERROR_REPORTER: ["sentry", "noop"],
+  REALTIME_PROVIDER: ["supabase", "mock"],
+  EMBEDDING_PROVIDER: ["openai", "mock"],
+  MODERATION_STORE: ["postgres", "supabase", "memory"],
+  STRIKE_STORE: ["postgres", "supabase", "memory"],
+  REVIEW_QUEUE_STORE: ["postgres", "supabase", "memory"],
+  APP_STATE_STORE: ["postgres", "supabase", "memory"],
+  TRAJECTORY_STORE: ["postgres", "supabase", "memory"],
+  BUDGET_STORE: ["postgres", "supabase", "memory"],
+  PROPOSAL_STORE: ["postgres", "supabase", "memory"],
+  EFFECT_LEDGER: ["postgres", "supabase", "memory"],
+  APPROVAL_POLICY_STORE: ["postgres", "supabase", "memory"],
+  GUEST_USAGE_STORE: ["postgres", "supabase", "memory"],
+  RATE_LIMIT_STORE: ["postgres", "supabase", "upstash", "memory"],
+  JOB_STORE: ["postgres", "supabase", "memory"],
+};
+
 /** A selector and the selections of it that are a durable store. */
 interface DurableSelector {
   readonly name: string;
@@ -930,6 +958,16 @@ function poolRegion(userPoolId: string): string | undefined {
 // Checks
 // ---------------------------------------------------------------------------
 
+/**
+ * A refused setting's value as a message describes it (R2, review A-L7; R3, review R2-A NF-7; R7,
+ * review R6-B N1): never the value itself — a key pasted into the wrong variable is often id-shaped
+ * (32 lower-case hex characters), and a value carrying a newline would forge a log line — only its
+ * length.
+ */
+export function shownSetting(value: string): string {
+  return `an unrecognised value (${value.length} characters)`;
+}
+
 export function isProductionContext(env: EnvSource = process.env): boolean {
   return env.NODE_ENV === "production";
 }
@@ -1050,6 +1088,15 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
     }
   }
 
+  // TASK-235: each registered module slot's own settings check — the audio converter's and the
+  // speech-to-text selection's — the same functions the build runs
+  // (scripts/check-build-settings.ts).
+  for (const m of getModules()) {
+    for (const slot of m.providers) {
+      if (slot.settingsProblems) violations.push(...slot.settingsProblems(env));
+    }
+  }
+
   // D1: no test-double auth.
   const auth = getAuthProviderSetting(env) ?? "mock";
   if (TEST_DOUBLE_AUTH_PROVIDERS.has(auth)) {
@@ -1072,6 +1119,17 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
     violations.push(
       'AI_PROVIDER is "mock" — the mock provider is a test double (local and CI runs only); set AI_PROVIDER=anthropic'
     );
+  }
+  // R6 (review R5-A M-3): every core selector the contract does not shape above is held to its
+  // names — a key pasted into EMBEDDING_PROVIDER refuses the boot instead of being answered.
+  for (const [name, values] of Object.entries(CORE_SELECTOR_VALUES)) {
+    if (name === "AI_PROVIDER" || ENVIRONMENT_CONTRACT.some((d) => d.name === name))
+      continue;
+    const v = raw(env, name);
+    if (v !== undefined && !values.includes(v))
+      violations.push(
+        `${name} has the wrong shape — expected one of: ${values.join(", ")}`
+      );
   }
   // A server secret under a NEXT_PUBLIC_ name is inlined into any browser bundle that names it
   // (audit G-13). The Google key is read as GOOGLE_API_KEY only.

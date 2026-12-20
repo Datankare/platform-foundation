@@ -440,7 +440,11 @@ describe("the app's manifest cannot take the platform's migrations or paths (rev
       app: "playform",
       modules: {
         translation: {
-          code: ["lib/transcribe.ts", "lib/extract.ts", "hooks/useAudioRecorder.ts"],
+          code: [
+            "lib/recording-languages.ts",
+            "lib/extract.ts",
+            "hooks/useAudioRecorder.ts",
+          ],
           routes: [
             "app/api/translate",
             "app/api/tts",

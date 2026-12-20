@@ -33,6 +33,7 @@ import {
   getAcrCloudConfig,
 } from "@/platform/voice/acrcloud-identify";
 import { SONG_ID_MODULE } from "@/platform/voice/song-id-module";
+import { genuineWav } from "./helpers/canonical-audio";
 
 const alert = raiseAlert as jest.Mock;
 const fetchMock = fetchWithTimeout as jest.Mock;
@@ -178,14 +179,8 @@ describe("readiness: song-id-credit", () => {
 });
 
 describe("an identification is counted as ACRCloud bills it", () => {
-  const WAV = Buffer.alloc(44 + 32_000 * 11);
   const answer = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-  const identify = () =>
-    new ACRCloudIdentifier().identify({
-      audioData: WAV,
-      durationSeconds: 11,
-      format: "wav",
-    } as unknown as Parameters<ACRCloudIdentifier["identify"]>[0]);
+  const identify = () => new ACRCloudIdentifier().identify({ audio: genuineWav(11) });
 
   beforeEach(() => {
     process.env.ACRCLOUD_HOST = "identify-eu-west-1.acrcloud.com";

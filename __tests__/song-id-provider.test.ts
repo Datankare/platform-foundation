@@ -6,6 +6,7 @@
 
 import { runSongIdProviderContract } from "./contract/song-id-provider-contract";
 import { MockSongIdentifier } from "@/platform/voice/mock-identify";
+import { genuineWav } from "./helpers/canonical-audio";
 
 describe("SongIdentificationProvider contract — mock provider", () => {
   runSongIdProviderContract({
@@ -15,7 +16,6 @@ describe("SongIdentificationProvider contract — mock provider", () => {
       m.forceNoMatch = true;
       return m;
     },
-    sampleAudio: Buffer.from("contract-fake-audio"),
-    durationSeconds: 10,
+    sampleAudio: genuineWav(10),
   });
 });

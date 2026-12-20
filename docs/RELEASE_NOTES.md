@@ -72,6 +72,33 @@ candidate" rows.
   deletes, the action pipeline's result names the step as `appended`; SQL of your own that read
   `agent_trajectories.steps` reads the rows, and a rewrite of steps locks their runs first
   ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md), 076; §2).
+- **Audio through one interface (TASK-235, ADR-061 Part 2).** Every route that receives audio
+  converts it through `AudioFormatConverter` (`getAudioConverter()`): the default, `passthrough`,
+  converts nothing and checks the canonical WAV the browser makes; an app may register its own in
+  `platform/modules/app-audio-converters.ts` (sync-excluded) and prove it with kit 1
+  (`__tests__/audio-converter-kit.test.ts`). Every provider takes a `CanonicalWav`
+  (`IdentifyRequest.audio`, `STTRequest.audio`; `durationSeconds`, `encoding` and `sampleRateHertz`
+  are gone; Google always gets LINEAR16 at 16 kHz). The `mock` converter, the hosted ffmpeg-service
+  client and its health probe are deleted: `AUDIO_CONVERTER=mock` or `ffmpeg-service`, a stray
+  `AUDIO_CONVERTER_URL`/`KEY`, or `STT_PROVIDER=mock` on a deployment now stop the build
+  (`npm run build` runs `prebuild`) and refuse the boot in production. The STT slot defaults to
+  `google` and stores its provider (`getSTTProvider()`). New feature `server_audio_conversion`;
+  `music_identification` and `audio_upload` follow the converter's configuration (a harness preview
+  of Music in local and CI runs). Six `audio.*` error codes; readiness gains `song-limits`; the
+  deploy smoke can compare each environment's features (`SMOKE_ENVIRONMENT`). The translation module
+  now depends on audio-convert. Guards hold the one path. A unit of the daily paid quota is spent
+  only for a call actually sent: a unit counted for a call the deadline then stopped is given back
+  (`RateLimiter.refund`, new on every store; R5), and an audio route answers by its deadline plus
+  one second — 29 s from the top of the handler, under `maxDuration` — whatever any store, provider
+  or classifier does (R6, R7). What reaches the browser is checked by outcome:
+  `npm run test:canary`, its own CI step once per pipeline, builds the app with a canary in every
+  setting the app reads and fails on any canary in a client chunk, the prerendered output, or the
+  HTML or RSC payload of `/` and the server-read pages, in both tenancy modes, served by the
+  standalone server, or in that server's log (R6, R7, R7B; a repository-wide check of every route,
+  header and encoding is its own batch). EMBEDDING_PROVIDER, ERROR_REPORTER, REALTIME_PROVIDER and
+  the store selectors now refuse an unknown value at boot; the rate-limit store's refusal names its
+  value by length only.
+  Upgrade: [MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md) "Audio (TASK-234–236)".
 - **Audio in the browser, part 1: the modules, the strict check and the cross-browser gate
   (TASK-234, ADR-061).** `platform/voice/canonical-wav.ts` is the one place a WAV header is read
   or written: `checkCanonicalWav` accepts exactly the canonical 16 kHz mono 16-bit WAV and

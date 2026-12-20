@@ -13,6 +13,7 @@
  */
 
 export type {
+  RateLimitCheckOptions,
   RateLimitConfig,
   RateLimiter,
   RateLimitResult,
@@ -34,7 +35,8 @@ export { RedisRateLimiter } from "./redis-limiter";
 export type { RedisRateLimiterConfig } from "./redis-limiter";
 export { PostgresRateLimiter } from "./postgres-limiter";
 export type { PostgresRateLimiterConfig } from "./postgres-limiter";
-export { enforceRateLimit } from "./enforce";
+export { enforceRateLimit, RateLimitCharge } from "./enforce";
+export type { RateLimitChargeOptions } from "./enforce";
 export {
   DAILY_PAID_QUOTA_KEY,
   DEFAULT_DAILY_PAID_QUOTA,

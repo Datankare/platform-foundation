@@ -19,10 +19,11 @@ registers the module. `listFeatureRequirements()` is the whole list (the core's 
 `isFeatureAvailable` and `requireFeature` refuse a feature no registered module declares
 (`feature.not_configured`).
 
-| Id                                         | Declared by | Needs                                                                                         |
-| ------------------------------------------ | ----------- | --------------------------------------------------------------------------------------------- |
-| `sso_google`, `sso_apple`, `sso_microsoft` | core        | Cognito with its hosted sign-in domain and the provider in `SSO_PROVIDERS` (7A C2)            |
-| `music_identification`                     | song-id     | `SONG_ID_PROVIDER=acrcloud` + ACRCloud credentials, and a real audio converter                |
-| `audio_upload`                             | voice       | A speech key (`GOOGLE_API_KEY`) and a real audio converter (`AUDIO_CONVERTER=ffmpeg-service`) |
-| `speech_input`                             | voice       | A speech key (`GOOGLE_API_KEY`)                                                               |
-| `teams`                                    | social      | Nothing — offered as a **preview** (sample data) until TASK-108 defines participation         |
+| Id                                         | Declared by   | Needs                                                                                                                                                                          |
+| ------------------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sso_google`, `sso_apple`, `sso_microsoft` | core          | Cognito with its hosted sign-in domain and the provider in `SSO_PROVIDERS` (7A C2)                                                                                             |
+| `music_identification`                     | song-id       | `SONG_ID_PROVIDER=acrcloud` + ACRCloud credentials, and the audio converter configured; in local and CI runs the mock identifier offers it as a **preview** ("Sample results") |
+| `audio_upload`                             | voice         | Speech-to-text usable (`GOOGLE_API_KEY`; the mock in local and CI runs only) and the audio converter configured                                                                |
+| `server_audio_conversion`                  | audio-convert | The selected converter converts arbitrary audio (`convertsArbitraryAudio`); false with the default, passthrough — the browser converts (TASK-235)                              |
+| `speech_input`                             | voice         | A speech key (`GOOGLE_API_KEY`)                                                                                                                                                |
+| `teams`                                    | social        | Nothing — offered as a **preview** (sample data) until TASK-108 defines participation                                                                                          |

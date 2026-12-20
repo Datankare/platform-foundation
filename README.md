@@ -98,7 +98,8 @@ published code-review practice, acknowledged there — is [AI_ENGINEERING.md](do
 - ✅ VoicePipeline orchestrator — STT → safety screen → translate → TTS
 - ✅ Agentic voice pipeline — P15-P18 (agent identity, intent, trajectory, memory)
 - ✅ SongIdentificationProvider (ACRCloud, mock) — audio fingerprint matching
-- ✅ AudioFormatConverter (ffmpeg-service, passthrough, mock)
+- ✅ AudioFormatConverter — one interface every audio route converts through; the default
+  (passthrough) checks the canonical WAV the browser makes (ADR-061, docs/AUDIO_CONVERSION.md)
 - ✅ Canonical audio format — all audio normalized to WAV 16kHz mono s16 PCM
 - ✅ Privacy by design — metadata stripping, clip limits, no audio in logs
 - ✅ Health probes for all voice providers

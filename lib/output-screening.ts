@@ -76,6 +76,36 @@ export async function isOutputAllowed(
   }
 }
 
+/**
+ * isOutputAllowed within `withinMs` (R7, review R6-B M1): "late" when the screen has not answered
+ * by then — the caller answers its timeout, and the screen's call is left to end by its own
+ * timeout, its answer unused. Zero or less: "late" at once, nothing screened.
+ */
+export async function isOutputAllowedWithin(
+  texts: readonly string[],
+  context: { requestId: string; route: string },
+  withinMs: number
+): Promise<boolean | "late"> {
+  if (withinMs <= 0) return "late";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), withinMs);
+  });
+  const answer = await Promise.race([isOutputAllowed(texts, context), late]).finally(() =>
+    clearTimeout(timer)
+  );
+  if (answer === "late")
+    logger.warn(
+      "Output screening did not answer in time: the route answers its timeout",
+      {
+        requestId: context.requestId,
+        route: context.route,
+        withinMs,
+      }
+    );
+  return answer;
+}
+
 /** The translated texts of a translation result list. */
 export const translatedTexts = (
   translations: ReadonlyArray<{ readonly translated?: unknown }>

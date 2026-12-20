@@ -80,9 +80,9 @@ beforeEach(() => {
 });
 
 afterAll(() => {
-  const g = globalThis as unknown as Record<string, unknown>;
-  if (g.__SENTRY__) {
-    delete g.__SENTRY__;
+  // Through the global itself, never a local alias of it (G11, R7).
+  if ((globalThis as unknown as { __SENTRY__?: unknown }).__SENTRY__) {
+    delete (globalThis as unknown as { __SENTRY__?: unknown }).__SENTRY__;
   }
 });
 

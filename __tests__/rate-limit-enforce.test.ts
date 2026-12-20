@@ -2,9 +2,22 @@
  * enforceRateLimit and getClientIp (ADR-052 D1, D4, D5)
  */
 import { NextRequest } from "next/server";
+
+// R7 (review R6-B L4): what the late give-back hands to `after()` — kept, so a test can see it.
+const handedToAfter: unknown[] = [];
+jest.mock("next/server", () => {
+  const actual = jest.requireActual<typeof import("next/server")>("next/server");
+  return {
+    ...actual,
+    after: (task: unknown) => {
+      handedToAfter.push(task);
+    },
+  };
+});
 import {
   enforceRateLimit,
   getClientIp,
+  RateLimitCharge,
   setRateLimiter,
   InMemoryRateLimiter,
   type RateLimiter,
@@ -16,6 +29,13 @@ const RULE: RateLimitRule = { id: "test:rule", maxRequests: 2, windowSeconds: 60
 function req(headers: Record<string, string> = {}): NextRequest {
   return new NextRequest("http://localhost/api/thing", { method: "POST", headers });
 }
+
+// Hostile cases (REVIEW.md 3):
+// hostile:role n/a: the limiter counts every caller alike; which roles may call a route is that
+// route's own guard
+// hostile:self n/a: a limit names no account to act on, only the caller it counts
+// hostile:id-spelling n/a: the caller's key is built here from the verified actor id or the
+// address, never taken from the request
 
 describe("enforceRateLimit", () => {
   beforeEach(() => {
@@ -69,12 +89,13 @@ describe("enforceRateLimit", () => {
     ).resolves.toBeNull();
   });
 
-  it("fails closed with a coded 503 when the store cannot answer", async () => {
+  it("[hostile:store-down] fails closed with a coded 503 when the store cannot answer", async () => {
     const broken: RateLimiter = {
       name: "broken",
       check: () => Promise.reject(new Error("db down")),
       peek: () => Promise.reject(new Error("db down")),
       reset: () => Promise.resolve(),
+      refund: () => Promise.reject(new Error("db down")),
     };
     setRateLimiter(broken);
     const res = await enforceRateLimit(req(), RULE);
@@ -85,6 +106,211 @@ describe("enforceRateLimit", () => {
       params: { service: "rate_limit" },
     });
     expect(JSON.stringify(body)).not.toContain("db down");
+  });
+});
+
+describe("RateLimitCharge — the unit a check counted, given back once (TASK-235 R5)", () => {
+  let limiter: InMemoryRateLimiter;
+  const r = () => req({ "x-forwarded-for": "203.0.113.50" });
+  beforeEach(() => {
+    limiter = new InMemoryRateLimiter({ cleanupIntervalMs: 0 });
+    setRateLimiter(limiter);
+  });
+
+  it("refund gives back the unit the check counted: the room returns", async () => {
+    const charge = new RateLimitCharge();
+    expect(charge.counted).toBe(false);
+    await expect(
+      enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge)
+    ).resolves.toBeNull();
+    expect(charge.counted).toBe(true);
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+    await expect(charge.refund()).resolves.toBe(true);
+    expect(charge.counted).toBe(false);
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+    expect((await enforceRateLimit(r(), RULE, { actorId: "u-1" }))?.status).toBe(429);
+  });
+
+  it("the refund never double-applies: a second refund, or concurrent ones, give back nothing more", async () => {
+    const charge = new RateLimitCharge();
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" });
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge);
+    const refund = jest.spyOn(limiter, "refund");
+    const given = await Promise.all([charge.refund(), charge.refund(), charge.refund()]);
+    expect(given).toEqual([true, false, false]);
+    await expect(charge.refund()).resolves.toBe(false);
+    expect(refund).toHaveBeenCalledTimes(1);
+    // The other request's unit is still counted: one room, not two.
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+    expect((await enforceRateLimit(r(), RULE, { actorId: "u-1" }))?.status).toBe(429);
+  });
+
+  it("a refused check counts nothing, so its charge has nothing to give back", async () => {
+    for (let i = 0; i < 2; i++) await enforceRateLimit(r(), RULE, { actorId: "u-1" });
+    const charge = new RateLimitCharge();
+    expect((await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge))?.status).toBe(
+      429
+    );
+    expect(charge.counted).toBe(false);
+    const refund = jest.spyOn(limiter, "refund");
+    await expect(charge.refund()).resolves.toBe(false);
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it("a refund that fails is not tried again — it may have been applied", async () => {
+    const charge = new RateLimitCharge();
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge);
+    const refund = jest
+      .spyOn(limiter, "refund")
+      .mockRejectedValueOnce(new Error("store down"));
+    await expect(charge.refund()).rejects.toThrow("store down");
+    await expect(charge.refund()).resolves.toBe(false);
+    expect(refund).toHaveBeenCalledTimes(1);
+  });
+
+  it("a charge is for one check", async () => {
+    const charge = new RateLimitCharge();
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge);
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge)).rejects.toThrow(
+      /one check/
+    );
+  });
+
+  it("a store that names no unit makes the refund fail, never give back another", async () => {
+    const charge = new RateLimitCharge();
+    const check = jest.spyOn(limiter, "check").mockResolvedValueOnce({
+      allowed: true,
+      limit: 2,
+      remaining: 1,
+      resetAt: 0,
+      retryAfterSeconds: 0,
+    });
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge);
+    expect(check).toHaveBeenCalledWith(expect.any(String), RULE, { refundable: true });
+    await expect(charge.refund()).rejects.toThrow(/named no unit/);
+  });
+
+  it("(R6, R5-B N1) a charge is for one check even when that check was refused", async () => {
+    for (let i = 0; i < 2; i++) await enforceRateLimit(r(), RULE, { actorId: "u-1" });
+    const charge = new RateLimitCharge();
+    expect((await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge))?.status).toBe(
+      429
+    );
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-2" }, charge)).rejects.toThrow(
+      /one check/
+    );
+  });
+
+  it("(R6, R5-B M1) a check slower than its bound is abandoned at once; its late unit is given back", async () => {
+    let release: () => void = () => undefined;
+    const inner = limiter.check.bind(limiter);
+    jest.spyOn(limiter, "check").mockImplementationOnce(async (id, rule, options) => {
+      const result = await inner(id, rule, options);
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return result;
+    });
+    const refund = jest.spyOn(limiter, "refund");
+    const charge = new RateLimitCharge({ checkWithinMs: 30 });
+    const started = Date.now();
+    await expect(
+      enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge)
+    ).resolves.toBeNull();
+    expect(["waited past the bound", Date.now() - started >= 1_000]).toEqual([
+      "waited past the bound",
+      false,
+    ]);
+    expect(charge.abandoned).toBe(true);
+    expect(charge.counted).toBe(false);
+    // The store answers after all: its unit is given back, and the room returns.
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(["late unit given back", refund.mock.calls.length]).toEqual([
+      "late unit given back",
+      1,
+    ]);
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+  });
+
+  it("(R6) a check that answers within its bound is not abandoned; no time left means no count", async () => {
+    const charge = new RateLimitCharge({ checkWithinMs: 5_000 });
+    await expect(
+      enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge)
+    ).resolves.toBeNull();
+    expect(charge.abandoned).toBe(false);
+    expect(charge.counted).toBe(true);
+    const check = jest.spyOn(limiter, "check");
+    const none = new RateLimitCharge({ checkWithinMs: 0 });
+    await expect(
+      enforceRateLimit(r(), RULE, { actorId: "u-1" }, none)
+    ).resolves.toBeNull();
+    expect(none.abandoned).toBe(true);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("(R7, R6-B M1) the bound covers the whole check: a rule read slower than it (a stored quota) is abandoned too", async () => {
+    const check = jest.spyOn(limiter, "check");
+    const charge = new RateLimitCharge({ checkWithinMs: 300 });
+    const slowRule = async (): Promise<RateLimitRule> => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return RULE;
+    };
+    const started = Date.now();
+    await expect(
+      enforceRateLimit(r(), slowRule, { actorId: "u-1" }, charge)
+    ).resolves.toBeNull();
+    const took = Date.now() - started;
+    expect(["waited for the rule's read", took >= 1_500]).toEqual([
+      "waited for the rule's read",
+      false,
+    ]);
+    expect(charge.abandoned).toBe(true);
+    // The rule arrives later, the store counts, and that unit is given back.
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    expect(check).toHaveBeenCalledTimes(1);
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+    await expect(enforceRateLimit(r(), RULE, { actorId: "u-1" })).resolves.toBeNull();
+  }, 10_000);
+
+  it("(R7, R6-B M1) the bound runs from the charge's creation, not from the check's start", async () => {
+    const charge = new RateLimitCharge({ checkWithinMs: 200 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const check = jest.spyOn(limiter, "check");
+    await expect(
+      enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge)
+    ).resolves.toBeNull();
+    expect(["counted after its bound", check.mock.calls.length]).toEqual([
+      "counted after its bound",
+      0,
+    ]);
+    expect(charge.abandoned).toBe(true);
+  });
+
+  it("(R7, R6-B L4) the late give-back of an abandoned check runs under after()", async () => {
+    handedToAfter.length = 0;
+    let release: () => void = () => undefined;
+    const inner = limiter.check.bind(limiter);
+    jest.spyOn(limiter, "check").mockImplementationOnce(async (id, rule, options) => {
+      const result = await inner(id, rule, options);
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return result;
+    });
+    const charge = new RateLimitCharge({ checkWithinMs: 30 });
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" }, charge);
+    expect(charge.abandoned).toBe(true);
+    expect(["handed to after()", handedToAfter.length]).toEqual(["handed to after()", 1]);
+    release();
+    await expect(handedToAfter[0]).resolves.toBeUndefined();
+  });
+
+  it("without a charge the check is made as before: no unit asked for", async () => {
+    const check = jest.spyOn(limiter, "check");
+    await enforceRateLimit(r(), RULE, { actorId: "u-1" });
+    expect(check.mock.calls[0]).toHaveLength(2);
   });
 });
 

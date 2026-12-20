@@ -80,6 +80,15 @@ export const REFUSAL_HANDLERS = {
   "admin.self_target": "message",
   "admin.target_not_found": "message",
   "admin.write_indeterminate": "message",
+  // TASK-235: a refused clip is the server's own words (the screen shows it as information); a
+  // converter that cannot work now says when to try again (Retry-After when known).
+  "audio.converter_unavailable": "service-unavailable",
+  "audio.invalid": "message",
+  "audio.timeout": "service-unavailable",
+  "audio.too_large": "message",
+  "audio.too_long": "message",
+  "audio.too_short": "message",
+  "audio.unsupported_format": "message",
   "ai.request_declined": "message",
   "approvals.approver_floor": "message",
   "approvals.approver_not_allowed": "message",

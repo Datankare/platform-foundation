@@ -136,7 +136,79 @@ dbDescribe("PostgresRateLimiter", () => {
       await expect(limiter.check("ip:a", RULE)).rejects.toThrow(TenantContextError);
       await expect(limiter.peek("ip:a", RULE)).rejects.toThrow(TenantContextError);
       await expect(limiter.reset("ip:a", RULE)).rejects.toThrow(TenantContextError);
+      await expect(limiter.refund("ip:a", RULE, "1")).rejects.toThrow(TenantContextError);
     });
+  });
+
+  it("a refund deletes the row its check inserted, and only in its own tenant (TASK-235 R5)", async () => {
+    const limiter = new PostgresRateLimiter();
+    const [a, b] = [await createTestTenant(), await createTestTenant()];
+    await a.run(() => limiter.check("ip:refund", RULE));
+    const { unit } = await a.run(() =>
+      limiter.check("ip:refund", RULE, { refundable: true })
+    );
+    const { rows } = await withOwnerTx("tenant-lifecycle", (tx) =>
+      tx.query<{ id: string }>(
+        "select id::text as id from rate_limit_events where tenant_id = $1::uuid order by id",
+        [a.id]
+      )
+    );
+    // The unit is the row this check inserted (the second).
+    expect(rows.map((r) => r.id)).toHaveLength(2);
+    expect(unit).toBe(rows[1].id);
+    // Row-level security: the other tenant's refund of the same id deletes nothing.
+    await expect(
+      b.run(() => limiter.refund("ip:refund", RULE, unit as string))
+    ).resolves.toBe(false);
+    await expect(
+      a.run(() => limiter.refund("ip:refund", RULE, unit as string))
+    ).resolves.toBe(true);
+    await expect(a.run(() => limiter.peek("ip:refund", RULE))).resolves.toMatchObject({
+      remaining: RULE.maxRequests - 1,
+    });
+  });
+
+  it("the unit is the row this check inserted, even beside a row with a higher id (R6, review R5-B L1)", async () => {
+    const limiter = new PostgresRateLimiter();
+    const tenant = await createTestTenant();
+    // A row of the same bucket with a higher id than the sequence will hand out (a restored or
+    // copied row; a sequence with a cache): the newest id in the bucket is not this check's.
+    await withOwnerTx("tenant-lifecycle", (tx) =>
+      tx.query(
+        "insert into rate_limit_events (id, bucket, at, tenant_id) values (9000000000, $1, clock_timestamp(), $2::uuid)",
+        ["rl:db:rule:ip:higher", tenant.id]
+      )
+    );
+    const { unit } = await tenant.run(() =>
+      limiter.check("ip:higher", RULE, { refundable: true })
+    );
+    const { rows } = await withOwnerTx("tenant-lifecycle", (tx) =>
+      tx.query<{ id: string }>(
+        "select id::text as id from rate_limit_events where tenant_id = $1::uuid and id <> 9000000000",
+        [tenant.id]
+      )
+    );
+    expect(rows).toHaveLength(1);
+    expect(["the unit is the row this check inserted", unit]).toEqual([
+      "the unit is the row this check inserted",
+      rows[0].id,
+    ]);
+    await expect(
+      tenant.run(() => limiter.refund("ip:higher", RULE, unit as string))
+    ).resolves.toBe(true);
+    // The other row is untouched.
+    const { rows: left } = await withOwnerTx("tenant-lifecycle", (tx) =>
+      tx.query<{ id: string }>(
+        "select id::text as id from rate_limit_events where tenant_id = $1::uuid",
+        [tenant.id]
+      )
+    );
+    expect(left.map((r) => r.id)).toEqual(["9000000000"]);
+  });
+
+  it("refuses a unit that is not one of its row ids", async () => {
+    const limiter = inTenant(new PostgresRateLimiter(), await createTestTenant());
+    await expect(limiter.refund("ip:a", RULE, "1:abc")).rejects.toThrow(/not a unit/);
   });
 
   it("the factory builds it for postgres and supabase when a database is configured", () => {

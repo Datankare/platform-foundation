@@ -188,6 +188,93 @@ own short transaction, since 077's readings answer only its holder.
 - Sign-out no longer fails when the provider cannot revoke: the session is ended in its record, and the refresh token expires on its own.
 - The challenge handles of a sign-in in progress (`mfaSession`, `challengeSession`) still pass through the page: they are Cognito's short-lived handles for one step of one sign-in, not session credentials, and cannot be used without the password or code that step asks for.
 
+## 4a. Note of 2026-11-22 — a server read through a page (platform TASK-235, R2; corrected in R3,
+
+R4)
+
+The guard behind D1 (`__tests__/no-client-tokens.test.ts`) treats every page and component, and
+everything they import, as code that runs in the browser. A server component page that reads server
+data at render (Playform's home page reads the audio offer) would pull the whole server into that
+scope. One exception is made, and it is a change to a security guard: a page listed in
+`client-credential-register.json` `serverReads` may import ONE named module whose imports are not
+followed into the client scope.
+
+What the page passes to a client component is serialized into the page, so the value, not the
+module's code and not its declared type, is what must hold no credential. TypeScript's object types
+are not exact — an object built in a variable, a spread of an `object`, `any` or a cast carries
+extra properties under a plain-looking type (reviews R2-A NF-1 / R2-B M1 showed a secret crossing
+with the R2 type check green) — so the boundary is enforced at run time:
+
+- **the boundary**: every use of a registered export in the page is
+  `toClientPlain(await read(…), [the registered keys])` (`platform/security/client-plain.ts`),
+  written out at the call with exactly the entry's keys — no variable, spread or other path from the
+  module's value to a prop. `toClientPlain` builds a new frozen object holding only the listed keys,
+  each a boolean or a finite number (anything else becomes `null`), and nested plain objects only
+  under keys listed with their own children; a getter is never called, and a class instance, a
+  Promise, an array or a prototype carries nothing across. `__tests__/client-plain.test.ts` runs
+  every probe of both reviews against it and checks the serialized result holds none of the secret.
+- **the boundary is a binding, not a name (R4, review R3-A H-1)**: the type checker resolves each
+  call's callee — the registered read's and the projection's, aliases followed — so a page-local
+  look-alike (a const, a parameter, a destructured local, an inner function) is not it; and no
+  production file other than `client-plain.ts` may declare, import as or export a `toClientPlain` of
+  its own.
+- **only strings in, only the projection out (R4, R3-A M-1)**: a registered read may be called only
+  with arguments the checker types as string, number, boolean, `null` or `undefined` — no object the
+  module could write into and no function it could call back.
+- **one importer (R4, R3-A L-2)**: a server-read module is imported at run time only by the page
+  that registers it — no second page, no wrapper, no re-exporting entry (type-only imports emit
+  nothing and are allowed).
+
+Further layers, each enforced by the guard with a planted self-test
+(`__tests__/helpers/server-read.ts`):
+
+- the page is `app/**/page.tsx` and not a `"use client"` file, and still imports the module (a stale
+  entry fails), by name, only the registered exports;
+- the module starts with `import "server-only"` (a client import fails the build), lives under
+  `platform/` or `lib/` but not `platform/auth/`, passes no other module's exports on, and its own
+  text passes the client-body scan;
+- each registered export's **declared** return type, read by the TypeScript checker, is a tree of
+  booleans, numbers, `null` and plain objects whose keys are exactly the registered ones, none named
+  like a token or a credential. This checks the declaration only; it is not what keeps a value out
+  of the page — the projection is.
+
+**R6 (reviews R5-A H-1, M-1 to M-4, L-1 to L-3): the outcome is the proof, the guards are layers.**
+Five rounds found holes in the static guards — the last a `.tsx` twin that Turbopack (which tries
+`.tsx` before `.ts`) bundled while the compiler, and so every guard, read the `.ts`. The primary
+proof is now the shipped artefact itself: `scripts/canary-build-check.mjs` (run by
+`__tests__/canary-build.test.ts`, in every `npm test`, in R6; from R7B by `npm run test:canary`, its
+own step once per pipeline) builds the app with `next build` with a random canary in every
+secret-bearing setting, scans `.next/static`, and renders `/` and every page with a registered
+server read in both tenancy modes — any canary in a client chunk, the HTML or the RSC payload fails.
+The guards stay as further layers, widened: one spelling is one file for the compiler and Turbopack
+alike (no source twins, no `x/index.*` beside `x.*`, no tracked symlinks, no string-named imports or
+exports, no wildcard ambient modules; `__tests__/module-identity-guard.test.ts` also holds
+Turbopack's extension order equal to the compiler's for every production module); the scope is every
+tracked source (the root, `games/` and JavaScript included); the server-read modules are derived and
+checked against this register; the read takes only the two header values — no cast, `!`, `satisfies`
+or `any` behind them — and is called straight in the page's component, outside any `try`, and never
+throws (it logs and answers nothing offered).
+
+**R7 (reviews R6-A H-1 split, M-1, M-2, L-1 to L-3; R6-B M2, L1 to L3): what the canary covers,
+exactly.** It builds with a canary in every setting the app's code reads (a setting read but neither
+canaried nor listed as not secret, with its reason, fails it), scans `.next/static` and the
+prerendered output (`.next/server/app` and `pages`: `.html`, `.rsc`, segment `.rsc`, `.body`,
+`.meta`), and renders through the standalone server — with a canary in every setting the harness
+boots with — the HTML and RSC payload of `/`, of every page with a registered server read and of a
+planted page, each as the page itself and anonymously, in both tenancy modes. It plants, every run,
+a force-static route returning a build-time setting and a page rendering a runtime-only one, and
+fails unless it finds both. R7B: it scans what the standalone server prints too, and a third plant
+(a runtime-only setting the planted page logs) must be found there, so it fails unless it finds all
+three. **It does not cover** other pages and route handlers, metadata routes, response headers and
+cookies, or encoded forms of a secret (it matches each canary's exact text): by the owner's decision
+of 2026-11-23 those are the repository-wide leak check, its own batch, designed problem-first and
+landed before this promotion. The guards gain: a package.json in the source tree whose entry fields
+name different files, and a `.json` (or other file) sharing a module's or a directory index's
+spelling, are refused, and the canary's build holds `turbopackResolve`'s model to what Turbopack
+loads for both cases and a `.tsx` twin; G11 counts by shape, not spelling; the read's arguments are
+a string literal, null or a header read, directly or through a const — no helper call, whose body
+could return anything typed as a string.
+
 ## 5. Credits
 
 - **"OAuth 2.0 for Browser-Based Applications"**, RFC 10017 / BCP 212 — A. Parecki, P. De Ryck, D. Waite (IETF, August 2026): the backend-for-frontend pattern (§6.1), its cookie requirements (§6.1.3.2), CSRF requirement (§6.1.3.3), session lifetime tied to the refresh token (§6.1.2.3), browser storage analysis (§8) and the residual threat (§5.1.4). Text read 2026-11-12.

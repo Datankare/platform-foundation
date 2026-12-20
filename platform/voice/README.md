@@ -4,11 +4,11 @@ Three product modules share this directory until Sprint 7S moves them apart (ADR
 its own public entry and definition, and its own files listed in `platform/modules/manifest.json`;
 the lint boundary allows each to import only the modules it declares.
 
-| Module          | Public entry       | Definition                | Depends on                 | Contents                                                      |
-| --------------- | ------------------ | ------------------------- | -------------------------- | ------------------------------------------------------------- |
-| `voice`         | `index.ts`         | `voice-module.ts`         | translation, audio-convert | TTS, STT, the voice pipeline, chunker, voices, their probes   |
-| `song-id`       | `song-id.ts`       | `song-id-module.ts`       | audio-convert              | Song identification providers, the active provider, its probe |
-| `audio-convert` | `audio-convert.ts` | `audio-convert-module.ts` | —                          | Canonical format, converters, readiness, probe                |
+| Module          | Public entry       | Definition                | Depends on                 | Contents                                                         |
+| --------------- | ------------------ | ------------------------- | -------------------------- | ---------------------------------------------------------------- |
+| `voice`         | `index.ts`         | `voice-module.ts`         | translation, audio-convert | TTS, STT, the voice pipeline, chunker, voices, their probes      |
+| `song-id`       | `song-id.ts`       | `song-id-module.ts`       | audio-convert              | Song identification providers, the active provider, its probe    |
+| `audio-convert` | `audio-convert.ts` | `audio-convert-module.ts` | —                          | The audio interface, its registry, the settings check, the offer |
 
 Audio in the browser (TASK-234, ADR-061): `canonical-wav.ts` (the canonical WAV and its strict
 check), `browser-audio.ts` and `browser-recorder.ts` (converting and recording in the browser) — see
@@ -26,18 +26,21 @@ its own). No direct API calls — swap providers via environment variables. All 
 use `fetchWithTimeout` from `@/lib/fetchWithTimeout`.
 
 ```
-Browser Audio (WebM/Opus)
-    │
+Browser: recording or picked file ──► canonical WAV (browser-audio.ts)
+    │  POST /api/identify, /api/extract (audio), /api/transcribe
     ▼
-AudioFormatConverter ─── Canonical WAV (16kHz mono s16 PCM)
-    │                         │
-    ▼                         ▼
-SongIdentificationProvider    VoicePipeline
-(ACRCloud / mock)             (STT → Safety → Translate → TTS)
-    │                         │
-    ▼                         ▼
-SongMatch | null              PipelineResult
+getAudioConverter().convert(...)   the one path (audio-converters.ts; default passthrough:
+    │                              the strict canonical-WAV check)
+    ▼  CanonicalWav (genuine; requireCanonicalWav at every provider)
+    ├──► SongIdentificationProvider (ACRCloud / mock) ──► SongMatch | null
+    └──► STTProvider (Google / mock) ──► transcript
 ```
+
+Every route that receives audio converts it through `AudioFormatConverter` (TASK-235, ADR-061 Part
+2): the default, `passthrough`, declares `convertsArbitraryAudio: false`, so the app converts in the
+browser and the server checks the 44-byte canonical header. No route checks or converts audio
+itself; guards hold that (`__tests__/audio-one-path-guard.test.ts`). The adopter's guide is
+[docs/AUDIO_CONVERSION.md](../../docs/AUDIO_CONVERSION.md).
 
 ## Canonical Audio Format
 
@@ -49,26 +52,27 @@ This is a platform decision, not a provider decision. Benefits:
 - Consistent input to all downstream providers
 - Removes device/software identifiers from audio containers
 
-See `audio-format-types.ts` for the `CANONICAL_FORMAT` constant and `AudioFormatConverter` interface.
+See `canonical-wav.ts` for the canonical format (`CANONICAL`) and `audio-format-types.ts` for the
+`AudioFormatConverter` interface.
 
 ## Provider Slots (declared by the modules)
 
-| Slot             | Module        | Env Var            | Options                             | Default |
-| ---------------- | ------------- | ------------------ | ----------------------------------- | ------- |
-| `tts`            | voice         | `TTS_PROVIDER`     | google / mock                       | mock    |
-| `stt`            | voice         | `STT_PROVIDER`     | google / mock                       | mock    |
-| `songId`         | song-id       | `SONG_ID_PROVIDER` | acrcloud / mock                     | mock    |
-| `audioConverter` | audio-convert | `AUDIO_CONVERTER`  | ffmpeg-service / passthrough / mock | mock    |
+| Slot             | Module        | Env Var            | Options                                             | Default     |
+| ---------------- | ------------- | ------------------ | --------------------------------------------------- | ----------- |
+| `tts`            | voice         | `TTS_PROVIDER`     | google / mock                                       | mock        |
+| `stt`            | voice         | `STT_PROVIDER`     | google / mock (local and CI only)                   | google      |
+| `songId`         | song-id       | `SONG_ID_PROVIDER` | acrcloud / mock                                     | mock        |
+| `audioConverter` | audio-convert | `AUDIO_CONVERTER`  | the registry's ids: passthrough, then the app's own | passthrough |
 
 ## Module Files
 
 ### Core Types
 
-| File                    | Description                                                                                             |
-| ----------------------- | ------------------------------------------------------------------------------------------------------- |
-| `types.ts`              | TTSProvider, STTProvider interfaces, VoiceConfig, VoiceMetrics                                          |
-| `audio-format-types.ts` | AudioFormatConverter interface, CANONICAL_FORMAT, ConversionRequest/Result (with P5 `estimatedCostUsd`) |
-| `identify-types.ts`     | SongIdentificationProvider, SongMatch, IdentifyRequest/Result (with P5/P16/P17/P18), IdentifyCache      |
+| File                    | Description                                                                                        |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `types.ts`              | TTSProvider, STTProvider interfaces, VoiceConfig, VoiceMetrics                                     |
+| `audio-format-types.ts` | AudioFormatConverter interface, capabilities, ConversionRequest/Result, AudioConversionError       |
+| `identify-types.ts`     | SongIdentificationProvider, SongMatch, IdentifyRequest/Result (with P5/P16/P17/P18), IdentifyCache |
 
 ### Provider Implementations
 
@@ -76,17 +80,15 @@ See `audio-format-types.ts` for the `CANONICAL_FORMAT` constant and `AudioFormat
 | -------------------------- | ---------------- | ------------------------------------------------------- |
 | `google-tts.ts`            | Google Cloud TTS | Neural2/Wavenet voices, auto-chunking                   |
 | `google-stt.ts`            | Google Cloud STT | Server-side transcription, 10-language pool             |
-| `ffmpeg-converter.ts`      | FFmpeg service   | `fetchWithTimeout` to `AUDIO_CONVERTER_URL`             |
-| `passthrough-converter.ts` | Passthrough      | WAV-only, no conversion (dev/optimization)              |
+| `passthrough-converter.ts` | Passthrough      | The default converter: the strict canonical-WAV check   |
 | `acrcloud-identify.ts`     | ACRCloud         | HMAC-SHA1 signed, `fetchWithTimeout`, extracted methods |
 
 ### Mocks (for testing)
 
-| File                      | Description                                                         |
-| ------------------------- | ------------------------------------------------------------------- |
-| `mock-voice.ts`           | MockTTSProvider, MockSTTProvider                                    |
-| `mock-audio-converter.ts` | MockAudioConverter — all formats, call tracking, error injection    |
-| `mock-identify.ts`        | MockSongIdentifier — configurable match/no-match, P5/P17/P18 fields |
+| File               | Description                                                         |
+| ------------------ | ------------------------------------------------------------------- |
+| `mock-voice.ts`    | MockTTSProvider, MockSTTProvider (a fixed transcript; harness only) |
+| `mock-identify.ts` | MockSongIdentifier — configurable match/no-match, P5/P17/P18 fields |
 
 ### Orchestration
 
@@ -106,18 +108,21 @@ See `audio-format-types.ts` for the `CANONICAL_FORMAT` constant and `AudioFormat
 
 ### Audio conversion (audio-convert)
 
-| File                           | Description                                                               |
-| ------------------------------ | ------------------------------------------------------------------------- |
-| `audio-convert-health.ts`      | `checkAudioConverterHealth`                                               |
-| `audio-converter-readiness.ts` | `isAudioConverterReady` — what music identification and audio upload need |
+| File                          | Description                                                               |
+| ----------------------------- | ------------------------------------------------------------------------- |
+| `audio-converters.ts`         | The registry, the checked wrapper and `getAudioConverter` (the one path)  |
+| `audio-converter-settings.ts` | The settings check the build and the boot run; the offer's converter half |
+| `audio-request.ts`            | What the audio routes share: MIME → format, the error mapping, limits     |
+| `audio-offer.ts`              | What the page offers (Music, upload), from the feature registry           |
 
 ## Song Identification
 
 ### How It Works
 
-1. Browser records audio via `MediaRecorder` (WebM/Opus)
-2. `AudioFormatConverter` normalizes to canonical WAV (strips metadata)
-3. `SongIdentificationProvider` sends 5-15s clip to ACRCloud
+1. The browser records up to 15 s (`browser-recorder.ts`) and converts it to canonical WAV
+   (`browser-audio.ts`)
+2. The route converts it through `getAudioConverter()` (passthrough: the strict check)
+3. `SongIdentificationProvider` sends at most 15 s of it to ACRCloud
 4. Returns `SongMatch` (title, artist, album, confidence) or `null`
 
 ### Privacy Controls
@@ -146,22 +151,14 @@ Every `IdentifyResult` includes `estimatedCostUsd` (~$0.01 on ACRCloud paid tier
 
 ## Audio Format Conversion
 
-### FFmpeg Service
+### The default: passthrough
 
-Reached at `AUDIO_CONVERTER_URL`, authenticated with `AUDIO_CONVERTER_KEY`. The original ECS Fargate deployment was retired in 2026-10; its replacement is tracked in TASK-025.
-
-```
-POST /convert
-Headers: X-Service-Key, X-Source-Format
-Body: raw audio bytes
-Response: canonical WAV (16kHz mono s16 PCM)
-```
-
-Environment variables: `AUDIO_CONVERTER_URL`, `AUDIO_CONVERTER_KEY`
-
-### Passthrough Converter
-
-Accepts only WAV input. Use for pre-converted audio or development without the ffmpeg service.
+`AUDIO_CONVERTER` unset selects `passthrough`: it converts nothing and refuses anything that is not
+canonical WAV (`unsupported_format`, `invalid_audio`, `too_long` …). The browser converts. An app
+may register its own implementation in `platform/modules/app-audio-converters.ts`; kit 1
+(`__tests__/audio-converter-kit.test.ts`) holds it to the same contract. No converter in this
+release reads `AUDIO_CONVERTER_URL` or `AUDIO_CONVERTER_KEY`, so both are refused when set (at build
+and boot).
 
 ## Voice Pipeline
 
@@ -178,13 +175,13 @@ See `pipeline.ts` and ADR-019 for full architecture.
 
 ## Health Probes
 
-| Probe           | Function                      | Module        | Notes                      |
-| --------------- | ----------------------------- | ------------- | -------------------------- |
-| Translation     | `checkTranslationHealth()`    | voice         | Translates known phrase    |
-| TTS             | `checkTTSHealth()`            | voice         | Synthesizes short phrase   |
-| STT             | `checkSTTHealth()`            | voice         | Sends silent audio clip    |
-| Song ID         | `checkSongIdHealth()`         | song-id       | Sends minimal audio buffer |
-| Audio Converter | `checkAudioConverterHealth()` | audio-convert | Converts minimal WAV       |
+| Probe       | Function                   | Module  | Notes                                           |
+| ----------- | -------------------------- | ------- | ----------------------------------------------- |
+| Translation | `checkTranslationHealth()` | voice   | Translates known phrase                         |
+| TTS         | `checkTTSHealth()`         | voice   | Synthesizes short phrase                        |
+| STT         | `checkSTTHealth()`         | voice   | Sends 1 s of canonical silence                  |
+| Song ID     | `checkSongIdHealth()`      | song-id | Sends 5 s of canonical silence                  |
+| Song limits | `createSongLimitsProbe()`  | song-id | Stored Music limits usable (degraded otherwise) |
 
 All probes distinguish connectivity errors (unhealthy) from validation errors (healthy — provider is reachable) through the core's `probeResponsive` (`platform/observability/provider-health.ts`). The song-id module registers its probe for `/api/health` (`healthProbes` in its definition), cached for 15 minutes because each check is a billable identify call (audit X-13).
 
@@ -193,6 +190,7 @@ All probes distinguish connectivity errors (unhealthy) from validation errors (h
 - **ADR-019** — Voice Pipeline Architecture
 - **ADR-020** — Song Identification Architecture
 - **ADR-054** — The foundation core and optional product modules
+- **ADR-061** — Audio in the browser (Part 1) and audio through one interface (Part 2)
 
 ## GenAI Principles
 

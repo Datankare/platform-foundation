@@ -8,6 +8,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "prebuild": "node --import ./scripts/run-ts.mjs scripts/check-build-settings.ts",
     "build": "next build",
     "start": "next start",
     "lint": "eslint . --ext .ts,.tsx,.js,.jsx --max-warnings 0",
@@ -17,6 +18,7 @@
     "test:watch": "jest --watch",
     "test:coverage": "NODE_OPTIONS=--max-old-space-size=4096 jest --coverage",
     "test:core": "PF_TEST_MODULES=none jest -c jest.core.config.cjs",
+    "test:canary": "CANARY_BUILD=1 jest --runInBand --testPathIgnorePatterns=/node_modules/ --testPathPatterns=__tests__/canary-build.outcome.test.ts",
     "test:db": "bash scripts/test-db.sh",
     "test:db-serial": "jest --testMatch \"<rootDir>/__tests__/db-serial/**/*.serial.ts\" --runInBand",
     "test:mutation": "stryker run",
@@ -76,7 +78,8 @@
     "preset": "ts-jest",
     "testEnvironment": "node",
     "moduleNameMapper": {
-      "^@/(.*)$": "<rootDir>/$1"
+      "^@/(.*)$": "<rootDir>/$1",
+      "^server-only$": "<rootDir>/node_modules/next/dist/compiled/server-only/empty.js"
     },
     "testMatch": [
       "**/__tests__/**/*.test.ts",
@@ -127,6 +130,10 @@
         "branches": 76
       }
     },
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/__tests__/canary-build\\.outcome\\.test\\.ts$"
+    ],
     "modulePathIgnorePatterns": [
       "<rootDir>/.next/"
     ],

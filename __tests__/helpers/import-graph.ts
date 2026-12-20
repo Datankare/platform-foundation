@@ -13,8 +13,9 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
-import { dirname, join, normalize, relative, sep } from "path";
+import { join, relative, sep } from "path";
 import ts from "typescript";
+import { resolveFile, specifierPath } from "./specifier";
 
 export const ROOT = process.cwd();
 
@@ -47,25 +48,14 @@ export function sourceFiles(dir: string = ROOT): string[] {
 
 /** The repository file a specifier names, or null for a package. */
 export function resolveSpecifier(from: string, specifier: string): string | null {
-  let base: string;
-  if (specifier.startsWith("@/")) base = specifier.slice(2);
-  else if (specifier.startsWith(".")) base = normalize(join(dirname(from), specifier));
-  else return null;
-  base = base.split(sep).join("/");
-  for (const candidate of [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}/index.ts`,
-    `${base}/index.tsx`,
-    `${base}.js`,
-    `${base}.cjs`,
-    `${base}.mjs`,
-  ]) {
-    const abs = join(ROOT, candidate);
-    if (existsSync(abs) && statSync(abs).isFile()) return candidate;
-  }
-  return base;
+  // The shared normaliser (R2, B-H2): `@/a/../b`, `./x.js`, `a//b` resolve as the compiler does.
+  const base = specifierPath(from, specifier);
+  if (base === null) return null;
+  const exists = (rel: string) => {
+    const abs = join(ROOT, rel);
+    return existsSync(abs) && statSync(abs).isFile();
+  };
+  return resolveFile(from, specifier, exists) ?? base;
 }
 
 /** The literal first argument of a call, if it has one. */

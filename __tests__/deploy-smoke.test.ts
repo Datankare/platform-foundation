@@ -3,10 +3,12 @@
  * against a local HTTP server standing in for a deployment. Proves it passes a healthy
  * deployment and fails, naming the step, on each way a deployment can be wrong.
  */
-import { execFile, type ExecFileException } from "child_process";
+import { execFile, execFileSync, type ExecFileException } from "child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
 import { join } from "path";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 
 const SCRIPT = join(process.cwd(), "scripts/deploy-smoke.mjs");
 
@@ -108,7 +110,7 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     return send(res, d.healthStatus, { ...readiness, commit: d.commit });
   }
   if (req.method === "GET" && req.url === "/api/features") {
-    return send(res, 200, { features: { sso_google: { available: true } } });
+    return send(res, 200, { features: featuresBody });
   }
   if (req.method === "POST" && req.url === "/api/auth/guest") {
     res.writeHead(200, {
@@ -168,6 +170,11 @@ beforeEach(() => {
   dispatched = {};
   authorizationHeaders = [];
 });
+
+/** What GET /api/features answers (TASK-235: the smoke compares it with the environment's file). */
+let featuresBody: Record<string, { available: boolean }> = {
+  sso_google: { available: true },
+};
 
 function smoke(env: Record<string, string>): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
@@ -583,5 +590,112 @@ describe("deploy smoke: the guest session (ADR-057)", () => {
     expect(r.out).toContain(
       "forgery: expected 403 auth.csrf_failed without the session's token, got 200"
     );
+  });
+});
+
+describe("deploy smoke: each environment's features (TASK-235, CA-16, S14)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-features-"));
+  const file = join(dir, "deploy-features.app.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      environments: {
+        staging: {
+          music_identification: true,
+          audio_upload: true,
+          server_audio_conversion: false,
+        },
+      },
+    })
+  );
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    featuresBody = { sso_google: { available: true } };
+  });
+
+  it("passes when the deployment offers what its environment expects", async () => {
+    featuresBody = {
+      music_identification: { available: true },
+      audio_upload: { available: true },
+      server_audio_conversion: { available: false },
+    };
+    const r = await smoke({
+      SMOKE_BASE_URL: base,
+      SMOKE_ENVIRONMENT: "staging",
+      SMOKE_FEATURES_FILE: file,
+    });
+    expect(r.out).toContain(
+      "✓ features as staging expects: music_identification, audio_upload, server_audio_conversion"
+    );
+    expect(r.code).toBe(0);
+  });
+
+  it("a mismatched environment fails, naming each difference", async () => {
+    featuresBody = {
+      audio_upload: { available: true },
+      server_audio_conversion: { available: true },
+    };
+    const r = await smoke({
+      SMOKE_BASE_URL: base,
+      SMOKE_ENVIRONMENT: "staging",
+      SMOKE_FEATURES_FILE: file,
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(
+      'features (staging): music_identification is missing from /api/features or has no boolean "available"; server_audio_conversion is available, expected not available'
+    );
+  });
+
+  it("(R2, B-L2) a feature missing from /api/features, or without a boolean, fails even when expected off", () => {
+    // The script's own function, run as the smoke runs it (an ES module, in Node).
+    const featureMismatches = (expected: object, features: object): string[] =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { featureMismatches } from ${JSON.stringify(join(process.cwd(), "scripts/deploy-smoke.mjs"))};` +
+              `process.stdout.write(JSON.stringify(featureMismatches(${JSON.stringify(expected)}, ${JSON.stringify(features)})));`,
+          ],
+          { encoding: "utf8" }
+        )
+      ) as string[];
+    expect(
+      featureMismatches(
+        { server_audio_conversion: false, music_identification: true },
+        { music_identification: { available: true } }
+      )
+    ).toEqual([
+      'server_audio_conversion is missing from /api/features or has no boolean "available"',
+    ]);
+    expect(
+      featureMismatches(
+        { music_identification: true, audio_upload: false },
+        { music_identification: { available: "true" }, audio_upload: {} }
+      )
+    ).toEqual([
+      'music_identification is missing from /api/features or has no boolean "available"',
+      'audio_upload is missing from /api/features or has no boolean "available"',
+    ]);
+    expect(
+      featureMismatches({ audio_upload: false }, { audio_upload: { available: false } })
+    ).toEqual([]);
+  });
+
+  it("an environment with no expectations fails (a misconfigured smoke is not a pass)", async () => {
+    const r = await smoke({
+      SMOKE_BASE_URL: base,
+      SMOKE_ENVIRONMENT: "qa",
+      SMOKE_FEATURES_FILE: file,
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`features: ${file} has no expectations for "qa"`);
+  });
+
+  it("no SMOKE_ENVIRONMENT: no comparison (the platform's own smoke, the container's)", async () => {
+    const r = await smoke({ SMOKE_BASE_URL: base });
+    expect(r.out).not.toContain("features as");
+    expect(r.code).toBe(0);
   });
 });

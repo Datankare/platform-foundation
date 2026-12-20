@@ -11,17 +11,13 @@
  */
 
 import { MockSongIdentifier } from "@/platform/voice/mock-identify";
-import { MockAudioConverter } from "@/platform/voice/mock-audio-converter";
 import { PassthroughConverter } from "@/platform/voice/passthrough-converter";
 import {
   checkSongIdHealth,
   SongIdHealthProbeAdapter,
 } from "@/platform/voice/song-id-health";
-import { checkAudioConverterHealth } from "@/platform/voice/audio-convert-health";
-import {
-  CANONICAL_FORMAT,
-  type SourceAudioFormat,
-} from "@/platform/voice/audio-format-types";
+import { type SourceAudioFormat } from "@/platform/voice/audio-format-types";
+import { canonicalBytes, genuineWav } from "./helpers/canonical-audio";
 import {
   IDENTIFY_INTENT,
   MIN_CLIP_SECONDS,
@@ -29,6 +25,7 @@ import {
   IDENTIFY_RATE_LIMIT_PER_HOUR,
   type SongMatch,
   type IdentifyCache,
+  type IdentifyRequest,
 } from "@/platform/voice/identify-types";
 
 jest.mock("@/lib/logger", () => ({
@@ -40,27 +37,6 @@ jest.mock("@/lib/logger", () => ({
   },
   generateRequestId: () => "test-req-1",
 }));
-
-// ── Helpers ─────────────────────────────────────────────────────────────
-
-function makeAudioBuffer(bytes: number = 500): Buffer {
-  return Buffer.alloc(bytes, 0x42);
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// CANONICAL FORMAT CONSTANTS
-// ═══════════════════════════════════════════════════════════════════════
-
-describe("Canonical Format Constants", () => {
-  it("defines WAV 16kHz mono 16-bit PCM", () => {
-    expect(CANONICAL_FORMAT.format).toBe("wav");
-    expect(CANONICAL_FORMAT.sampleRate).toBe(16000);
-    expect(CANONICAL_FORMAT.channels).toBe(1);
-    expect(CANONICAL_FORMAT.bitDepth).toBe(16);
-    expect(CANONICAL_FORMAT.encoding).toBe("s16le");
-    expect(CANONICAL_FORMAT.mimeType).toBe("audio/wav");
-  });
-});
 
 // ═══════════════════════════════════════════════════════════════════════
 // IDENTIFY CONSTANTS (P13, P17)
@@ -85,152 +61,45 @@ describe("Identification Constants", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════
-// MOCK AUDIO CONVERTER
-// ═══════════════════════════════════════════════════════════════════════
-
-describe("MockAudioConverter", () => {
-  let converter: MockAudioConverter;
-
-  beforeEach(() => {
-    converter = new MockAudioConverter();
-  });
-
-  it("has name 'mock'", () => {
-    expect(converter.name).toBe("mock");
-  });
-
-  it("supports all source formats (P7)", () => {
-    const formats: SourceAudioFormat[] = ["webm", "mp3", "ogg", "flac", "wav", "opus"];
-    for (const fmt of formats) {
-      expect(converter.supportsFormat(fmt)).toBe(true);
-    }
-    expect(converter.getSupportedFormats()).toEqual(expect.arrayContaining(formats));
-  });
-
-  it("converts non-WAV formats and marks converted=true", async () => {
-    const result = await converter.convert({
-      audioData: makeAudioBuffer(),
-      sourceFormat: "webm",
-    });
-    expect(result.converted).toBe(true);
-    expect(result.sourceFormat).toBe("webm");
-    expect(result.audioData.length).toBeGreaterThan(0);
-    expect(result.sourceSizeBytes).toBe(500);
-  });
-
-  it("passes through WAV with converted=false", async () => {
-    const input = makeAudioBuffer(200);
-    const result = await converter.convert({
-      audioData: input,
-      sourceFormat: "wav",
-    });
-    expect(result.converted).toBe(false);
-    expect(result.audioData).toBe(input);
-    expect(result.outputSizeBytes).toBe(200);
-  });
-
-  it("returns estimatedCostUsd = 0 (P5)", async () => {
-    const result = await converter.convert({
-      audioData: makeAudioBuffer(),
-      sourceFormat: "mp3",
-    });
-    expect(result.estimatedCostUsd).toBe(0);
-  });
-
-  it("returns latencyMs in result (P2)", async () => {
-    const result = await converter.convert({
-      audioData: makeAudioBuffer(),
-      sourceFormat: "mp3",
-    });
-    expect(typeof result.latencyMs).toBe("number");
-  });
-
-  it("throws injected error (P10)", async () => {
-    converter.errorToThrow = new Error("test-convert-fail");
-    await expect(
-      converter.convert({ audioData: makeAudioBuffer(), sourceFormat: "webm" })
-    ).rejects.toThrow("test-convert-fail");
-  });
-
-  it("tracks calls for assertions (P10)", async () => {
-    await converter.convert({ audioData: makeAudioBuffer(), sourceFormat: "ogg" });
-    await converter.convert({ audioData: makeAudioBuffer(), sourceFormat: "flac" });
-    expect(converter.convertCalls).toHaveLength(2);
-    expect(converter.convertCalls[0].sourceFormat).toBe("ogg");
-    expect(converter.convertCalls[1].sourceFormat).toBe("flac");
-  });
-
-  it("handles empty buffer input", async () => {
-    const result = await converter.convert({
-      audioData: Buffer.alloc(0),
-      sourceFormat: "webm",
-    });
-    expect(result.sourceSizeBytes).toBe(0);
-    expect(result.converted).toBe(true);
-  });
-
-  it("resets state cleanly", () => {
-    converter.errorToThrow = new Error("x");
-    converter.simulatedLatencyMs = 100;
-    converter.convertCalls.push({} as never);
-    converter.reset();
-    expect(converter.convertCalls).toHaveLength(0);
-    expect(converter.errorToThrow).toBeNull();
-    expect(converter.simulatedLatencyMs).toBe(0);
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════
-// PASSTHROUGH CONVERTER
+// PASSTHROUGH CONVERTER (TASK-235: the strict canonical check; kit 1 holds the full contract)
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("PassthroughConverter", () => {
-  let converter: PassthroughConverter;
-
-  beforeEach(() => {
-    converter = new PassthroughConverter();
+  const converter = new PassthroughConverter();
+  const req = (audio: Uint8Array, sourceFormat: SourceAudioFormat = "wav") => ({
+    audio,
+    sourceFormat,
+    limits: { maxBytes: 4194304, minSeconds: 0.5, maxSeconds: 60 },
+    requestId: "r",
+    signal: new AbortController().signal,
+    deadline: performance.now() + 1000,
   });
 
-  it("has name 'passthrough'", () => {
-    expect(converter.name).toBe("passthrough");
+  it("declares that it converts nothing: canonical WAV only", () => {
+    expect(converter.capabilities).toEqual({ convertsArbitraryAudio: false });
+    expect(converter.accepts("wav")).toBe(true);
+    for (const f of ["webm", "ogg", "mp4", "mp3", "flac"] as const) {
+      expect(converter.accepts(f)).toBe(false);
+    }
   });
 
-  it("only supports WAV format", () => {
-    expect(converter.supportsFormat("wav")).toBe(true);
-    expect(converter.supportsFormat("webm")).toBe(false);
-    expect(converter.supportsFormat("mp3")).toBe(false);
-    expect(converter.getSupportedFormats()).toEqual(["wav"]);
-  });
-
-  it("passes WAV through unchanged", async () => {
-    const input = makeAudioBuffer(300);
-    const result = await converter.convert({ audioData: input, sourceFormat: "wav" });
+  it("returns checked canonical WAV, the same bytes, converted false, cost 0", async () => {
+    const input = canonicalBytes(3);
+    const result = await converter.convert(req(input));
+    expect(Array.from(result.audio.copyBytes())).toEqual(Array.from(input));
     expect(result.converted).toBe(false);
-    expect(result.audioData).toBe(input);
-    expect(result.sourceSizeBytes).toBe(300);
-    expect(result.outputSizeBytes).toBe(300);
     expect(result.estimatedCostUsd).toBe(0);
   });
 
-  it("throws clear error for non-WAV formats (P11)", async () => {
-    await expect(
-      converter.convert({ audioData: makeAudioBuffer(), sourceFormat: "webm" })
-    ).rejects.toThrow("PassthroughConverter only accepts WAV input");
-  });
-
-  it("throws for mp3", async () => {
-    await expect(
-      converter.convert({ audioData: makeAudioBuffer(), sourceFormat: "mp3" })
-    ).rejects.toThrow("PassthroughConverter only accepts WAV");
-  });
-
-  it("handles zero-byte WAV input", async () => {
-    const result = await converter.convert({
-      audioData: Buffer.alloc(0),
-      sourceFormat: "wav",
+  it("refuses any other format unsupported_format, and bad bytes invalid_audio", async () => {
+    await expect(converter.convert(req(canonicalBytes(3), "webm"))).rejects.toMatchObject(
+      {
+        code: "unsupported_format",
+      }
+    );
+    await expect(converter.convert(req(new Uint8Array(0)))).rejects.toMatchObject({
+      code: "invalid_audio",
     });
-    expect(result.converted).toBe(false);
-    expect(result.outputSizeBytes).toBe(0);
   });
 });
 
@@ -253,8 +122,7 @@ describe("MockSongIdentifier", () => {
 
   it("returns a match by default", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.matched).toBe(true);
     expect(result.match).not.toBeNull();
@@ -267,8 +135,7 @@ describe("MockSongIdentifier", () => {
 
   it("returns complete SongMatch structure", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     const match = result.match!;
     expect(match.title).toBeDefined();
@@ -284,8 +151,7 @@ describe("MockSongIdentifier", () => {
 
   it("returns estimatedCostUsd = 0 (P5)", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.estimatedCostUsd).toBe(0);
   });
@@ -294,8 +160,7 @@ describe("MockSongIdentifier", () => {
 
   it("returns intent 'inform' (P17)", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.intent).toBe("inform");
   });
@@ -304,8 +169,7 @@ describe("MockSongIdentifier", () => {
 
   it("passes through trajectoryId and stepIndex (P18)", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
       trajectoryId: "traj_123",
       stepIndex: 2,
     });
@@ -315,8 +179,7 @@ describe("MockSongIdentifier", () => {
 
   it("leaves trajectory fields undefined when not provided", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.trajectoryId).toBeUndefined();
     expect(result.stepIndex).toBeUndefined();
@@ -327,8 +190,7 @@ describe("MockSongIdentifier", () => {
   it("returns no match when forceNoMatch is set", async () => {
     identifier.forceNoMatch = true;
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.matched).toBe(false);
     expect(result.match).toBeNull();
@@ -338,8 +200,7 @@ describe("MockSongIdentifier", () => {
   it("returns no match when matchToReturn is null", async () => {
     identifier.matchToReturn = null;
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.matched).toBe(false);
     expect(result.match).toBeNull();
@@ -349,8 +210,7 @@ describe("MockSongIdentifier", () => {
 
   it("propagates requestId from request", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
       requestId: "custom-req-42",
     });
     expect(result.requestId).toBe("custom-req-42");
@@ -358,8 +218,7 @@ describe("MockSongIdentifier", () => {
 
   it("generates requestId if not provided", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.requestId).toBe("test-req-1");
   });
@@ -368,8 +227,7 @@ describe("MockSongIdentifier", () => {
 
   it("returns latencyMs and clipDurationSeconds", async () => {
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 7,
+      audio: genuineWav(7),
     });
     expect(typeof result.latencyMs).toBe("number");
     expect(result.clipDurationSeconds).toBe(7);
@@ -379,8 +237,7 @@ describe("MockSongIdentifier", () => {
 
   it("accepts agentic context in request", async () => {
     await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
       actorType: "agent",
       actorId: "agent-007",
       onBehalfOf: "user-42",
@@ -394,14 +251,14 @@ describe("MockSongIdentifier", () => {
 
   it("throws injected error", async () => {
     identifier.errorToThrow = new Error("api-down");
-    await expect(
-      identifier.identify({ audioData: makeAudioBuffer(), durationSeconds: 10 })
-    ).rejects.toThrow("api-down");
+    await expect(identifier.identify({ audio: genuineWav(10) })).rejects.toThrow(
+      "api-down"
+    );
   });
 
   it("tracks calls for assertions", async () => {
-    await identifier.identify({ audioData: makeAudioBuffer(100), durationSeconds: 5 });
-    await identifier.identify({ audioData: makeAudioBuffer(200), durationSeconds: 10 });
+    await identifier.identify({ audio: genuineWav(5) });
+    await identifier.identify({ audio: genuineWav(10) });
     expect(identifier.identifyCalls).toHaveLength(2);
   });
 
@@ -409,8 +266,7 @@ describe("MockSongIdentifier", () => {
     const custom: SongMatch = { title: "Custom", artist: "Artist", confidence: 80 };
     identifier.matchToReturn = custom;
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.match?.title).toBe("Custom");
   });
@@ -418,8 +274,7 @@ describe("MockSongIdentifier", () => {
   it("allows confidence override", async () => {
     identifier.confidenceOverride = 42;
     const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
+      audio: genuineWav(10),
     });
     expect(result.confidence).toBe(42);
   });
@@ -523,10 +378,12 @@ describe("ACRCloudIdentifier — config validation", () => {
     delete process.env.ACRCLOUD_ACCESS_SECRET;
 
     const { ACRCloudIdentifier } = await import("@/platform/voice/acrcloud-identify");
+    // After resetModules, audio made by this registry's canonical-wav (the provider's own).
+    const { genuineWav: fresh } = await import("./helpers/canonical-audio");
     const id = new ACRCloudIdentifier();
-    await expect(
-      id.identify({ audioData: makeAudioBuffer(), durationSeconds: 10 })
-    ).rejects.toThrow("ACRCloud not configured");
+    await expect(id.identify({ audio: fresh(10) })).rejects.toThrow(
+      "ACRCloud not configured"
+    );
   });
 
   it("throws when audio clip is too short", async () => {
@@ -535,22 +392,26 @@ describe("ACRCloudIdentifier — config validation", () => {
     process.env.ACRCLOUD_ACCESS_SECRET = "secret";
 
     const { ACRCloudIdentifier } = await import("@/platform/voice/acrcloud-identify");
+    // After resetModules, audio made by this registry's canonical-wav (the provider's own).
+    const { genuineWav: fresh } = await import("./helpers/canonical-audio");
     const id = new ACRCloudIdentifier();
-    await expect(
-      id.identify({ audioData: makeAudioBuffer(), durationSeconds: 1 })
-    ).rejects.toThrow("Audio clip too short");
+    await expect(id.identify({ audio: fresh(1) })).rejects.toThrow(
+      "Audio clip too short"
+    );
   });
 
-  it("throws when audio data is empty", async () => {
+  it("throws a TypeError for raw bytes at the boundary, before anything is sent (TASK-235)", async () => {
     process.env.ACRCLOUD_HOST = "test.acrcloud.com";
     process.env.ACRCLOUD_ACCESS_KEY = "key";
     process.env.ACRCLOUD_ACCESS_SECRET = "secret";
-
+    const fetchSpy = jest.spyOn(globalThis, "fetch");
     const { ACRCloudIdentifier } = await import("@/platform/voice/acrcloud-identify");
     const id = new ACRCloudIdentifier();
     await expect(
-      id.identify({ audioData: Buffer.alloc(0), durationSeconds: 10 })
-    ).rejects.toThrow("Audio data is empty");
+      id.identify({ audio: new Uint8Array(160_044) as never })
+    ).rejects.toThrow(TypeError);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 
   it("throws for clip at exactly MIN_CLIP_SECONDS - 1", async () => {
@@ -559,106 +420,12 @@ describe("ACRCloudIdentifier — config validation", () => {
     process.env.ACRCLOUD_ACCESS_SECRET = "secret";
 
     const { ACRCloudIdentifier } = await import("@/platform/voice/acrcloud-identify");
+    // After resetModules, audio made by this registry's canonical-wav (the provider's own).
+    const { genuineWav: fresh } = await import("./helpers/canonical-audio");
     const id = new ACRCloudIdentifier();
-    await expect(
-      id.identify({ audioData: makeAudioBuffer(), durationSeconds: MIN_CLIP_SECONDS - 1 })
-    ).rejects.toThrow("Audio clip too short");
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════
-// FFMPEG SERVICE CONVERTER — config validation (no real API calls)
-// ═══════════════════════════════════════════════════════════════════════
-
-describe("FfmpegServiceConverter — config validation", () => {
-  // TASK-050: do NOT reassign process.env — replacing Node's host object with a plain
-  // object makes later property access recurse in jest-util's soft-delete proxy
-  // (emitAccessWarning -> originalSetter -> ...), blowing the worker stack. Mutate keys.
-  const ACR_KEYS = [
-    "ACRCLOUD_HOST",
-    "ACRCLOUD_ACCESS_KEY",
-    "ACRCLOUD_ACCESS_SECRET",
-    "SONG_ID_PROVIDER",
-    "AUDIO_CONVERTER",
-    "AUDIO_CONVERTER_URL",
-    "AUDIO_CONVERTER_KEY",
-  ] as const;
-  const savedEnv: Record<string, string | undefined> = {};
-
-  beforeEach(() => {
-    jest.resetModules();
-    for (const k of ACR_KEYS) {
-      savedEnv[k] = process.env[k];
-      delete process.env[k];
-    }
-  });
-
-  afterEach(() => {
-    for (const k of ACR_KEYS) {
-      if (savedEnv[k] === undefined) delete process.env[k];
-      else process.env[k] = savedEnv[k];
-    }
-  });
-
-  afterAll(() => {});
-
-  it("throws when AUDIO_CONVERTER_URL is not configured", async () => {
-    delete process.env.AUDIO_CONVERTER_URL;
-    delete process.env.AUDIO_CONVERTER_KEY;
-
-    const { FfmpegServiceConverter } = await import("@/platform/voice/ffmpeg-converter");
-    const c = new FfmpegServiceConverter();
-    await expect(
-      c.convert({ audioData: makeAudioBuffer(), sourceFormat: "webm" })
-    ).rejects.toThrow("AUDIO_CONVERTER_URL not configured");
-  });
-
-  it("throws when AUDIO_CONVERTER_KEY is not configured", async () => {
-    process.env.AUDIO_CONVERTER_URL = "https://ffmpeg.test.com";
-    delete process.env.AUDIO_CONVERTER_KEY;
-
-    const { FfmpegServiceConverter } = await import("@/platform/voice/ffmpeg-converter");
-    const c = new FfmpegServiceConverter();
-    await expect(
-      c.convert({ audioData: makeAudioBuffer(), sourceFormat: "webm" })
-    ).rejects.toThrow("AUDIO_CONVERTER_KEY not configured");
-  });
-
-  it("throws when audio exceeds 10MB limit", async () => {
-    process.env.AUDIO_CONVERTER_URL = "https://ffmpeg.test.com";
-    process.env.AUDIO_CONVERTER_KEY = "test-key";
-
-    const { FfmpegServiceConverter } = await import("@/platform/voice/ffmpeg-converter");
-    const c = new FfmpegServiceConverter();
-    await expect(
-      c.convert({ audioData: Buffer.alloc(11 * 1024 * 1024), sourceFormat: "webm" })
-    ).rejects.toThrow("Audio exceeds maximum size");
-  });
-
-  it("throws for unsupported format", async () => {
-    process.env.AUDIO_CONVERTER_URL = "https://ffmpeg.test.com";
-    process.env.AUDIO_CONVERTER_KEY = "test-key";
-
-    const { FfmpegServiceConverter } = await import("@/platform/voice/ffmpeg-converter");
-    const c = new FfmpegServiceConverter();
-    await expect(
-      c.convert({
-        audioData: makeAudioBuffer(),
-        sourceFormat: "aac" as SourceAudioFormat,
-      })
-    ).rejects.toThrow("Unsupported source format");
-  });
-
-  it("supports all expected formats", async () => {
-    process.env.AUDIO_CONVERTER_URL = "https://ffmpeg.test.com";
-    process.env.AUDIO_CONVERTER_KEY = "test-key";
-
-    const { FfmpegServiceConverter } = await import("@/platform/voice/ffmpeg-converter");
-    const c = new FfmpegServiceConverter();
-    const expected: SourceAudioFormat[] = ["webm", "mp3", "ogg", "flac", "wav", "opus"];
-    for (const fmt of expected) {
-      expect(c.supportsFormat(fmt)).toBe(true);
-    }
+    await expect(id.identify({ audio: fresh(MIN_CLIP_SECONDS - 1) })).rejects.toThrow(
+      "Audio clip too short"
+    );
   });
 });
 
@@ -674,6 +441,16 @@ describe("Health Probes — Song ID", () => {
     expect(status.provider).toBe("mock");
     expect(status.latencyMs).toBeGreaterThanOrEqual(0);
     expect(status.error).toBeUndefined();
+  });
+
+  it("sends five seconds of genuine canonical silence (never raw bytes — TASK-235)", async () => {
+    const provider = new MockSongIdentifier();
+    await checkSongIdHealth(provider);
+    const sent = provider.identifyCalls[0].audio;
+    expect(sent.seconds).toBe(5);
+    const samples = sent.copyBytes().subarray(44);
+    expect(samples).toHaveLength(160_000);
+    expect(samples.every((b) => b === 0)).toBe(true);
   });
 
   it("reports healthy on non-connectivity errors", async () => {
@@ -692,25 +469,6 @@ describe("Health Probes — Song ID", () => {
     // R-77: a fixed reason; the network's own text is logged.
     expect(status.error).toBe("the provider could not be reached");
     expect(status.error).not.toContain("ECONNREFUSED");
-  });
-});
-
-describe("Health Probes — Audio Converter", () => {
-  it("reports healthy when converter responds", async () => {
-    const converter = new MockAudioConverter();
-    const status = await checkAudioConverterHealth(converter);
-    expect(status.healthy).toBe(true);
-    expect(status.provider).toBe("mock");
-    expect(status.error).toBeUndefined();
-  });
-
-  it("reports unhealthy on connectivity errors", async () => {
-    const converter = new MockAudioConverter();
-    converter.errorToThrow = new Error("fetch failed");
-    const status = await checkAudioConverterHealth(converter);
-    expect(status.healthy).toBe(false);
-    expect(status.error).toBe("the provider could not be reached");
-    expect(status.error).not.toContain("fetch failed");
   });
 });
 
@@ -763,22 +521,16 @@ describe("Registry — Sprint 4a provider slots", () => {
     expect(getActiveProviders().songId).toBe("mock");
   });
 
-  it("defaults audioConverter to mock", async () => {
+  it("defaults audioConverter to passthrough (TASK-235)", async () => {
     delete process.env.AUDIO_CONVERTER;
     const { getActiveProviders } = await import("@/platform/providers/registry");
-    expect(getActiveProviders().audioConverter).toBe("mock");
+    expect(getActiveProviders().audioConverter).toBe("passthrough");
   });
 
   it("reads SONG_ID_PROVIDER from env", async () => {
     process.env.SONG_ID_PROVIDER = "acrcloud";
     const { getActiveProviders } = await import("@/platform/providers/registry");
     expect(getActiveProviders().songId).toBe("acrcloud");
-  });
-
-  it("reads AUDIO_CONVERTER from env", async () => {
-    process.env.AUDIO_CONVERTER = "ffmpeg-service";
-    const { getActiveProviders } = await import("@/platform/providers/registry");
-    expect(getActiveProviders().audioConverter).toBe("ffmpeg-service");
   });
 
   it("reads passthrough for AUDIO_CONVERTER", async () => {
@@ -816,21 +568,25 @@ describe("Rate Limit — SONG_IDENTIFY rule (P13)", () => {
 // ═══════════════════════════════════════════════════════════════════════
 
 describe("Integration: Convert → Identify", () => {
-  it("converts audio then identifies song with full context", async () => {
-    const converter = new MockAudioConverter();
-    const identifier = new MockSongIdentifier();
-
-    const convResult = await converter.convert({
-      audioData: makeAudioBuffer(1000),
-      sourceFormat: "webm",
+  const limits = { maxBytes: 4194304, minSeconds: 0.5, maxSeconds: 60 };
+  const convert = (audio: Uint8Array) =>
+    new PassthroughConverter().convert({
+      audio,
+      sourceFormat: "wav",
+      limits,
       requestId: "integ-1",
+      signal: new AbortController().signal,
+      deadline: performance.now() + 1000,
     });
-    expect(convResult.converted).toBe(true);
+
+  it("converts audio then identifies song with full context", async () => {
+    const identifier = new MockSongIdentifier();
+    const convResult = await convert(canonicalBytes(10));
+    expect(convResult.converted).toBe(false);
     expect(convResult.estimatedCostUsd).toBe(0);
 
     const idResult = await identifier.identify({
-      audioData: convResult.audioData,
-      durationSeconds: 10,
+      audio: convResult.audio,
       requestId: "integ-1",
       actorType: "user",
       actorId: "user-123",
@@ -844,46 +600,29 @@ describe("Integration: Convert → Identify", () => {
     expect(idResult.trajectoryId).toBe("traj_integ-1");
     expect(idResult.stepIndex).toBe(1);
     expect(idResult.estimatedCostUsd).toBe(0);
+    expect(idResult.clipDurationSeconds).toBe(10);
   });
 
-  it("handles conversion failure gracefully", async () => {
-    const converter = new MockAudioConverter();
-    converter.errorToThrow = new Error("conversion-failed");
-
-    await expect(
-      converter.convert({ audioData: makeAudioBuffer(), sourceFormat: "webm" })
-    ).rejects.toThrow("conversion-failed");
+  it("a refused conversion reaches no identifier", async () => {
+    await expect(convert(new Uint8Array(10))).rejects.toMatchObject({
+      code: "invalid_audio",
+    });
   });
 
   it("handles identification failure gracefully", async () => {
-    const converter = new MockAudioConverter();
     const identifier = new MockSongIdentifier();
     identifier.errorToThrow = new Error("provider-down");
-
-    const convResult = await converter.convert({
-      audioData: makeAudioBuffer(),
-      sourceFormat: "mp3",
-    });
-
-    await expect(
-      identifier.identify({ audioData: convResult.audioData, durationSeconds: 10 })
-    ).rejects.toThrow("provider-down");
+    const convResult = await convert(canonicalBytes(10));
+    await expect(identifier.identify({ audio: convResult.audio })).rejects.toThrow(
+      "provider-down"
+    );
   });
 
   it("handles no-match without error (P11)", async () => {
-    const converter = new MockAudioConverter();
     const identifier = new MockSongIdentifier();
     identifier.forceNoMatch = true;
-
-    const convResult = await converter.convert({
-      audioData: makeAudioBuffer(),
-      sourceFormat: "ogg",
-    });
-
-    const idResult = await identifier.identify({
-      audioData: convResult.audioData,
-      durationSeconds: 8,
-    });
+    const convResult = await convert(canonicalBytes(8));
+    const idResult = await identifier.identify({ audio: convResult.audio });
     expect(idResult.matched).toBe(false);
     expect(idResult.match).toBeNull();
     expect(idResult.confidence).toBe(0);
@@ -893,13 +632,30 @@ describe("Integration: Convert → Identify", () => {
   it("zero-confidence match returns matched=true with confidence=0", async () => {
     const identifier = new MockSongIdentifier();
     identifier.confidenceOverride = 0;
-    const result = await identifier.identify({
-      audioData: makeAudioBuffer(),
-      durationSeconds: 10,
-    });
+    const result = await identifier.identify({ audio: genuineWav(10) });
     expect(result.matched).toBe(true);
     expect(result.match).not.toBeNull();
     expect(result.confidence).toBe(0);
+  });
+
+  it("a provider refuses raw bytes or a look-alike at its boundary (S1)", async () => {
+    const identifier = new MockSongIdentifier();
+    // What the boundary did with each: refused it (a TypeError), or let it through.
+    const outcome = (audio: unknown) =>
+      identifier.identify({ audio: audio as never }).then(
+        () => "let through",
+        (e: unknown) =>
+          e instanceof TypeError ? "refused at the boundary" : `failed: ${String(e)}`
+      );
+    expect(["raw canonical bytes", await outcome(canonicalBytes(10))]).toEqual([
+      "raw canonical bytes",
+      "refused at the boundary",
+    ]);
+    expect([
+      "a look-alike of a CanonicalWav",
+      await outcome({ ...genuineWav(10) }),
+    ]).toEqual(["a look-alike of a CanonicalWav", "refused at the boundary"]);
+    expect(identifier.identifyCalls).toHaveLength(0);
   });
 });
 
@@ -932,5 +688,15 @@ describe("the song-identification probe honours its budget (TASK-197 review roun
     } finally {
       timeout.mockRestore();
     }
+  });
+});
+
+describe("the identify boundary's types (TASK-235, S7)", () => {
+  it("raw bytes and a client's duration are not an identify request", () => {
+    // @ts-expect-error — identify takes a CanonicalWav, never a Uint8Array
+    const raw: IdentifyRequest = { audio: new Uint8Array(32044) };
+    // @ts-expect-error — the client's word for the length is not asked any more
+    const withDuration: IdentifyRequest = { audio: genuineWav(1), durationSeconds: 1 };
+    expect([raw, withDuration]).toHaveLength(2);
   });
 });

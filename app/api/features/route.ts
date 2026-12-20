@@ -32,10 +32,21 @@ const GET_RESPONSE: ResponseSchema = {
             },
           },
         },
+        server_audio_conversion: {
+          type: "object",
+          properties: {
+            available: {
+              type: "boolean",
+            },
+          },
+        },
         music_identification: {
           type: "object",
           properties: {
             available: {
+              type: "boolean",
+            },
+            preview: {
               type: "boolean",
             },
           },

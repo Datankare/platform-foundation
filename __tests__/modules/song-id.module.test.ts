@@ -15,7 +15,10 @@ jest.mock("@/lib/logger", () => ({
 import { AUDIO_CONVERT_MODULE } from "@/platform/voice/audio-convert-module";
 import { SONG_ID_MODULE } from "@/platform/voice/song-id-module";
 import { SONG_IDENTIFY_RULE } from "@/platform/voice/song-id";
-import { isFeatureAvailable } from "@/platform/features/availability";
+import {
+  featureAvailability,
+  isFeatureAvailable,
+} from "@/platform/features/availability";
 import { CachedHealthProbe } from "@/platform/observability/health";
 import { runWithModules, restoreAppModules } from "../helpers/modules";
 
@@ -25,12 +28,15 @@ const ACR = {
   ACRCLOUD_ACCESS_KEY: "k",
   ACRCLOUD_ACCESS_SECRET: "s",
 };
-const FFMPEG = {
-  AUDIO_CONVERTER: "ffmpeg-service",
-  AUDIO_CONVERTER_URL: "https://ffmpeg.example",
-  AUDIO_CONVERTER_KEY: "key",
-};
-const KEYS = [...Object.keys(ACR), ...Object.keys(FFMPEG)];
+/** A configured converter: the default (passthrough), named. */
+const CONVERTER = { AUDIO_CONVERTER: "passthrough" };
+const KEYS = [
+  ...Object.keys(ACR),
+  "AUDIO_CONVERTER",
+  "AUDIO_CONVERTER_URL",
+  "AUDIO_CONVERTER_KEY",
+  "DEPLOYMENT_HOST",
+];
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -137,27 +143,50 @@ describe("song-id module — vocabulary", () => {
     expect(restrictedFeatureFallback()).toContain("identify_song");
   });
 
-  it("offers music identification only with ACRCloud and a converter that converts", () => {
-    expect(isFeatureAvailable("music_identification", { ...ACR, ...FFMPEG })).toBe(true);
-    expect(isFeatureAvailable("music_identification", ACR)).toBe(false);
-    expect(isFeatureAvailable("music_identification", FFMPEG)).toBe(false);
+  it("offers music identification with ACRCloud configured and the converter configured (TASK-235)", () => {
+    expect(isFeatureAvailable("music_identification", { ...ACR, ...CONVERTER })).toBe(
+      true
+    );
+    // Passthrough is the default: unset is configured.
+    expect(isFeatureAvailable("music_identification", ACR)).toBe(true);
+    expect(isFeatureAvailable("music_identification", CONVERTER)).toBe(false);
+    // The selection is read once, trimmed, for both branches (R2, A-N4).
     expect(
       isFeatureAvailable("music_identification", {
         ...ACR,
-        ...FFMPEG,
-        ACRCLOUD_HOST: " ",
+        SONG_ID_PROVIDER: " acrcloud ",
       })
-    ).toBe(false);
+    ).toBe(true);
     expect(
-      isFeatureAvailable("music_identification", {
-        ...ACR,
-        ...FFMPEG,
-        AUDIO_CONVERTER: "passthrough",
-      })
+      isFeatureAvailable("music_identification", { ...ACR, ACRCLOUD_HOST: " " })
     ).toBe(false);
+    // A converter setting that is refused (a retired value, a stray key) turns it off.
+    for (const bad of [
+      { AUDIO_CONVERTER: "ffmpeg-service" },
+      { AUDIO_CONVERTER_KEY: "k" },
+    ]) {
+      expect(isFeatureAvailable("music_identification", { ...ACR, ...bad })).toBe(false);
+    }
+  });
+
+  it("offers the mock identifier as a preview under the harness only (CF2-3)", () => {
+    expect(featureAvailability({ DEPLOYMENT_HOST: "ci" }).music_identification).toEqual({
+      available: true,
+      preview: true,
+    });
     expect(
-      isFeatureAvailable("music_identification", { ...FFMPEG, SONG_ID_PROVIDER: "mock" })
-    ).toBe(false);
+      featureAvailability({ DEPLOYMENT_HOST: "local", SONG_ID_PROVIDER: "mock" })
+        .music_identification
+    ).toEqual({ available: true, preview: true });
+    expect(featureAvailability({}).music_identification).toEqual({ available: false });
+    expect(
+      featureAvailability({ DEPLOYMENT_HOST: "vercel", SONG_ID_PROVIDER: "mock" })
+        .music_identification
+    ).toEqual({ available: false });
+    expect(
+      featureAvailability({ DEPLOYMENT_HOST: "ci", AUDIO_CONVERTER: "ffmpeg-service" })
+        .music_identification
+    ).toEqual({ available: false });
   });
 });
 
@@ -167,7 +196,12 @@ describe("song-id module — health probe (TASK-041, X-13)", () => {
     const { createModuleHealthProbes } = await import("@/platform/modules/contributions");
     const probes = createModuleHealthProbes();
     // TASK-212 (N-77): and the prepaid credit's probe, which makes no call.
-    expect(probes.map((p) => p.name)).toEqual(["song-identification", "song-id-credit"]);
+    // CF2-4 (TASK-235): and the stored Music limits' check, which reads only platform_config.
+    expect(probes.map((p) => p.name)).toEqual([
+      "song-identification",
+      "song-id-credit",
+      "song-limits",
+    ]);
     expect(probes[0]).toBeInstanceOf(CachedHealthProbe);
     const result = await probes[0].check();
     expect(result).toMatchObject({ name: "song-identification", status: "healthy" });

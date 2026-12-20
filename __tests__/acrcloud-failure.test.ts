@@ -14,6 +14,7 @@ import {
   acrCloudFailureReason,
 } from "@/platform/voice/acrcloud-identify";
 import { isExternalServiceError } from "@/platform/errors/external-service";
+import { genuineWav } from "./helpers/canonical-audio";
 
 beforeEach(() => resetExternalAlerts());
 
@@ -43,8 +44,7 @@ describe("ACRCloud failures (TASK-197)", () => {
     try {
       const err = await new ACRCloudIdentifier()
         .identify({
-          audioData: Buffer.alloc(160_000, 1),
-          durationSeconds: 5,
+          audio: genuineWav(5),
           requestId: "r",
         })
         .catch((e: unknown) => e);

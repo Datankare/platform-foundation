@@ -34,6 +34,8 @@ module.exports = {
   ...base,
   rootDir: __dirname,
   testPathIgnorePatterns: [
+    // The base's own, which leave out the canary build (it runs once per pipeline, in its own
+    // step: npm run test:canary — platform TASK-235 R7B).
     ...(base.testPathIgnorePatterns ?? ["/node_modules/"]),
     ...[...moduleTests, ...manifest.seamTests].map(pattern),
   ],

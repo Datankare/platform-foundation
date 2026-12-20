@@ -25,8 +25,9 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import * as ts from "typescript";
+import { resolveFile, specifierPath } from "./specifier";
 
 /**
  * Modules whose functions reach outside the database (path prefixes, repository-relative, no
@@ -116,16 +117,19 @@ function fileIndex(
   const given = new Map(files.map((f) => [f.path, f.text]));
 
   const resolveModule = (from: string, spec: string): string => {
-    let base: string;
-    if (spec.startsWith("@/")) base = spec.slice(2);
-    else if (spec.startsWith("."))
-      base = relative(root, resolve(root, dirname(from), spec));
-    else return spec;
-    base = base.split("\\").join("/");
-    for (const cand of [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, base]) {
-      if (given.has(cand) || read(cand) !== undefined) return cand;
-    }
-    return base;
+    // The shared normaliser (R2, B-H2).
+    const base = specifierPath(from, spec);
+    if (base === null) return spec;
+    return (
+      resolveFile(from, spec, (cand) => {
+        if (given.has(cand)) return true;
+        try {
+          return read(cand) !== undefined;
+        } catch {
+          return false; // a directory, not a file
+        }
+      }) ?? base
+    );
   };
 
   const info = (path: string): FileInfo | null => {

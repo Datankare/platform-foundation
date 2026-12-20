@@ -114,13 +114,20 @@ describe("module provider slots — selection", () => {
   it("reads the setting, and logs a selection outside the slot's values", async () => {
     process.env.WIDGET_CACHE = "sometimes";
     const { run } = await boot();
-    expect(run().widgetCache).toBe("sometimes");
+    // Installed as given, but never answered or logged as given (R3/R4: "(unrecognised)").
+    expect(run().widgetCache).toBe("(unrecognised)");
     const { logger } = jest.requireMock("@/lib/logger");
     expect(logger.warn).toHaveBeenCalledWith(
-      'WIDGET_CACHE="sometimes" is not one of on, off — passed to the slot as given',
+      "WIDGET_CACHE is set to a value that is not one of on, off — passed to the slot as given",
       { route: "platform/providers/registry" }
     );
     expect(installed).toContain("cache:sometimes");
+    // The value itself is never logged (platform TASK-235 R3, NF-7): a pasted key would land there.
+    expect(logger.info).toHaveBeenCalledWith(
+      "Platform providers initialized",
+      expect.objectContaining({ widgetCache: "(unrecognised)" })
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("sometimes");
   });
 
   it("routes the module's warnings to the registry's logger", async () => {

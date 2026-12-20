@@ -13,7 +13,18 @@ Related: ADR-027 (conformance kits), ADR-032 (singletons), ADR-048 D3 (productio
 
 **D1 — Every API route is rate limited, through one call.** A route calls `enforceRateLimit(request, rule, subject?)` before any work; admin routes do so through `adminGuard`. Over the limit it answers `429 rate.limited` with `Retry-After` and `X-RateLimit-*`. A CI test (`__tests__/api-route-rate-limit.test.ts`) fails any route handler without a limit unless the route is listed as exempt with its reason. The only exemption is `/api/health`: liveness must not depend on the limiter's own store.
 
-**D2 — The store is a provider slot.** `RATE_LIMIT_STORE` selects where the shared counters live: `supabase` (Postgres, migration 039), `upstash` (Redis over REST) or `memory` (tests and local work). Every store implements the same `RateLimiter` interface and passes the same conformance kit (`__tests__/contract/rate-limiter-contract.ts`): admit up to the limit, refuse after with a wait, peek without counting, independent callers and rules, no over-admission under concurrency, ageing out of the window, reset. A replacement store (Valkey in Sprint 7P, or any other) is proven by passing the kit, not assumed.
+**D2 — The store is a provider slot.** `RATE_LIMIT_STORE` selects where the shared counters live:
+`supabase` (Postgres, migration 039), `upstash` (Redis over REST) or `memory` (tests and local
+work). Every store implements the same `RateLimiter` interface and passes the same conformance kit
+(`__tests__/contract/rate-limiter-contract.ts`): admit up to the limit, refuse after with a wait,
+peek without counting, independent callers and rules, no over-admission under concurrency, ageing
+out of the window, reset, and (TASK-235 R5) a refund: a check made with `{ refundable: true }` names
+the unit it counted, and `refund(identifier, rule, unit)` gives back that unit and no other in one
+atomic step of the store (Redis: a ZREM of its member; Postgres: a DELETE of the row
+`rate_limit_hit` inserted, read by id in the same transaction under its lock; no migration), never
+below zero and never twice. `enforceRateLimit` takes an optional `RateLimitCharge` that refunds at
+most once per request. A replacement store (Valkey in Sprint 7P, or any other) is proven by passing
+the kit, not assumed.
 
 The Postgres store is an exact sliding window: one row per counted request, serialised per bucket with a transaction-scoped advisory lock, using the database clock so every instance agrees. The migration replay exercises it on real Postgres, including twenty concurrent requests against a limit of five (exactly five admitted; without the lock, eleven were). Expired rows are deleted per bucket on each call and globally after a day.
 

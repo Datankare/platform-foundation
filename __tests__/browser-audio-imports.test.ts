@@ -14,19 +14,33 @@
  *       browser-audio.ts (tests aside).
  *   R4  neither browser module reads the browser's name or version (`navigator.userAgent`,
  *       `navigator.vendor`, `appVersion`, `userAgentData`): support is decided by capability.
- *   R3  `decodeAudioData`, `OfflineAudioContext`, `MediaRecorder` and `getUserMedia` appear in
- *       no source file under the checked directories (app, components, hooks, lib, platform,
- *       modules) except the two browser modules and this repository's own exceptions below.
+ *   R3  `decodeAudioData`, `OfflineAudioContext`, `AudioContext`, `MediaRecorder` and
+ *       `getUserMedia` appear in no source file under the checked directories (app, components,
+ *       hooks, lib, platform, modules) except the two browser modules and this repository's own
+ *       exceptions below.
+ *   R5  (TASK-235, CONFIRM-56f2 CF2-1) "@/platform/voice/browser-audio" and
+ *       "@/platform/voice/browser-recorder" are imported — statically, by `import()`, `require`,
+ *       `export … from` or `export *`, in any spelling — only by the app's declared browser
+ *       consumers (platform/modules/app-manifest.json `browserAudioConsumers`, exact: a stale entry
+ *       fails) and by tests: their test seam can mint a CanonicalWav, so a server file must never
+ *       reach it. Every tracked source file outside tests is read.
  * An exception that matches nothing fails, and so does a rule that finds nothing where it must
- * (a scan that reads nothing proves nothing). These modules are not reached by the app yet
- * (KNOWN_UNREACHED in reachable-modules.test.ts); this test is the guard that reads them.
+ * (a scan that reads nothing proves nothing). In Playform the app's hooks reach these modules; in
+ * platform-foundation only its browser gate loads them, by URL (e2e/audio/serve.mjs), so they are
+ * entries for Playform (CONSUMER_ENTRIES in reachable-modules.test.ts) and this test reads them.
  */
 
 import { execFileSync } from "child_process";
 import { existsSync, readFileSync } from "fs";
-import { join, posix } from "path";
+import { join } from "path";
 import ts from "typescript";
 import { filesUnder, isTest } from "./helpers/reachability";
+import { importsOfModule } from "./helpers/audio-path-scan";
+import {
+  compilerResolve,
+  moduleKey,
+  specifierPath as normalisedPath,
+} from "./helpers/specifier";
 
 const ROOT = join(__dirname, "..");
 /** The reachability check's directories (reachable-modules.test.ts CHECKED_DIRS; a test below keeps them equal). */
@@ -41,6 +55,7 @@ const BROWSER_API = [
   "webkitAudioContext",
   "decodeAudioData",
   "OfflineAudioContext",
+  "AudioContext",
   "MediaRecorder",
   "getUserMedia",
 ];
@@ -53,10 +68,8 @@ export const BROWSER_API_EXCEPTIONS: Readonly<
   Record<string, Readonly<Record<string, string>>>
 > = {
   "platform-foundation": {},
-  playform: {
-    "hooks/useAudioRecorder.ts":
-      "the recorder hook until 56f-2 moves it onto platform/voice/browser-recorder.ts; this entry then fails until removed",
-  },
+  // TASK-235: the recorder hook now uses platform/voice/browser-recorder.ts; nothing else may.
+  playform: {},
 };
 
 export interface ImportFact {
@@ -157,10 +170,11 @@ export function browserApiIn(file: string, text: string): string[] {
  * removed — so every spelling of one module compares equal. A package name is returned as is.
  */
 export function specifierPath(from: string, spec: string): string {
-  let p = spec;
-  if (p.startsWith("@/")) p = p.slice(2);
-  else if (p.startsWith(".")) p = posix.normalize(posix.join(posix.dirname(from), p));
-  return p.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
+  // The compiler's own answer first (R4, R3-A M-3), then the shared normaliser (R2, B-H2).
+  const p = normalisedPath(from, spec);
+  if (p === null) return spec;
+  const c = compilerResolve(from, spec);
+  return moduleKey(c !== null && c !== "outside" ? c : p);
 }
 
 const CANONICAL_PATH = "platform/voice/canonical-wav";
@@ -244,6 +258,34 @@ export function r3Problems(
   );
 }
 
+/** R5: the files (besides the two modules) that import either browser module, in any form. */
+export function r5Importers(
+  files: readonly string[],
+  text: (f: string) => string
+): string[] {
+  return files.filter(
+    (f) =>
+      !BROWSER_MODULES.includes(f) &&
+      // A type-only import is erased at build: it reaches nothing at run time.
+      BROWSER_MODULES.some((m) => importsOfModule(f, text(f), m).some((i) => !i.typeOnly))
+  );
+}
+
+/** R5 (R2, A-L20): what makes a declared browser consumer wrong — it must be client code. */
+export function r5ConsumerProblems(file: string, text: string): string[] {
+  const out: string[] = [];
+  if (!/^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*["']use client["']/.test(text))
+    out.push(`R5: ${file} is a declared browser consumer but not a "use client" file`);
+  if (
+    /(?:^|\/)route\.[cm]?[jt]sx?$/.test(file) ||
+    /^(?:proxy|middleware)\.[cm]?[jt]s$/.test(file) ||
+    file.startsWith("platform/") ||
+    /^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*["']use server["']/.test(text)
+  )
+    out.push(`R5: ${file} is server code — a browser module never runs there`);
+  return out;
+}
+
 function packageName(): string {
   return (
     JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { name: string }
@@ -324,6 +366,30 @@ describe("the browser audio modules' imports (T20)", () => {
       }
       expect([file, browserApiIn(file, text).length > 0]).toEqual([file, true]);
     }
+  });
+
+  it("R5: the browser modules are imported only by the app's declared browser consumers — exactly", () => {
+    const declared = (
+      JSON.parse(
+        readFileSync(join(ROOT, "platform/modules/app-manifest.json"), "utf8")
+      ) as {
+        browserAudioConsumers?: string[];
+      }
+    ).browserAudioConsumers;
+    expect(Array.isArray(declared)).toBe(true);
+    expect(r5Importers(trackedSources(), read).sort()).toEqual(
+      [...(declared ?? [])].sort()
+    );
+  });
+
+  it("R5 (R2, A-L20): every declared browser consumer is client code — never a route, a server action, the middleware or platform/", () => {
+    const declared =
+      (
+        JSON.parse(
+          readFileSync(join(ROOT, "platform/modules/app-manifest.json"), "utf8")
+        ) as { browserAudioConsumers?: string[] }
+      ).browserAudioConsumers ?? [];
+    expect(declared.flatMap((f) => r5ConsumerProblems(f, read(f)))).toEqual([]);
   });
 
   it("scans the reachability check's directories (CHECKED_DIRS of reachable-modules.test.ts)", () => {
@@ -477,7 +543,51 @@ describe("planted violations (self-tests)", () => {
     ).toEqual([]);
   });
 
+  it("[self-test] R5: an app/api route importing toCanonicalWav; a lib file re-exporting it; a dynamic import", () => {
+    const files: Record<string, string> = {
+      "app/api/x/route.ts":
+        'import { toCanonicalWav } from "@/platform/voice/browser-audio";',
+      "lib/audio.ts": 'export * from "../platform/voice/browser-audio.ts";',
+      "lib/rec.ts": 'const r = await import("@/platform/voice/browser-recorder/index");',
+      "lib/clean.ts":
+        'import { checkCanonicalWav } from "@/platform/voice/canonical-wav";',
+    };
+    expect(r5Importers(Object.keys(files), (f) => files[f]).sort()).toEqual([
+      "app/api/x/route.ts",
+      "lib/audio.ts",
+      "lib/rec.ts",
+    ]);
+  });
+
+  it("[self-test] R3: AudioContext is browser audio API too", () => {
+    expect(browserApiIn("hooks/x.ts", "const c = new AudioContext();")).toEqual([
+      "AudioContext",
+    ]);
+  });
+
   it("[self-test] an exception whose file uses no browser audio API would fail its check", () => {
     expect(browserApiIn("hooks/useAudioRecorder.ts", "export const x = 1;")).toEqual([]);
+  });
+  it("[self-test] R5 (R2, A-L20): a route, a server action or a platform module declared as a consumer is refused", () => {
+    expect(
+      r5ConsumerProblems("hooks/useX.ts", '/** h */\n"use client";\nexport {};')
+    ).toEqual([]);
+    expect(
+      r5ConsumerProblems("app/api/x/route.ts", "export async function POST() {}")
+    ).toEqual([
+      'R5: app/api/x/route.ts is a declared browser consumer but not a "use client" file',
+      "R5: app/api/x/route.ts is server code — a browser module never runs there",
+    ]);
+    expect(
+      r5ConsumerProblems("lib/act.ts", '"use server";\nexport async function a() {}')
+    ).toEqual([
+      'R5: lib/act.ts is a declared browser consumer but not a "use client" file',
+      "R5: lib/act.ts is server code — a browser module never runs there",
+    ]);
+    expect(
+      r5ConsumerProblems("platform/voice/x.ts", '"use client";\nexport {};')
+    ).toEqual([
+      "R5: platform/voice/x.ts is server code — a browser module never runs there",
+    ]);
   });
 });

@@ -18,8 +18,8 @@ describe("PF's app modules", () => {
 
   it("lists every module PF ships, each after its dependencies", () => {
     expect(ids).toEqual([
-      "translation",
       "audio-convert",
+      "translation",
       "voice",
       "song-id",
       "social",
@@ -57,8 +57,8 @@ describe("PF's app modules", () => {
       "guestUsageStore",
       "rateLimiter",
       "jobStore",
-      "translation",
       "audioConverter",
+      "translation",
       "tts",
       "stt",
       "songId",
@@ -68,8 +68,10 @@ describe("PF's app modules", () => {
 
   it("serves the GET /api/features body it served before the split", async () => {
     const { featureAvailability } = await import("@/platform/features");
-    // The same keys and values as the pre-split FEATURE_REQUIREMENTS on a bare deployment.
+    // The same keys and values as the pre-split FEATURE_REQUIREMENTS on a bare deployment, and
+    // TASK-235's server_audio_conversion (false: passthrough converts nothing).
     expect(featureAvailability({})).toEqual({
+      server_audio_conversion: { available: false },
       music_identification: { available: false },
       audio_upload: { available: false },
       speech_input: { available: false },
@@ -80,16 +82,21 @@ describe("PF's app modules", () => {
     });
   });
 
-  it("serves the playform-dev feature set: speech input only (no song ID, no converter)", async () => {
+  it("serves the playform-dev feature set after its O-1 step: speech input and audio upload, no Music", async () => {
     const { isFeatureAvailable } = await import("@/platform/features");
     const env = {
       GOOGLE_API_KEY: "g",
-      AUDIO_CONVERTER: "mock",
       SONG_ID_PROVIDER: "mock",
+      DEPLOYMENT_HOST: "vercel",
     };
     expect(isFeatureAvailable("speech_input", env)).toBe(true);
-    expect(isFeatureAvailable("audio_upload", env)).toBe(false);
+    expect(isFeatureAvailable("audio_upload", env)).toBe(true);
     expect(isFeatureAvailable("music_identification", env)).toBe(false);
+    expect(isFeatureAvailable("server_audio_conversion", env)).toBe(false);
+    // Before O-1 (AUDIO_CONVERTER=mock still set): audio upload is not offered, as before.
+    expect(isFeatureAvailable("audio_upload", { ...env, AUDIO_CONVERTER: "mock" })).toBe(
+      false
+    );
   });
 
   it("declares the goals AgentGoal used to fix", async () => {
@@ -160,7 +167,7 @@ describe("PF's app modules", () => {
     });
   });
 
-  it("registers the modules' health probes: the Google key and voices, song identification and its credit", async () => {
+  it("registers the modules' health probes: the Google key and voices, song identification, its credit and its limits", async () => {
     const { createModuleHealthProbes } = await import("@/platform/modules/contributions");
     // TASK-197 (audit D-2): translation and voice probe the deployed Google key.
     expect(createModuleHealthProbes().map((p) => p.name)).toEqual([
@@ -169,6 +176,8 @@ describe("PF's app modules", () => {
       "song-identification",
       // TASK-212 (N-77): the prepaid ACRCloud credit, counted against its budget.
       "song-id-credit",
+      // TASK-235 (CF2-4): the stored Music limits.
+      "song-limits",
     ]);
   });
 });

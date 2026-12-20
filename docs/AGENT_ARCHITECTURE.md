@@ -221,7 +221,9 @@ Returns: `{ classification: "music", confidence: 0.87 }`. UI updates: "Identify 
 
 ### Step 5 — Route to identification agent
 
-Conductor routes audio to Identification agent. Trajectory step 3 logged. Pipeline: canonical format conversion (ffmpeg-service) → fingerprint → ACRCloud lookup → metadata enrichment.
+Conductor routes audio to Identification agent. Trajectory step 3 logged. Pipeline: canonical WAV
+made in the browser, checked through the audio converter interface (passthrough by default, ADR-061)
+→ fingerprint → ACRCloud lookup → metadata enrichment.
 
 ### Step 6 — Song identified
 

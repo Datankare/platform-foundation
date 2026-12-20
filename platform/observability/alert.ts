@@ -33,6 +33,11 @@ export interface Alert {
   readonly tags?: Record<string, string>;
   /** How many (default 1). */
   readonly count?: number;
+  /**
+   * Longer structured detail for the error report's context (not a tag: a tag value is cut at 200
+   * characters by Sentry). Same rule as tags: no secret, no personal address.
+   */
+  readonly extra?: Record<string, unknown>;
 }
 
 /** Raise `alert`: log it, count it, report it. Never throws. */
@@ -60,7 +65,10 @@ export function raiseAlert(alert: Alert): void {
       values: { count: alert.count ?? 1 },
       tags,
     });
-    obs.errors.captureMessage(`[${alert.name}] ${alert.message}`, "error", { tags });
+    obs.errors.captureMessage(`[${alert.name}] ${alert.message}`, "error", {
+      tags,
+      ...(alert.extra ? { extra: alert.extra } : {}),
+    });
   } catch {
     // Best effort.
   }

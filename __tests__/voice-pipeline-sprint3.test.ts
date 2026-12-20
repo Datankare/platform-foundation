@@ -10,7 +10,12 @@
  */
 
 import { VoicePipeline } from "@/platform/voice/pipeline";
-import { MockTTSProvider, MockSTTProvider } from "@/platform/voice/mock-voice";
+import {
+  MockTTSProvider,
+  MockSTTProvider,
+  MOCK_TRANSCRIPT,
+} from "@/platform/voice/mock-voice";
+import { genuineWav } from "./helpers/canonical-audio";
 import { MockTranslateProvider } from "@/platform/translation/mock-translate";
 import type {
   SafetyScreenFn,
@@ -122,17 +127,15 @@ describe("VoicePipeline — text input", () => {
 describe("VoicePipeline — audio input", () => {
   it("transcribes, translates, and synthesizes", async () => {
     const pipeline = createPipeline({ safetyScreen: safePasser });
-    const audio = Buffer.from("Hello world").toString("base64");
-
     const result = await pipeline.execute({
-      audioBase64: audio,
+      audio: genuineWav(2),
       targetLanguage: "fr",
       synthesize: true,
     });
 
     expect(result.success).toBe(true);
-    expect(result.transcript).toBe("Hello world");
-    expect(result.translation?.text).toBe("[MOCK:fr] Hello world");
+    expect(result.transcript).toBe(MOCK_TRANSCRIPT);
+    expect(result.translation?.text).toBe(`[MOCK:fr] ${MOCK_TRANSCRIPT}`);
     expect(result.tts?.audioContent).toBeTruthy();
 
     const sttStep = result.steps.find((s) => s.step === "stt");
@@ -530,10 +533,8 @@ describe("VoicePipeline — P11 Partial Failures", () => {
       .mockRejectedValue(new Error("STT service unavailable"));
 
     const pipeline = createPipeline({ stt: failingSTT });
-    const audio = Buffer.from("test").toString("base64");
-
     const result = await pipeline.execute({
-      audioBase64: audio,
+      audio: genuineWav(2),
       targetLanguage: "es",
     });
 
@@ -560,10 +561,8 @@ describe("VoicePipeline — P11 Partial Failures", () => {
     });
 
     const pipeline = createPipeline({ stt: emptySTT });
-    const audio = Buffer.from("silence").toString("base64");
-
     const result = await pipeline.execute({
-      audioBase64: audio,
+      audio: genuineWav(2),
       targetLanguage: "es",
     });
 

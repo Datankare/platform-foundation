@@ -34,6 +34,8 @@
     "/platform/modules/app-modules.ts",
     "/platform/modules/app-home.tsx",
     "/platform/modules/app-account.tsx",
+    "/platform/modules/app-audio-converters.ts",
+    "/app/page.tsx",
     "/app-screens.app.json",
     "/auth-screens.app.json",
     "/platform/modules/app-manifest.json",

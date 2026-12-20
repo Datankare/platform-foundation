@@ -349,10 +349,10 @@ export class HttpHealthProbe implements HealthProbe {
  * left running after the response is otherwise frozen with the function, and its "timeout" on
  * the next thaw is not the provider's.
  */
+const PENDING_KEY = Symbol.for("platform.observability.pending-probe-checks");
 function pendingChecks(): Set<Promise<unknown>> {
-  const key = "platform.observability.pending-probe-checks";
-  const g = globalThis as unknown as Record<string, Set<Promise<unknown>> | undefined>;
-  return (g[key] ??= new Set());
+  const g = globalThis as unknown as Record<symbol, Set<Promise<unknown>> | undefined>;
+  return (g[PENDING_KEY] ??= new Set());
 }
 
 /** Resolves when every paid check running now has settled (never rejects). */

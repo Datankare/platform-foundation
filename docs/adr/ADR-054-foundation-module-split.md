@@ -3,6 +3,11 @@
 Status: Accepted (2026-10-24, Sprint 7R close, platform-foundation v6.0.0). Proposed at the Sprint 7R entry gate (2026-10-21); implementation in §5. Decision maker: Raman Sud.
 Related: ADR-001 (platform/game separation), ADR-007 (monorepo structure), ADR-019/020 (voice, song identification), ADR-021 (social), ADR-027 (conformance kits), TASK-127, TASK-136. `platform/**`, `prompts/**`, `supabase/migrations/**`, `eslint.config.mjs`.
 
+> **Superseded in part by ADR-061 (2026-11-21, TASK-235).** The hosted ffmpeg-service converter and
+> the `mock` converter this record names are retired: audio is converted in the person's browser,
+> and every audio route goes through one interface whose default, `passthrough`, checks the
+> canonical WAV. The rest of this record stands.
+
 ---
 
 ## 1. Context

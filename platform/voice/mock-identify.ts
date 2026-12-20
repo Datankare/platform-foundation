@@ -20,7 +20,8 @@ import type {
   IdentifyResult,
   SongMatch,
 } from "./identify-types";
-import { IDENTIFY_INTENT } from "./identify-types";
+import { IDENTIFY_INTENT, MAX_CLIP_SECONDS } from "./identify-types";
+import { requireCanonicalWav } from "./canonical-wav";
 import { generateRequestId } from "@/lib/logger";
 
 // ── Default mock match ──────────────────────────────────────────────────
@@ -60,6 +61,8 @@ export class MockSongIdentifier implements SongIdentificationProvider {
   public forceNoMatch = false;
 
   async identify(request: IdentifyRequest): Promise<IdentifyResult> {
+    // The same boundary as the real provider: raw bytes or a look-alike throw TypeError.
+    const audio = requireCanonicalWav(request.audio);
     this.identifyCalls.push(request);
 
     if (this.errorToThrow) {
@@ -81,7 +84,7 @@ export class MockSongIdentifier implements SongIdentificationProvider {
       latencyMs: this.simulatedLatencyMs,
       provider: this.name,
       requestId,
-      clipDurationSeconds: request.durationSeconds,
+      clipDurationSeconds: Math.min(audio.seconds, MAX_CLIP_SECONDS),
       estimatedCostUsd: 0,
       intent: IDENTIFY_INTENT,
       trajectoryId: request.trajectoryId,

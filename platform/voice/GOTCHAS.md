@@ -22,13 +22,17 @@
 
 ## G-VOICE-002: ffmpeg not installed on local dev Macs by default
 
-**Date:** 2026-04-25 (TASK-026 rotation)
+**Date:** 2026-04-25 (TASK-026 rotation); updated 2026-11-21 (TASK-235)
 
-**What broke:** Local audio smoke testing blocked — `ffmpeg` not installed despite the deployed ffmpeg service (ECS Fargate at the time) being the production audio conversion service.
+**What broke:** Local audio smoke testing blocked — `ffmpeg` not installed on the developer's Mac.
 
-**The fix:** `brew install ffmpeg` — installs in ~2 min on Apple Silicon. Not a production dependency, but needed for local audio debugging, test fixture creation, and credential rotation smoke tests.
+**The fix:** `brew install ffmpeg` — installs in ~2 min on Apple Silicon. Not a production
+dependency: since TASK-235 the platform runs and distributes no ffmpeg build at all (audio is
+converted in the browser, ADR-061). It is needed only to make the encoder-made test fixtures again
+(`scripts/make-audio-fixtures.mjs`, `__tests__/fixtures/audio/README.md`).
 
-**Standing rule:** Any developer working on `platform/voice/` should have ffmpeg locally. Add to onboarding docs when they exist.
+**Standing rule:** a developer who changes the test audio fixtures needs ffmpeg locally; nothing
+else does.
 
 ---
 

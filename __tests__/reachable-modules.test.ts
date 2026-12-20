@@ -80,6 +80,17 @@ export const CONSUMER_ENTRIES: Readonly<
     "platform/auth/profile-screening.ts":
       "screens a profile update (audit D-11): the platform has no profile route; Playform's " +
       "app/api/profile/route.ts calls it",
+    "platform/voice/browser-audio.ts":
+      "converts a recording or a picked file to canonical WAV in the browser (TASK-234/235): " +
+      "Playform's hooks/useAudioRecorder.ts and hooks/useFileUpload.ts import it; the " +
+      "platform's home has no audio input (its browser gate loads it by URL)",
+    "platform/security/client-plain.ts":
+      "the boundary a registered server read crosses into a client component's props (SEC-016, " +
+      "ADR-057 §4a; TASK-235 R3): Playform's app/page.tsx passes its audio offer through it; the " +
+      "platform's home reads nothing at render (its serverReads register is empty)",
+    "platform/voice/browser-recorder.ts":
+      "records the microphone in the browser (TASK-234/235): Playform's " +
+      "hooks/useAudioRecorder.ts imports it; the platform's home has no audio input",
   },
 };
 
@@ -111,18 +122,6 @@ export const KNOWN_UNREACHED: Readonly<Record<string, Readonly<Record<string, st
       "platform/auth/app-json-columns.ts":
         "consumer-owned register read by __tests__/db/json-columns.db.test.ts (@guard): the " +
         "app's own jsonb columns (TASK-229)",
-      "platform/voice/canonical-wav.ts":
-        "shipped ahead of its callers (TASK-234): the browser audio module that 56f-2 wires " +
-        "into the recorder hook and the upload screen — this entry then fails until removed; " +
-        "read by __tests__/browser-audio-imports.test.ts",
-      "platform/voice/browser-audio.ts":
-        "shipped ahead of its callers (TASK-234): the browser audio module that 56f-2 wires " +
-        "into the recorder hook and the upload screen — this entry then fails until removed; " +
-        "read by __tests__/browser-audio-imports.test.ts",
-      "platform/voice/browser-recorder.ts":
-        "shipped ahead of its callers (TASK-234): the browser audio module that 56f-2 wires " +
-        "into the recorder hook and the upload screen — this entry then fails until removed; " +
-        "read by __tests__/browser-audio-imports.test.ts",
     },
     playform: {
       "platform/route-policy/app-route-policy.ts":
@@ -138,18 +137,6 @@ export const KNOWN_UNREACHED: Readonly<Record<string, Readonly<Record<string, st
       "platform/auth/app-json-columns.ts":
         "consumer-owned register read by __tests__/db/json-columns.db.test.ts (@guard): " +
         "Playform's own jsonb columns (TASK-229)",
-      "platform/voice/canonical-wav.ts":
-        "shipped ahead of its callers (TASK-234): the browser audio module that 56f-2 wires " +
-        "into the recorder hook and the upload screen — this entry then fails until removed; " +
-        "read by __tests__/browser-audio-imports.test.ts",
-      "platform/voice/browser-audio.ts":
-        "shipped ahead of its callers (TASK-234): the browser audio module that 56f-2 wires " +
-        "into the recorder hook and the upload screen — this entry then fails until removed; " +
-        "read by __tests__/browser-audio-imports.test.ts",
-      "platform/voice/browser-recorder.ts":
-        "shipped ahead of its callers (TASK-234): the browser audio module that 56f-2 wires " +
-        "into the recorder hook and the upload screen — this entry then fails until removed; " +
-        "read by __tests__/browser-audio-imports.test.ts",
     },
   };
 

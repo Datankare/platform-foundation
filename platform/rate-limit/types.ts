@@ -21,6 +21,22 @@ export interface RateLimitResult {
   resetAt: number;
   /** Retry-After value in seconds (0 if allowed) */
   retryAfterSeconds: number;
+  /**
+   * The unit this check counted, when it counted one and the caller asked for it
+   * (`{ refundable: true }`): an opaque handle that `refund` takes to give that unit back (TASK-235
+   * R5). Absent on a refusal and on a peek.
+   */
+  unit?: string;
+}
+
+/** How a check is made. */
+export interface RateLimitCheckOptions {
+  /**
+   * The caller may give the unit back (`refund`): the result carries the unit counted. A store that
+   * needs work to name its unit (the Postgres store: one more query in the same transaction) does
+   * it only when asked.
+   */
+  readonly refundable?: boolean;
 }
 
 /** Configuration for a rate limit rule */
@@ -59,7 +75,11 @@ export interface RateLimiter {
    * @param rule — The rate limit rule to apply
    * @returns Whether the request is allowed, with remaining quota info
    */
-  check(identifier: string, rule: RateLimitRule): Promise<RateLimitResult>;
+  check(
+    identifier: string,
+    rule: RateLimitRule,
+    options?: RateLimitCheckOptions
+  ): Promise<RateLimitResult>;
 
   /**
    * Check without consuming — peek at current usage.
@@ -70,6 +90,15 @@ export interface RateLimiter {
    * Reset rate limit for an identifier + rule combination.
    */
   reset(identifier: string, rule: RateLimitRule): Promise<void>;
+
+  /**
+   * Give back the one unit a check counted (TASK-235 R5): the unit `check` named in its result
+   * (`unit`), under the same identifier and rule. One atomic step in the store; it removes that
+   * unit and nothing else, so the count never goes below zero and a second refund of the same unit
+   * changes nothing. Resolves true when the unit was given back, false when it was no longer
+   * counted (already refunded, or out of the window).
+   */
+  refund(identifier: string, rule: RateLimitRule, unit: string): Promise<boolean>;
 }
 
 /**
