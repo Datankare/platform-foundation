@@ -32,6 +32,8 @@
  * @module platform/errors
  */
 
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+
 /** The deepest nesting a stored document may have (an object or array inside another counts 1). */
 export const STORED_JSON_MAX_DEPTH = 64;
 
@@ -142,6 +144,10 @@ const NUMBER_RANGE_WORDS = { min: "1e-18", max: "1e21" } as const;
 
 /** A document refused at a write boundary; carries its coded error (ADR-051). */
 export class JsonLimitError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.errors.JsonLimitError.v1");
+  }
+
   readonly code: JsonLimitCode;
   /**
    * The refusal's values, as the response's params carry them: the limit for depth and size; for
@@ -549,14 +555,12 @@ export function fromStoredKept(stored: unknown): unknown {
   return isKeptWrapper(stored) ? stored._kept : stored;
 }
 
-/** Whether `err` is a stored-JSON refusal (also across bundled module copies). */
+/**
+ * Whether `err` is a stored-JSON refusal, also one from another bundled copy of this module: the
+ * class is recognised across copies (TASK-240, ADR-062), so a look-alike with the name is not one.
+ */
 export function isJsonLimitError(err: unknown): err is JsonLimitError {
-  return (
-    err instanceof JsonLimitError ||
-    (err instanceof Error &&
-      err.name === "JsonLimitError" &&
-      (JSON_LIMIT_CODES as readonly unknown[]).includes((err as { code?: unknown }).code))
-  );
+  return err instanceof JsonLimitError;
 }
 
 /** The UTF-8 size of `value` as JSON text (0 for undefined). */

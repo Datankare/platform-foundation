@@ -18,6 +18,7 @@
  */
 
 import type { AIStreamChunk } from "./types";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** Is this text safe to show? Throwing counts as "no". */
 export type OutputScreen = (text: string) => Promise<boolean>;
@@ -45,6 +46,10 @@ export interface ScreenStreamOptions {
 
 /** The source ended without a final (`done`) chunk: the answer is incomplete. */
 export class IncompleteStreamError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.ai.IncompleteStreamError.v1");
+  }
+
   constructor() {
     super("The model stream ended without a final chunk");
     this.name = "IncompleteStreamError";

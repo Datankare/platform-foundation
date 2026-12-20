@@ -4,7 +4,9 @@
  * The permissions cache is per instance: a demotion took up to its 60-second lifetime to take
  * effect on the other instances. An invalidation is now also a stamp in the shared cache, and an
  * entry older than a stamp is not served. Two copies of the module stand for two instances (each
- * has its own entries; the shared cache is one, as Upstash is).
+ * has its own entries; the shared cache is one, as Upstash is). Within one process every module
+ * copy shares one entry map (ADR-032's registry, TASK-240 R2), so each instance here starts from an
+ * empty registry slot, as another process would.
  */
 
 const mockResolve = jest.fn();
@@ -16,11 +18,13 @@ jest.mock("@/lib/logger", () => ({
 }));
 
 import { getCache, resetCache } from "@/platform/cache";
+import { resetSingleton } from "@/platform/kernel/singleton";
 
 type CacheModule = typeof import("@/platform/auth/permissions-cache");
 
-/** A fresh copy of the module: another instance, with its own entries. */
+/** A fresh copy of the module in a fresh registry slot: another instance, with its own entries. */
 function instance(): CacheModule {
+  resetSingleton("platform.auth.permissions-cache");
   let mod = undefined as CacheModule | undefined;
   jest.isolateModules(() => {
     mod = jest.requireActual<CacheModule>("@/platform/auth/permissions-cache");

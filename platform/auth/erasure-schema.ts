@@ -32,6 +32,8 @@ import type { Tx } from "@/platform/data";
 import { withPlatformTx, hasDatabase } from "@/platform/data";
 import type { HealthCheckResult, HealthProbe } from "@/platform/observability/types";
 import { raiseAlert } from "@/platform/observability/alert";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 /** The migrations that put the bound and the erasure's functions in place, in order. */
 export const JSON_BOUND_MIGRATIONS = [
@@ -53,6 +55,10 @@ export const ERASURE_SCHEMA_MISSING = `the erasure's functions are not as migrat
 
 /** The erasure was asked of a database whose rewrite functions are not 074's. */
 export class ErasureSchemaMissing extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.ErasureSchemaMissing.v1");
+  }
+
   /** What is wrong, by name (never content). */
   readonly missing: readonly string[];
   constructor(missing: readonly string[] = []) {
@@ -124,11 +130,14 @@ export async function missingJsonBound(tx: Tx): Promise<string[]> {
 
 /** At most one alert per this many ms per process for refused erasures. */
 export const ERASURE_SCHEMA_ALERT_EVERY_MS = 10 * 60 * 1000;
-let lastAlert = Number.NEGATIVE_INFINITY;
+/** When a refusal was last alerted: one time per process (ADR-032's registry, TASK-240 R2). */
+const lastAlert = getSingleton("platform.auth.erasure-schema.lastAlert", () => ({
+  at: Number.NEGATIVE_INFINITY,
+}));
 
 /** Tests: forget when the last refusal was alerted. */
 export function resetErasureSchemaAlert(): void {
-  lastAlert = Number.NEGATIVE_INFINITY;
+  lastAlert.at = Number.NEGATIVE_INFINITY;
 }
 
 /**
@@ -140,8 +149,8 @@ export function alertErasureSchemaMissing(
   missing: readonly string[]
 ): void {
   const now = Date.now();
-  if (now - lastAlert < ERASURE_SCHEMA_ALERT_EVERY_MS) return;
-  lastAlert = now;
+  if (now - lastAlert.at < ERASURE_SCHEMA_ALERT_EVERY_MS) return;
+  lastAlert.at = now;
   raiseAlert({
     name: "gdpr.erasure_schema_missing",
     message: `${what} refused: ${ERASURE_SCHEMA_MISSING}. Missing: ${missing.slice(0, 10).join("; ")}${missing.length > 10 ? `; and ${missing.length - 10} more` : ""}.`,

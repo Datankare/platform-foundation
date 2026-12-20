@@ -182,9 +182,17 @@ describe("(R3, R2-B M2) deadlinePassed: what counts as the route's deadline pass
     expect(
       deadlinePassed(new FetchTimeoutError("Request timed out after 10000ms: x"), open)
     ).toBe(true);
-    // Also one from another bundled copy (by name).
-    const other = Object.assign(new Error("late"), { name: "FetchTimeoutError" });
-    expect(deadlinePassed(other, open)).toBe(true);
+    // Also one from another bundled copy (the class's mark, TASK-240) — and never a look-alike.
+    let copy: typeof import("@/lib/fetchWithTimeout") | undefined;
+    jest.isolateModules(() => {
+      copy = jest.requireActual<typeof import("@/lib/fetchWithTimeout")>(
+        "@/lib/fetchWithTimeout"
+      );
+    });
+    expect(copy!.FetchTimeoutError).not.toBe(FetchTimeoutError);
+    expect(deadlinePassed(new copy!.FetchTimeoutError("late"), open)).toBe(true);
+    const lookAlike = Object.assign(new Error("late"), { name: "FetchTimeoutError" });
+    expect(deadlinePassed(lookAlike, open)).toBe(false);
   });
 });
 

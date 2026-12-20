@@ -15,6 +15,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DEFAULT_TENANT_ID, isTenantId } from "@/platform/providers/environment-contract";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 export { DEFAULT_TENANT_ID, isTenantId };
 
@@ -26,6 +27,10 @@ export interface TenantContext {
 }
 
 export class TenantContextError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.tenancy.TenantContextError.v1");
+  }
+
   readonly code = "tenant.context_missing";
   constructor(
     message = "No tenant context: this work ran outside a verified request or job"

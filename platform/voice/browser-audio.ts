@@ -48,6 +48,7 @@ import {
   samplesIn,
   type CanonicalWav,
 } from "@/platform/voice/canonical-wav";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** The complete list of conversion failures. */
 export type BrowserAudioCode =
@@ -70,6 +71,10 @@ export type BrowserAudioStage =
   "input" | "container" | "probe" | "context" | "read" | "decode" | "length" | "encode";
 
 export class BrowserAudioError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.voice.BrowserAudioError.v1");
+  }
+
   readonly code: BrowserAudioCode;
   readonly stage: BrowserAudioStage;
   constructor(code: BrowserAudioCode, stage: BrowserAudioStage, cause?: unknown) {

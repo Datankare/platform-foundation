@@ -732,6 +732,67 @@ describe("withFloorOrder: the floor's lock before row locks (R4-A L-3, R4-B L-2)
   });
 });
 
+describe("withFloorOrder across module copies (TASK-240 R2, REVIEW-A L2)", () => {
+  type FloorModule = typeof import("@/platform/admin/erasure-approvers");
+  const copyOf = (): FloorModule => {
+    let m = {} as FloorModule;
+    jest.isolateModules(() => {
+      m = require("@/platform/admin/erasure-approvers") as FloorModule;
+    });
+    return m;
+  };
+
+  it("copy B's guard, run inside copy A's withFloorOrder, knows it is inside: rows let go, lock first, run again", async () => {
+    const A = copyOf();
+    const B = copyOf();
+    expect(B.keepApproverFloor).not.toBe(A.keepApproverFloor);
+    const { tx, sent } = scripted([], [], {
+      reads: [[person("a")], [person("a"), person("b"), person("c")]],
+    });
+    let runs = 0;
+    await A.withFloorOrder(tx as never, ["b"], "tenant", async () => {
+      runs++;
+      sent.push("row lock");
+      await B.keepApproverFloor(
+        tx as never,
+        { affected: ["b"], how: "changes" },
+        async () => {
+          sent.push("write");
+        }
+      );
+    });
+    // BECAUSE: with one AsyncLocalStorage per copy, copy B read no store, took the floor's lock
+    // after the row lock and ran once — the lock order withFloorOrder exists to prevent.
+    expect(runs).toBe(2);
+    const rolledBack = sent.indexOf("rollback to savepoint approver_floor_order");
+    expect(rolledBack).toBeGreaterThan(-1);
+    const lock = sent.indexOf(`lock erasure_approvers:${T1.toLowerCase()}`, rolledBack);
+    expect(lock).toBeGreaterThan(rolledBack);
+    expect(lock).toBeLessThan(sent.lastIndexOf("row lock"));
+  });
+
+  it("[hostile] outside any withFloorOrder, copy B's guard does not think it is inside", async () => {
+    const A = copyOf();
+    const B = copyOf();
+    await A.withFloorOrder(
+      scripted([person("a")]).tx as never,
+      ["a"],
+      "tenant",
+      async () => undefined
+    );
+    const { tx, sent } = scripted([person("a"), person("b"), person("c")]);
+    await B.keepApproverFloor(
+      tx as never,
+      { affected: ["b"], how: "changes" },
+      async () => {
+        sent.push("write");
+      }
+    );
+    expect(sent).toContain("write");
+    expect(sent.join("\n")).not.toMatch(/savepoint approver_floor_order/);
+  });
+});
+
 describe("the floor's chaos suite says what it asserts (review R9-B Nit-6)", () => {
   it("after every round, A and D — not every workspace — count two or more; A has exactly two of its own", () => {
     const { readFileSync } = jest.requireActual<typeof import("node:fs")>("node:fs");

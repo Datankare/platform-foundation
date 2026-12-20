@@ -12,10 +12,13 @@
  * text), and `externalFailure` (platform/observability/external-failure.ts) records it — a metric
  * for every failure, an alert for the ones a person must fix (ALERTING_REASONS).
  *
- * Dependency-free on purpose: the error path must not depend on anything that can fail.
+ * Dependency-free on purpose: the error path must not depend on anything that can fail. Its one
+ * import, the kernel's identity mark (TASK-240), imports nothing itself.
  *
  * @module platform/errors
  */
+
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** Why an external call failed. */
 export type ExternalFailureReason =
@@ -91,6 +94,10 @@ export function classifyHttpFailure(
 }
 
 export class ExternalServiceError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.errors.ExternalServiceError.v1");
+  }
+
   /** The service, as an id: "anthropic", "google-tts", "acrcloud", "cognito", "upstash"… */
   readonly service: string;
   readonly reason: ExternalFailureReason;
@@ -121,11 +128,9 @@ export class ExternalServiceError extends Error {
 
 /**
  * Whether `err` is an ExternalServiceError — also one from another bundled copy of this module
- * (Next.js can load one per route bundle, ADR-032), where `instanceof` is false.
+ * (Next.js can load one per route bundle, ADR-032): the class is recognised across copies
+ * (TASK-240, ADR-062), so a look-alike with the name and shape is not one.
  */
 export function isExternalServiceError(err: unknown): err is ExternalServiceError {
-  if (err instanceof ExternalServiceError) return true;
-  if (!(err instanceof Error) || err.name !== "ExternalServiceError") return false;
-  const e = err as { service?: unknown; reason?: unknown };
-  return typeof e.service === "string" && typeof e.reason === "string";
+  return err instanceof ExternalServiceError;
 }

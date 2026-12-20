@@ -26,7 +26,7 @@
 
 import { NextRequest } from "next/server";
 import { getOrchestrator } from "@/platform/ai/orchestrator";
-import { isAIRefusalError } from "@/platform/ai/provider";
+import { AIProviderError, isAIRefusalError } from "@/platform/ai/provider";
 import { STREAM_FEATURE, validateStreamRequest } from "@/platform/ai/stream-policy";
 import { requireActorWithStatus } from "@/platform/auth/actor-guard";
 import {
@@ -68,11 +68,8 @@ export const runtime = "nodejs";
 /** A failure of the provider's (transient), or a stream that ended before its final chunk. */
 function isTransientStreamFailure(err: unknown): boolean {
   if (err instanceof IncompleteStreamError) return true;
-  return (
-    err instanceof Error &&
-    err.name === "AIProviderError" &&
-    (err as { kind?: unknown }).kind === "transient"
-  );
+  // Recognised across module copies (TASK-240, ADR-062): the provider is installed at boot.
+  return err instanceof AIProviderError && err.kind === "transient";
 }
 
 /** A server-sent event stream, not one JSON body. */

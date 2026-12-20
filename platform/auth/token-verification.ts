@@ -61,6 +61,7 @@ import {
 } from "@/platform/observability/caught-error";
 import type { TokenPayload } from "@/platform/auth/types";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** How a route verifies a token. */
 export interface VerifyOptions {
@@ -73,6 +74,13 @@ export interface VerifyOptions {
 
 /** The identity provider could not answer, and no remembered verification may stand in. */
 export class TokenVerificationUnavailableError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.auth.TokenVerificationUnavailableError.v1"
+    );
+  }
+
   constructor(readonly reason: string) {
     super(`token verification unavailable: ${reason}`);
     this.name = "TokenVerificationUnavailableError";

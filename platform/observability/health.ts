@@ -17,9 +17,22 @@ import { logger } from "@/lib/logger";
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { hasDatabase, withPlatformTx } from "@/platform/data";
 import { PROBE_FAILED, logCaught } from "@/platform/observability/caught-error";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
-/** The database probe's own timeout: its detail says so, in this module's words. */
-class DatabaseProbeTimeout extends Error {
+/**
+ * The database probe's own timeout: its detail says so, in this module's words.
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class DatabaseProbeTimeout extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.observability.DatabaseProbeTimeout.v1"
+    );
+  }
+
   constructor(readonly timeoutMs: number) {
     super(`Database did not answer within ${timeoutMs}ms`);
   }

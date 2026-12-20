@@ -43,9 +43,29 @@ describe("Tool Registry", () => {
       expect(hasTool("test-tool")).toBe(true);
     });
 
-    it("throws on duplicate registration", () => {
+    it("takes the same declaration under a held id as registered, keeping the first (ADR-062 D6)", () => {
+      const first = makeTool();
+      registerTool(first);
+      expect(() =>
+        registerTool(makeTool({ execute: async () => ({ ok: false }) }))
+      ).not.toThrow();
+      expect(getTool("test-tool")).toBe(first);
+      expect(listTools()).toEqual(["test-tool"]);
+    });
+
+    it("throws on a different declaration under a held id, naming the rule", () => {
       registerTool(makeTool());
-      expect(() => registerTool(makeTool())).toThrow(/already registered/);
+      expect(() => registerTool(makeTool({ description: "Another tool" }))).toThrow(
+        "Tool test-tool registered twice with different definitions: register tools at boot, " +
+          "not at module load (ADR-062 D6)"
+      );
+      expect(() => registerTool(makeTool({ effects: ["stateWrite"] }))).toThrow(
+        /ADR-062 D6/
+      );
+      // [hostile] a handler the first declaration lacks (its undo) is a different declaration.
+      expect(() => registerTool(makeTool({ compensate: async () => ({}) }))).toThrow(
+        /ADR-062 D6/
+      );
     });
   });
 

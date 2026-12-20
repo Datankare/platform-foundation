@@ -48,6 +48,7 @@ import { logger } from "@/lib/logger";
 import { WRITE_FAILED } from "@/platform/observability/caught-error";
 import { randomUUID } from "node:crypto";
 import { sameId } from "@/platform/auth/same-id";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 interface CacheEntry {
   /** The subject, so invalidation can find every tenant's entry for it. */
@@ -62,7 +63,14 @@ interface CacheEntry {
 const DEFAULT_TTL_MS = 60_000; // 60 seconds
 const MAX_ENTRIES = 10_000;
 
-const cache = new Map<string, CacheEntry>();
+/**
+ * The cache (one per process, ADR-032's registry, TASK-240 R2: instrumentation's module copy and
+ * the routes' share it): an invalidation by one copy is every copy's.
+ */
+const cache = getSingleton(
+  "platform.auth.permissions-cache",
+  () => new Map<string, CacheEntry>()
+);
 
 /** The cache key: the current tenant's partition and the subject (NUL never occurs in either). */
 function keyFor(cognitoSub: string): string {

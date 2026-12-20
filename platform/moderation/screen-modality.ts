@@ -14,6 +14,7 @@ import { shown, type ShownText } from "@/platform/errors/shown-text";
 import type { ModerationAction, ScreeningDirection } from "./types";
 import { logCaught } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 /** Light content descriptor the seam screens — modality + declared MIME + base64 bytes. */
 export interface ModalityContent {
@@ -102,18 +103,33 @@ const DEFAULT_CLASSIFIERS: ModalityClassifiers = {
   baseline: unconfiguredAxis("baseline"),
 };
 
+/**
+ * The process's classifiers (ADR-032's registry, TASK-240 R2): an app sets them at boot, in
+ * instrumentation's module copy, and the routes screen with theirs — a module-level variable held
+ * them for the boot copy only, and every route withheld every item. Whether they are configured is
+ * a flag, not a comparison with this copy's default object (another copy's default is another
+ * object).
+ */
+const classifierSeam = (): { current: ModalityClassifiers; configured: boolean } =>
+  getSingleton("platform.moderation.screen-modality.classifiers", () => ({
+    current: DEFAULT_CLASSIFIERS,
+    configured: false,
+  }));
+
 /** Whether real classifiers have been set (false: every item is withheld). */
 export function modalityClassifiersConfigured(): boolean {
-  return classifiers !== DEFAULT_CLASSIFIERS;
+  return classifierSeam().configured;
 }
-
-let classifiers: ModalityClassifiers = DEFAULT_CLASSIFIERS;
 
 export function setModalityClassifiers(c: ModalityClassifiers): void {
-  classifiers = c;
+  const seam = classifierSeam();
+  seam.current = c;
+  seam.configured = c !== DEFAULT_CLASSIFIERS;
 }
 export function resetModalityClassifiers(): void {
-  classifiers = DEFAULT_CLASSIFIERS;
+  const seam = classifierSeam();
+  seam.current = DEFAULT_CLASSIFIERS;
+  seam.configured = false;
 }
 
 /**
@@ -126,6 +142,7 @@ export async function screenModality(
   _options: ModalityScreeningOptions
 ): Promise<ModalityScreenResult> {
   try {
+    const classifiers = classifierSeam().current;
     // ADR-046 D4: hard-refuse invariants, above the tier system, non-configurable.
     if (await classifiers.hardRefuse(content)) {
       return {

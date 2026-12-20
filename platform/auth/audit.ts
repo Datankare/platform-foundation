@@ -32,6 +32,7 @@ import { ExportTooLargeError } from "@/platform/auth/user-data";
 import { logger } from "@/lib/logger";
 import { AUDIT_ACTIONS, type AuditAction } from "@/platform/auth/audit-actions";
 import { sanitizeAuditDetails } from "@/platform/auth/audit-details";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -54,6 +55,10 @@ export interface AuditEntry {
 
 /** An audit record could not be written, so the action it records must not proceed. */
 export class AuditWriteError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.AuditWriteError.v1");
+  }
+
   constructor(
     readonly action: AuditAction,
     cause: string

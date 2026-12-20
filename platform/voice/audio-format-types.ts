@@ -17,6 +17,7 @@
  */
 
 import type { AudioLimits, CanonicalWav } from "./canonical-wav";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** The formats an implementation may be asked to take (CA-25). */
 export type SourceAudioFormat = "wav" | "webm" | "ogg" | "mp4" | "mp3" | "flac";
@@ -97,6 +98,10 @@ export const AUDIO_CONVERSION_ERROR_CODES: readonly AudioConversionErrorCode[] =
 
 /** The only error `convert` may throw; the registry wraps anything else as `misconfigured`. */
 export class AudioConversionError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.voice.AudioConversionError.v1");
+  }
+
   readonly code: AudioConversionErrorCode;
   /** Seconds to wait before retrying, when the implementation knows (unavailable/timeout). */
   readonly retryAfterSeconds: number | undefined;

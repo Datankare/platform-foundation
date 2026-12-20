@@ -17,8 +17,14 @@
  * @module platform/cache
  */
 
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+
 /** A VALKEY_URL the platform will not use; `code` names it for the boot report. */
 export class ValkeyUrlError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.cache.ValkeyUrlError.v1");
+  }
+
   readonly code = "config.valkey_url_invalid";
   /** The violation, in this module's words (never the URL's secret parts): safe to show (R-77). */
   readonly violation: string;

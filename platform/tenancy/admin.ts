@@ -305,7 +305,10 @@ async function tenantById(tenantId: string): Promise<TenantRecord | null> {
 
 /**
  * A state change made here in SQL (so it shares a transaction with what it depends on) is seen
- * at once by this instance's directory cache, as one made through the directory is.
+ * at once by this instance's directory cache, as one made through the directory is. The directory
+ * is the one boot installed (ADR-032's registry), so `instanceof` must hold across module copies:
+ * before TASK-240 it was false in a route's copy, nothing was cleared, and a moved domain resolved
+ * to its old tenant for up to the cache's 30 s (TASK-240 R2, REVIEW-A M1; ADR-062).
  */
 function directoryChanged(): void {
   const directory = getTenantDirectory();

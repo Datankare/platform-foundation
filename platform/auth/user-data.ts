@@ -50,6 +50,7 @@ import { AUDIT_TEXT_KEYS } from "@/platform/auth/audit-details";
 import { PURGE_REASONS } from "@/platform/gdpr/types";
 import { NOTE_ERASED, NOTE_ONLY } from "@/platform/errors/recorded-text";
 import { requireErasureFunctions } from "@/platform/auth/erasure-schema";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /**
  * The schema's free-text keys as a SQL text array (TASK-194 rebase, I-1): built from
@@ -1907,6 +1908,10 @@ export const EXPORT_MAX_ROWS = 100_000;
 
 /** The export would hold more than EXPORT_MAX_ROWS rows: it is not given (never truncated). */
 export class ExportTooLargeError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.ExportTooLargeError.v1");
+  }
+
   constructor(readonly limit: number) {
     super(`export.too_large: the export holds more than ${limit} rows`);
     this.name = "ExportTooLargeError";

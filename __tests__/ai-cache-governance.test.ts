@@ -345,8 +345,28 @@ describe("a refusal is billed: its usage reaches the failure metrics (TASK-186 r
 });
 
 describe("isAIRefusalError", () => {
-  it("accepts an AIRefusalError from another bundled copy of the module (ADR-032)", () => {
-    // A class of the same shape, as a second bundle's copy of provider.ts would define it.
+  it("accepts an AIRefusalError from another bundled copy of the module (ADR-032, TASK-240)", () => {
+    // A second copy of provider.ts, as a second bundle loads it: its class is recognised (the
+    // mark).
+    let other: typeof import("@/platform/ai/provider") | undefined;
+    jest.isolateModules(() => {
+      other = jest.requireActual<typeof import("@/platform/ai/provider")>(
+        "@/platform/ai/provider"
+      );
+    });
+    const foreign = new other!.AIRefusalError({ inputTokens: 7, outputTokens: 1 });
+    expect(other!.AIRefusalError).not.toBe(AIRefusalError);
+    expect(foreign instanceof AIRefusalError).toBe(true);
+    expect(isAIRefusalError(foreign)).toBe(true);
+    expect(refusalUsage(foreign)).toEqual({
+      inputTokens: 7,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it("[hostile] a class of the same name and shape that is not provider.ts's is no refusal (TASK-240)", () => {
     class ForeignProviderError extends Error {
       constructor(
         message: string,
@@ -362,15 +382,8 @@ describe("isAIRefusalError", () => {
         this.name = "AIRefusalError";
       }
     }
-    const foreign = new ForeignRefusal();
-    expect(foreign instanceof AIRefusalError).toBe(false);
-    expect(isAIRefusalError(foreign)).toBe(true);
-    expect(refusalUsage(foreign)).toEqual({
-      inputTokens: 7,
-      outputTokens: 1,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-    });
+    expect(isAIRefusalError(new ForeignRefusal())).toBe(false);
+    expect(refusalUsage(new ForeignRefusal())).toBeUndefined();
   });
 
   it("refuses look-alikes: another name, another kind, a plain object", () => {

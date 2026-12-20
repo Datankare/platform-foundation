@@ -131,4 +131,27 @@ silence still needs something outside the process (TASK-076). Neither is code.
 
 ---
 
-_Last updated: August 11, 2026 (Phase 5 Sprint 3a — accepted, proven against a live build)_
+## Amendment (TASK-240, 2026-12-19) — one identity per class, too
+
+The same duplication gives each copy its own classes, which this record did not address: an error
+thrown by a provider `initProviders()` installed is the boot copy's class, and a route's
+`instanceof` with its own copy's class is false (a WAV with an 8 kHz header answered 500 on
+playform-dev). ADR-062 decides it: `recogniseAcrossCopies` in each checked class's static block,
+`brandAcrossCopies` for private brands, and object-keyed state in this registry.
+
+**R2 (2026-12-20): every module state a second copy would split.** This record moved the provider
+registry; it left other module state per copy. Fix round R2 of TASK-240 found the same defect in
+it: registries filled at boot and read by routes (GDPR deletion and data export — a consumer's
+module registered at boot was neither erased nor exported by the account routes — external erasure,
+agent tools), seams set at boot (provenance's detector, image generation's risk policy, the modality
+classifiers), caches a route must clear (permissions, platform config; the tenant directory's by its
+class mark, ADR-062 D1), counters and once-per-process alerts, and `withFloorOrder`'s
+AsyncLocalStorage. Each but the tenant directory's cache is now held by `getSingleton` (ADR-062 D6);
+the guard lists the module state that stays per copy, with its reason. A registry held this way
+takes each registration idempotently, by its key (R3, ADR-062 D6).
+
+---
+
+_Last updated: December 20, 2026 (TASK-240 R2 — amendment: module state, ADR-062 D6)_
+
+_Previously updated: August 11, 2026 (Phase 5 Sprint 3a — accepted, proven against a live build)_

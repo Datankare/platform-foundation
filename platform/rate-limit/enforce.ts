@@ -42,16 +42,31 @@ import { apiError } from "@/platform/errors";
 import { logger } from "@/lib/logger";
 import { getRateLimiter } from "./factory";
 import { getClientBucket } from "./client-ip";
+import { getSingleton } from "@/platform/kernel/singleton";
 import { ensureRequestTenant, TENANCY_REFUSAL_CODES } from "@/platform/tenancy/request";
 import type { RateLimitRule } from "./types";
 import type { ErrorCode } from "@/platform/errors/registry";
 
-/** The give-back of each bound charge: set only by enforceRateLimit, when it counts the unit. */
-const chargeRefunds = new WeakMap<RateLimitCharge, () => Promise<boolean>>();
-/** Every charge a check was started with, allowed or not (R6, review R5-B N1): one check each. */
-const usedCharges = new WeakSet<RateLimitCharge>();
-/** Charges whose check did not answer within its bound (R6, review R5-B M1). */
-const abandonedCharges = new WeakSet<RateLimitCharge>();
+/**
+ * What the process knows of each charge, one set for every copy of this file (ADR-032, TASK-240): a
+ * charge made by one copy and checked by another sees the same state, so it is counted, abandoned
+ * and given back once whichever copy's code holds it.
+ */
+interface ChargeState {
+  /** The give-back of each bound charge: set only by enforceRateLimit, when it counts the unit. */
+  readonly refunds: WeakMap<RateLimitCharge, () => Promise<boolean>>;
+  /** Every charge a check was started with, allowed or not (R6, review R5-B N1): one check each. */
+  readonly used: WeakSet<RateLimitCharge>;
+  /** Charges whose check did not answer within its bound (R6, review R5-B M1). */
+  readonly abandoned: WeakSet<RateLimitCharge>;
+}
+const CHARGE_STATE_KEY = "platform.rate-limit.chargeState";
+const chargeState = (): ChargeState =>
+  getSingleton<ChargeState>(CHARGE_STATE_KEY, () => ({
+    refunds: new WeakMap(),
+    used: new WeakSet(),
+    abandoned: new WeakSet(),
+  }));
 
 /** How a charge is made. */
 export interface RateLimitChargeOptions {
@@ -88,12 +103,12 @@ export class RateLimitCharge {
 
   /** The check did not answer within `checkWithinMs`: nothing may be sent for this request. */
   get abandoned(): boolean {
-    return abandonedCharges.has(this);
+    return chargeState().abandoned.has(this);
   }
 
   /** Whether a unit is counted against this charge and not yet given back. */
   get counted(): boolean {
-    return chargeRefunds.has(this) && !this.#refunded;
+    return chargeState().refunds.has(this) && !this.#refunded;
   }
 
   /**
@@ -102,7 +117,7 @@ export class RateLimitCharge {
    * still be counted, and is not refunded again.
    */
   async refund(): Promise<boolean> {
-    const give = chargeRefunds.get(this);
+    const give = chargeState().refunds.get(this);
     if (!give || this.#refunded) return false;
     this.#refunded = true;
     return give();
@@ -168,10 +183,10 @@ export async function enforceRateLimit(
 ): Promise<NextResponse | null> {
   if (charge) {
     // One check per charge, whatever its answer was (R6, review R5-B N1).
-    if (usedCharges.has(charge)) {
+    if (chargeState().used.has(charge)) {
       throw new Error("enforceRateLimit: a RateLimitCharge is for one check");
     }
-    usedCharges.add(charge);
+    chargeState().used.add(charge);
   }
   const route = request.nextUrl?.pathname;
   const by = charge?.checkBy;
@@ -181,7 +196,7 @@ export async function enforceRateLimit(
     const left = Math.floor(by - performance.now());
     if (left <= 0) {
       // No time left to count in: nothing is counted, and nothing may be sent.
-      abandonedCharges.add(charge);
+      chargeState().abandoned.add(charge);
       return null;
     }
     const counting = count(request, rule, subject, true);
@@ -213,7 +228,7 @@ export async function enforceRateLimit(
   if (result.allowed) {
     if (charge) {
       const unit = result.unit;
-      chargeRefunds.set(charge, () =>
+      chargeState().refunds.set(charge, () =>
         unit === undefined
           ? Promise.reject(
               new Error(`rate limiter ${limiter.name} named no unit to refund`)
@@ -267,7 +282,7 @@ function abandonCharge(
   counting: Promise<Counted>,
   route: string | undefined
 ): void {
-  abandonedCharges.add(charge);
+  chargeState().abandoned.add(charge);
   logger.warn("Rate limit check did not answer in time — the request is not sent", {
     route,
   });

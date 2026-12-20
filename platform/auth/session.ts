@@ -343,9 +343,10 @@ function unavailable(
 const renewing = new Map<string, Promise<"renewed" | "refused" | "unavailable">>();
 
 /**
- * Renew a session's access token from its refresh token. Calls on one instance for one session
- * share one exchange; across instances each stores its result only when the token version is
- * still the one it read (the other's renewal is then used instead).
+ * Renew a session's access token from its refresh token. Calls through one module copy for one
+ * session share one exchange; any other — another copy of this module in the process (ADR-062), or
+ * another instance — stores its result only when the token version is still the one it read (the
+ * other's renewal is then used instead).
  */
 async function renew(
   record: SessionRecord

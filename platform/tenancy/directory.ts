@@ -19,6 +19,7 @@ import { logger } from "@/lib/logger";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
 import { DEFAULT_TENANT_ID, isTenantId } from "@/platform/providers/environment-contract";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 export type TenantStatus = "active" | "suspended" | "deleted";
 
@@ -91,6 +92,13 @@ export const TENANT_CONFLICT_REASON: Readonly<
   "tenant.domain_taken": "domain_taken",
 };
 export class TenantDirectoryConflictError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.tenancy.TenantDirectoryConflictError.v1"
+    );
+  }
+
   readonly code: "tenant.exists" | "tenant.slug_taken" | "tenant.domain_taken";
   constructor(code: TenantDirectoryConflictError["code"], message: string) {
     super(message);
@@ -99,30 +107,17 @@ export class TenantDirectoryConflictError extends Error {
   }
 }
 
-const CONFLICT_CODES = new Set([
-  "tenant.exists",
-  "tenant.slug_taken",
-  "tenant.domain_taken",
-]);
-
 /**
- * Whether `err` is a directory conflict — by its name and code, not `instanceof` (TASK-206): in a
- * production build the directory boot installed (instrumentation's bundle) and the route that
- * catches its error load this module separately, so the class differs and an address already
- * mapped answered 500 instead of tenant.conflict.
+ * Whether `err` is a directory conflict. TASK-206 found the class differing between the directory
+ * boot installed (instrumentation's bundle) and the route that catches its error — an address
+ * already mapped answered 500 instead of tenant.conflict — and read the error by its name and code.
+ * The class is now recognised across module copies (TASK-240, ADR-062), so this is `instanceof`: a
+ * look-alike with the name and a conflict code is not a conflict.
  */
 export function isTenantDirectoryConflict(
   err: unknown
 ): err is TenantDirectoryConflictError {
-  if (err instanceof TenantDirectoryConflictError) return true;
-  const e = err as { name?: unknown; code?: unknown } | null;
-  return (
-    !!e &&
-    typeof e === "object" &&
-    e.name === "TenantDirectoryConflictError" &&
-    typeof e.code === "string" &&
-    CONFLICT_CODES.has(e.code)
-  );
+  return err instanceof TenantDirectoryConflictError;
 }
 
 // ── Validation shared by every implementation ─────────────────────────
@@ -348,6 +343,10 @@ interface HostSnapshot {
  * generation: a read that started before it never stores its (possibly older) answer.
  */
 export class CachedTenantDirectory implements TenantDirectory {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.tenancy.CachedTenantDirectory.v1");
+  }
+
   private readonly byId = new Map<string, { at: number; value: TenantRecord | null }>();
   private generation = 0;
   private snapshot: HostSnapshot | undefined;

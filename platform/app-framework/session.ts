@@ -42,14 +42,30 @@ import { sameId } from "@/platform/auth/same-id";
 import { assertWithinDatabaseBound } from "@/platform/errors/json-limits";
 import { assertDistinctParticipants, initTurnState } from "./turn";
 import { logger } from "@/lib/logger";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // ── Event subscribers (D8) ────────────────────────────────────────────
 
-const subscribers: SessionEventSubscriber[] = [];
+/**
+ * The subscribers (one per process, ADR-032's registry, TASK-240 R2: instrumentation's module copy
+ * and the routes' share it).
+ */
+const subscribers: SessionEventSubscriber[] = getSingleton(
+  "platform.app-framework.session.subscribers",
+  (): SessionEventSubscriber[] => []
+);
 
-/** Subscribe to the session event stream. Returns an unsubscribe function (D8). */
+/**
+ * Subscribe to the session event stream. Returns an unsubscribe function (D8).
+ *
+ * Idempotent per function (ADR-062 D6): the subscribers are one per process, so a subscriber
+ * already held is not added again, and it hears each event once. A subscription is made at boot
+ * (`instrumentation.ts`), not at module load: each module copy's load makes its own function, which
+ * would hear every event once per copy.
+ */
 export function subscribeSessionEvents(fn: SessionEventSubscriber): () => void {
-  subscribers.push(fn);
+  if (!subscribers.includes(fn)) subscribers.push(fn);
   return () => {
     const i = subscribers.indexOf(fn);
     if (i >= 0) subscribers.splice(i, 1);
@@ -81,6 +97,13 @@ function emit(event: SessionEvent): void {
  * are bearer-like handles; possession of one must not grant access to another user's state.
  */
 export class SessionAccessDeniedError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.app-framework.SessionAccessDeniedError.v1"
+    );
+  }
+
   constructor(
     readonly sessionId: string,
     readonly actorId: string
@@ -91,6 +114,13 @@ export class SessionAccessDeniedError extends Error {
 }
 
 export class ActionRejectedError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.app-framework.ActionRejectedError.v1"
+    );
+  }
+
   constructor(
     message: string,
     readonly reason:

@@ -265,6 +265,42 @@ describe("/api/stream — screening and streaming", () => {
     expect(text).not.toContain("[DONE]");
   });
 
+  it("a transient failure thrown by another module copy's AIProviderError is still service.unavailable (TASK-240)", async () => {
+    // BECAUSE: a provider installed at boot throws instrumentation's copy of the class, and this
+    // route checks its own (ADR-062); the copy below is a second load of the module.
+    let other: typeof import("@/platform/ai/provider") | undefined;
+    jest.isolateModules(() => {
+      other = jest.requireActual<typeof import("@/platform/ai/provider")>(
+        "@/platform/ai/provider"
+      );
+    });
+    expect(other!.AIProviderError).not.toBe(AIProviderError);
+    streamMock.mockImplementation(async function* () {
+      yield { text: "", done: false };
+      throw new other!.AIProviderError(
+        "Anthropic stream failed (overloaded_error)",
+        "transient"
+      );
+    });
+    const text = await (await POST(await req({ prompt: "hi" }))).text();
+    expect(text).toContain('"code":"service.unavailable"');
+    expect(text).not.toContain("overloaded_error");
+  });
+
+  it("hostile: an Error named AIProviderError with a transient kind is not one — internal.error (TASK-240)", async () => {
+    streamMock.mockImplementation(async function* () {
+      yield { text: "", done: false };
+      throw Object.assign(new Error("look-alike detail"), {
+        name: "AIProviderError",
+        kind: "transient",
+      });
+    });
+    const text = await (await POST(await req({ prompt: "hi" }))).text();
+    expect(text).toContain('"code":"internal.error"');
+    expect(text).not.toContain('"code":"service.unavailable"');
+    expect(text).not.toContain("look-alike detail");
+  });
+
   it("a model refusal ends the stream as ai.request_declined, not internal.error (TASK-186)", async () => {
     streamMock.mockImplementation(async function* () {
       yield { text: "", done: false };

@@ -37,6 +37,10 @@ executeAgent(agentId, workflowFn, ctx)
 | `generateId()`                                                    | Trajectory / step identifiers (64-bit, crypto-secure)      |
 | `generateSecureId()`                                              | Session / guest / operation ids (128-bit, crypto-secure)   |
 
+`registerTool` is idempotent by id (ADR-062 D6): the same declaration under a held id is taken as
+registered, and a different one throws. Register tools at boot (`instrumentation.ts`), not at module
+load: the build loads a module once per copy, and the registry is one per process.
+
 Types: `AgentIdentity`, `AgentConfig`, `BudgetConfig`, `EffortTier`, `Trajectory`, `Step`,
 `Tool`, `WorkflowContext`, `WorkflowFn`, `ExecutionResult`. Defaults: `DEFAULT_BUDGET_CONFIG`.
 

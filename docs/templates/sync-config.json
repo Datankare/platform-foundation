@@ -20,6 +20,8 @@
     "/body-schema-baseline.json",
     "/open-input-register.json",
     "/client-credential-register.json",
+    "/identity-register.json",
+    "/docs/credential-register.json",
     "/docs/APP_API_ERRORS.md",
     "/docs/APP_ENV_REFERENCE.md",
     "/messages/app/**",

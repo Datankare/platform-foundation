@@ -57,6 +57,7 @@ import { logger } from "@/lib/logger";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
 import { raiseAlert } from "@/platform/observability/alert";
 import { recordMetricEvent } from "@/platform/observability/metric-event";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** How long one stamp read may wait on the shared cache. */
 export const STAMP_READ_TIMEOUT_MS = 200;
@@ -173,8 +174,17 @@ export type StampRead<T> =
 
 const UNREADABLE = { ok: false } as const;
 
-/** Why a read did not answer in time. */
-class StampReadTimeout extends Error {
+/**
+ * Why a read did not answer in time.
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class StampReadTimeout extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.cache.StampReadTimeout.v1");
+  }
+
   constructor(readonly lagMs: number) {
     super("stamp read timed out");
   }

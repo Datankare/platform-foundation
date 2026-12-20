@@ -30,6 +30,7 @@ import {
   wrapAudioConverter,
 } from "@/platform/voice/audio-converters";
 import { checkEnvironmentContract } from "@/platform/providers/environment-contract";
+import { logger as staticLogger } from "@/lib/logger";
 import { canonicalBytes, genuineWav } from "../helpers/canonical-audio";
 import { runWithModules, restoreAppModules } from "../helpers/modules";
 
@@ -289,6 +290,49 @@ describe("the wrapper: one error type, never unchecked bytes", () => {
         limits: { maxBytes: 4194304, minSeconds: NaN, maxSeconds: 60 },
       })
     ).rejects.toMatchObject({ code: "misconfigured" });
+  });
+
+  it("(TASK-240 R2, REVIEW-B L5) a foreign error is logged by its name, which the build does not minify — never a name that is not an identifier", async () => {
+    // The logger this file's own imports of the wrapper log through (a module reset since the file
+    // loaded would give jest.requireMock another one).
+    const logger = staticLogger as unknown as { error: jest.Mock };
+    // A minified class, as the production build names it, with its own name set.
+    class av extends Error {
+      constructor() {
+        super("boom: secret input text");
+        this.name = "ProviderTimeoutError";
+      }
+    }
+    class bw extends Error {
+      constructor() {
+        super("x");
+        this.name = "Bearer abc.def secret input";
+      }
+    }
+    const logged = async (thrown: unknown): Promise<unknown> => {
+      logger.error.mockClear();
+      await wrapAudioConverter(
+        impl(async () => {
+          throw thrown;
+        })
+      )
+        .convert(request(canonicalBytes(2)))
+        .catch(() => undefined);
+      const call = logger.error.mock.calls.find(
+        (c) => c[0] === "audio converter threw a foreign error"
+      );
+      return (call?.[1] as { errorClass?: unknown } | undefined)?.errorClass;
+    };
+    // BECAUSE: the constructor's name came first, and in a production build it is "av".
+    expect(await logged(new av())).toBe("ProviderTimeoutError");
+    // [hostile] a name that is text, not an identifier, is never logged: "Error" instead (never the
+    // constructor's name, which is minified).
+    expect(await logged(new bw())).toBe("Error");
+    const anonymous = Object.assign(new Error("x"), { name: "a b" });
+    Object.defineProperty(anonymous, "constructor", { value: { name: "c d" } });
+    expect(await logged(anonymous)).toBe("Error");
+    expect(await logged("a string")).toBe("string");
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain("secret");
   });
 
   it("(R3, R2-B N4) an implementation that answers without a promise is still checked and released", async () => {

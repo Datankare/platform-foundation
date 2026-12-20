@@ -49,6 +49,7 @@ import { getGuardian } from "./guardian";
 import { getSentinel } from "./sentinel";
 import { submitForReview } from "./review-service";
 import { logger } from "@/lib/logger";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // ---------------------------------------------------------------------------
 // Screening options
@@ -133,7 +134,14 @@ export async function screenContent(
 /** Why nothing was judged. */
 export type UnjudgedReason = "unavailable" | "unreadable";
 
-const unjudgedCounts: Record<UnjudgedReason, number> = { unavailable: 0, unreadable: 0 };
+/**
+ * The counts (one per process, ADR-032's registry, TASK-240 R2: instrumentation's module copy and
+ * the routes' share it).
+ */
+const unjudgedCounts: Record<UnjudgedReason, number> = getSingleton(
+  "platform.moderation.middleware.unjudged",
+  (): Record<UnjudgedReason, number> => ({ unavailable: 0, unreadable: 0 })
+);
 
 /**
  * Screenings this instance withheld because nothing was judged, by reason, since it started (or

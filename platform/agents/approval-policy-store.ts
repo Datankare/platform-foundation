@@ -178,9 +178,13 @@ export function approvalPolicyProblem(
 
 /**
  * Overridden stored versions (per tenant) already warned about: least recently seen first (a Set
- * keeps insertion order), at most OVERRIDES_SAID_MAX.
+ * keeps insertion order), at most OVERRIDES_SAID_MAX. One set per process (ADR-032's registry,
+ * TASK-240 R2), so "once in this process" holds whichever module copy loads the policy.
  */
-const OVERRIDES_SAID = new Set<string>();
+const OVERRIDES_SAID = getSingleton(
+  "platform.agents.approval-policy-store.said",
+  () => new Set<string>()
+);
 const OVERRIDES_SAID_MAX = 100;
 
 /**

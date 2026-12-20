@@ -35,6 +35,7 @@
  */
 
 import { logger, generateRequestId } from "@/lib/logger";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 const RETRYABLE_STATUS_CODES = new Set([429, 503, 529]);
 const DEFAULT_MAX_RETRIES = 2;
@@ -111,15 +112,22 @@ export interface FetchWithTimeoutOptions extends RequestInit {
  * as transient by its type, not by matching the message text).
  */
 export class FetchTimeoutError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.lib.FetchTimeoutError.v1");
+  }
+
   constructor(message: string) {
     super(message);
     this.name = "FetchTimeoutError";
   }
 }
 
-/** Whether `err` is a FetchTimeoutError — also one from another bundled copy (by name). */
+/**
+ * Whether `err` is a FetchTimeoutError — also one from another bundled copy: the class is
+ * recognised across copies (TASK-240, ADR-062), so a look-alike with the name is not one.
+ */
 export function isFetchTimeoutError(err: unknown): err is FetchTimeoutError {
-  return err instanceof Error && err.name === "FetchTimeoutError";
+  return err instanceof FetchTimeoutError;
 }
 
 /** Thrown when the caller's own signal aborted the call (never retried). */

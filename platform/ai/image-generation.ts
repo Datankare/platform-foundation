@@ -19,6 +19,7 @@
 import { shown, type ShownText } from "@/platform/errors/shown-text";
 import { performExternalEffect, getProposalStore } from "@/platform/agents";
 import { logger } from "@/lib/logger";
+import { getSingleton } from "@/platform/kernel/singleton";
 import { EFFECT_RECEIPT_MAX_IMAGE_BYTES } from "@/platform/errors/json-limits";
 import type { AgentIdentity } from "@/platform/kernel/types";
 import { screenModality, screenPermits } from "@/platform/moderation";
@@ -94,12 +95,19 @@ export const defaultRiskPolicy: GenerationRiskPolicy = (request, screen, signals
   return "low";
 };
 
-let riskPolicy: GenerationRiskPolicy = defaultRiskPolicy;
+/**
+ * The process's policy (ADR-032's registry, TASK-240 R2): set at boot in instrumentation's module
+ * copy, read by the routes' copies — a module-level variable would hold it for the boot copy only.
+ */
+const policySeam = (): { current: GenerationRiskPolicy } =>
+  getSingleton("platform.ai.image-generation.riskPolicy", () => ({
+    current: defaultRiskPolicy,
+  }));
 export function setGenerationRiskPolicy(p: GenerationRiskPolicy): void {
-  riskPolicy = p;
+  policySeam().current = p;
 }
 export function resetGenerationRiskPolicy(): void {
-  riskPolicy = defaultRiskPolicy;
+  policySeam().current = defaultRiskPolicy;
 }
 
 /** Agent context required to enqueue a held generation as a proposal (ADR-040). */
@@ -201,7 +209,7 @@ export async function generateGoverned(
 
   // 3. Risk-classify — a synthetic reference image raises the tier (ADR-047 detection → tiering).
   const syntheticInput = await anySyntheticReference(request);
-  const tier = riskPolicy(request, verdict, { syntheticInput });
+  const tier = policySeam().current(request, verdict, { syntheticInput });
 
   // 4. Route. An approved hold commits (once); anything else high-risk is held, without the image.
   if (tier === "high" && opts.approvedProposalId) {

@@ -56,6 +56,7 @@ import {
   type NotKeptReason,
 } from "@/platform/errors/json-limits";
 import { recordMetricEvent } from "@/platform/observability/metric-event";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** The log's name for the pipeline. */
 const PIPELINE_ROUTE = "platform/action-pipeline";
@@ -155,6 +156,13 @@ export function mostRestrictiveCeiling(
 
 /** Raised when the pipeline refuses before any state mutation. */
 export class PipelineRejectedError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.action-pipeline.PipelineRejectedError.v1"
+    );
+  }
+
   constructor(
     message: string,
     readonly reason: PipelineRejectionReason
@@ -181,6 +189,13 @@ export const LOST_COMMIT_CODE = "admin.write_indeterminate";
  * person to verify and mark executed or withdraw (review 11 H-1).
  */
 export class ApprovedRunFailedError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.action-pipeline.ApprovedRunFailedError.v1"
+    );
+  }
+
   /**
    * The run's own registry code and params, when it said why (TASK-194 round 15, I-1): a change
    * already waiting, the audit log unavailable, a lost commit. Its `reason` is then the code.
@@ -221,6 +236,13 @@ export class ApprovedRunFailedError extends Error {
  * `applied` says what is true, and the adapter audits it. An approval it ran under is used.
  */
 export class ActionNotRecordedError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.action-pipeline.ActionNotRecordedError.v1"
+    );
+  }
+
   /**
    * The run's approval was no longer this run's to complete (review 11 H-1): its claim was taken
    * back after its lease and decided otherwise. Audited as a conflict, and alerted.

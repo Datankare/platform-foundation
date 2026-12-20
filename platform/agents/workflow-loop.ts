@@ -52,6 +52,7 @@ import { logger } from "@/lib/logger";
 import { getApprovalPolicyStore } from "./approval-policy-store";
 import { isAgentGoal, listAgentGoals } from "./goals";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 // ── Definition ────────────────────────────────────────────────────────
 
@@ -233,6 +234,10 @@ function commitmentCount(steps: readonly Step[]): number {
  * workflow reveals nothing and continues nothing (Playform v0.8.0 release review).
  */
 export class TrajectoryAccessError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.agents.TrajectoryAccessError.v1");
+  }
+
   constructor(readonly trajectoryId: string) {
     super(`trajectory not found: ${trajectoryId}`);
     this.name = "TrajectoryAccessError";
@@ -1124,6 +1129,13 @@ export class TrajectoryStoreCasError extends Error {
 
 /** A resume of a held action that is not (or no longer) approved. */
 export class HeldActionNotApprovedError extends Error {
+  static {
+    recogniseAcrossCopies(
+      this,
+      "datankare.platform.agents.HeldActionNotApprovedError.v1"
+    );
+  }
+
   constructor(readonly proposalId: string) {
     super(`held action ${proposalId} is not approved`);
     this.name = "HeldActionNotApprovedError";

@@ -20,13 +20,19 @@
 import { createConnection, type NetConnectOpts, type Socket } from "node:net";
 import { connect as tlsConnect, type ConnectionOptions, type TLSSocket } from "node:tls";
 import { AbstractConnector, type RedisOptions } from "ioredis";
+import { getSingleton } from "@/platform/kernel/singleton";
 
-/** Errors a socket emitted after its first: handled here, never thrown (observability). */
-let lateSocketErrors = 0;
+/**
+ * Errors a socket emitted after its first: handled here, never thrown (observability). One count
+ * per process (ADR-032's registry, TASK-240 R2): every module copy's sockets add to it.
+ */
+const late = getSingleton("platform.cache.valkey-connector.lateSocketErrors", () => ({
+  count: 0,
+}));
 
 /** How many socket errors the guard has absorbed in this process. */
 export function valkeyLateSocketErrors(): number {
-  return lateSocketErrors;
+  return late.count;
 }
 
 type ConnectorOptions = RedisOptions & { disconnectTimeout?: number };
@@ -71,7 +77,7 @@ export class GuardedValkeyConnector extends AbstractConnector {
         stream.on("error", (error: Error) => {
           seen += 1;
           if (seen === 1) this.firstError = error;
-          else lateSocketErrors += 1;
+          else late.count += 1;
         });
         resolve(stream);
       });

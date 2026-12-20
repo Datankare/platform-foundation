@@ -44,6 +44,7 @@ import {
   getSessionEncryptionKey,
   isProductionContext,
 } from "@/platform/providers/environment-contract";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** What a session's tokens may be opened for. */
 export type TokenUse = "identity" | "renewal" | "revocation" | "totp_enrolment";
@@ -67,6 +68,10 @@ export type SealedTokens = string & { readonly __sealed: unique symbol };
 
 /** The session's tokens cannot be sealed or opened: no key (production), or not this key's. */
 export class SessionVaultError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.SessionVaultError.v1");
+  }
+
   constructor(readonly reason: "no_key" | "unreadable") {
     super(`session vault: ${reason}`);
     this.name = "SessionVaultError";

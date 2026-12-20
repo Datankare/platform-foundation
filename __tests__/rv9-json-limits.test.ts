@@ -110,6 +110,40 @@ describe("the limits", () => {
   });
 });
 
+describe("a JSON-limit refusal across module copies (TASK-240)", () => {
+  it("another copy's JsonLimitError is one, and answers its code", async () => {
+    // BECAUSE: a store installed at boot throws instrumentation's copy of the class, and the route
+    // checks its own (ADR-062); the copy below is a second load of the module.
+    let other: typeof import("@/platform/errors/json-limits") | undefined;
+    jest.isolateModules(() => {
+      other = jest.requireActual<typeof import("@/platform/errors/json-limits")>(
+        "@/platform/errors/json-limits"
+      );
+    });
+    expect(other!.JsonLimitError).not.toBe(JsonLimitError);
+    const copy = new other!.JsonLimitError(
+      "request.json_too_large",
+      STORED_JSON_MAX_BYTES,
+      "x"
+    );
+    expect(isJsonLimitError(copy)).toBe(true);
+    expect(internalError(copy).status).toBe(413);
+  });
+
+  it("[hostile] a look-alike with the name and a limit code is not one, and answers 500", async () => {
+    const lookAlike = Object.assign(new Error("x"), {
+      name: "JsonLimitError",
+      code: "request.json_too_large",
+      max: STORED_JSON_MAX_BYTES,
+    });
+    expect(JSON_LIMIT_CODES).toContain(lookAlike.code);
+    expect(isJsonLimitError(lookAlike)).toBe(false);
+    const res = internalError(lookAlike);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ code: "internal.error" });
+  });
+});
+
 describe("each write boundary refuses before storing anything", () => {
   const deep = nested(STORED_JSON_MAX_DEPTH + 5);
   const refused = expect.objectContaining({ code: "request.json_too_deep" });

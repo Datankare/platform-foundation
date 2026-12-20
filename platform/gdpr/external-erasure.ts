@@ -25,6 +25,7 @@
 
 import { logCaught } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 /** An external store's step that failed: its own text is logged (R-77; read on the console). */
 export const ERASURE_STEP_FAILED =
@@ -181,7 +182,14 @@ export const IDENTITY_ERASURE: ExternalErasure = {
   },
 };
 
-const registered: ExternalErasure[] = [IDENTITY_ERASURE];
+/**
+ * The registered external stores (one per process, ADR-032's registry, TASK-240 R2:
+ * instrumentation's module copy and the routes' share it).
+ */
+const registered: ExternalErasure[] = getSingleton(
+  "platform.gdpr.external-erasure.registered",
+  (): ExternalErasure[] => [IDENTITY_ERASURE]
+);
 
 /**
  * Add a store outside the database that holds the people an erasure removes (an app's file

@@ -10,6 +10,7 @@ import type { PoolClient, QueryResultRow } from "pg";
 import { getDatabaseSettings } from "@/platform/providers/environment-contract";
 import { currentTenant } from "@/platform/tenancy/context";
 import { getPool, type PoolRole } from "./pool";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** What a transaction offers: parameterised queries, nothing else. */
 export interface Tx {
@@ -23,6 +24,10 @@ export interface Tx {
 
 /** The database could not be reached or a connection could not be had. Routes answer 503. */
 export class DataUnavailableError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.data.DataUnavailableError.v1");
+  }
+
   readonly code = "data.unavailable";
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
@@ -37,6 +42,10 @@ export class DataUnavailableError extends Error {
  * a change that may have landed (a cache invalidation).
  */
 export class CommitOutcomeUnknownError extends DataUnavailableError {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.data.CommitOutcomeUnknownError.v1");
+  }
+
   readonly indeterminate = true;
   constructor(options?: { cause?: unknown }) {
     super(
@@ -57,6 +66,10 @@ export function isCommitOutcomeUnknown(err: unknown): boolean {
 
 /** A transaction of one kind was opened inside another kind. A programming error. */
 export class DataScopeError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.data.DataScopeError.v1");
+  }
+
   readonly code = "data.scope";
   constructor(message: string) {
     super(message);

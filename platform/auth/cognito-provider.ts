@@ -127,6 +127,7 @@ import {
   verifyGuestToken as verifyPlatformGuestToken,
 } from "@/platform/auth/guest-token";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -238,6 +239,10 @@ interface CognitoApiError {
 }
 
 export class CognitoError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.CognitoError.v1");
+  }
+
   constructor(
     message: string,
     public readonly cognitoType: string,
@@ -289,7 +294,10 @@ function isKeyRefusal(type: string): boolean {
 }
 
 let keyRefusalWarned = false;
-/** Once per process: the administrative key may not read users, so tokens are verified by GetUser. */
+/**
+ * Once per module copy (a production process loads a few, ADR-062): the administrative key may not
+ * read users, so tokens are verified by GetUser.
+ */
 function warnOnceKeyRefused(): void {
   if (keyRefusalWarned) return;
   keyRefusalWarned = true;
@@ -383,7 +391,8 @@ let warnedWithoutSession = false;
 /**
  * Cognito carries origin_jti only when token revocation is enabled on the app client (the default
  * for clients created since 2021). Without it there is no sign-in session, and no held action can
- * be approved (heldActionRefusal refuses when independence cannot be shown) — said once, loudly.
+ * be approved (heldActionRefusal refuses when independence cannot be shown) — said once per module
+ * copy, loudly.
  */
 function warnOnceWithoutSession(decoded: Record<string, unknown> | null): void {
   if (warnedWithoutSession || !decoded) return;

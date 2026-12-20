@@ -35,6 +35,8 @@ import { sameId } from "@/platform/auth/same-id";
 import type { ErrorCode, ErrorParams } from "@/platform/errors";
 import { peekTenant } from "@/platform/tenancy/context";
 import { raiseAlert } from "@/platform/observability/alert";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 /** Who may reach the admin area at all (admin-guard's gate): every approver holds it. */
 export const ADMIN_ACCESS = "can_access_admin";
@@ -132,6 +134,10 @@ export const FLOOR_READINGS_REFUSED = `every change the two-approver floor guard
  * who the floor counts, cannot be read — every staff read refuses (reviews R7-A L-2, R8-B M-1).
  */
 export class FloorReadingsMissing extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.admin.FloorReadingsMissing.v1");
+  }
+
   /** What is wrong, by name. */
   readonly missing: readonly string[];
   constructor(missing: readonly string[]) {
@@ -151,11 +157,14 @@ export async function floorReadingsMissing(tx: Tx): Promise<string[]> {
 
 /** At most one alert per this many ms per process for refused staff reads. */
 export const FLOOR_READINGS_ALERT_EVERY_MS = 10 * 60 * 1000;
-let floorReadingsAlerted = Number.NEGATIVE_INFINITY;
+/** When the refusal was last alerted: one time per process (ADR-032's registry, TASK-240 R2). */
+const floorAlert = getSingleton("platform.admin.eligible-approvers.floorAlert", () => ({
+  at: Number.NEGATIVE_INFINITY,
+}));
 
 /** Tests: forget when the last refusal was alerted. */
 export function resetFloorReadingsAlert(): void {
-  floorReadingsAlerted = Number.NEGATIVE_INFINITY;
+  floorAlert.at = Number.NEGATIVE_INFINITY;
 }
 
 /**
@@ -167,8 +176,8 @@ export async function requireFloorReadings(tx: Tx): Promise<void> {
   const missing = await floorReadingsMissing(tx);
   if (missing.length === 0) return;
   const now = Date.now();
-  if (now - floorReadingsAlerted >= FLOOR_READINGS_ALERT_EVERY_MS) {
-    floorReadingsAlerted = now;
+  if (now - floorAlert.at >= FLOOR_READINGS_ALERT_EVERY_MS) {
+    floorAlert.at = now;
     raiseAlert({
       name: "approvals.floor_readings_missing",
       message: `Who approves cannot be read: migration 077's functions are not as it makes them (${missing.slice(0, 5).join("; ")}). Until 077 is pasted again as postgres, ${FLOOR_READINGS_REFUSED}. Pasting it makes all five afresh, owned by postgres and run by app_tenant alone (docs/MIGRATION_v5_to_v6.md).`,

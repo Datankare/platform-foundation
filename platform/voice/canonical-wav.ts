@@ -9,7 +9,9 @@
  * `CanonicalWav` is a class so the guarantee holds at run time, not only in the types: only this
  * module can make one (a module-private mint symbol), its bytes live in an ES-private field and
  * leave only as copies, and the object, the class and its prototype are frozen. A provider calls
- * `requireCanonicalWav` at its boundary; anything not made here throws a TypeError there.
+ * `requireCanonicalWav` at its boundary; anything not made here throws a TypeError there. "Here" is
+ * this file in any of its copies: a production build holds several, so the brand is asked of each
+ * (`brandAcrossCopies`, TASK-240), never widened to a value none of them made.
  *
  * Isomorphic: no Node or DOM API except `Blob` (toBlob) and `btoa` (toBase64), both present in
  * every supported browser and in Node 18+.
@@ -20,6 +22,8 @@
  *
  * @module platform/voice/canonical-wav
  */
+
+import { brandAcrossCopies, recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 const RATE = 16000;
 const HEADER = 44;
@@ -128,8 +132,14 @@ function canonicalHeader(dataBytes: number): Uint8Array {
   return b;
 }
 
-/** Module-local brand check, set once by the class below; nothing outside can replace it. */
-let hasBrand: (x: object) => boolean = () => false;
+/**
+ * The brand check, set once by the class below; nothing outside can replace it. It asks this copy's
+ * `#bytes in x` and the same check of every other copy of this file (TASK-240): a production build
+ * holds more than one, and the converter installed at boot mints with the boot copy's class, so a
+ * route's copy must recognise it. A value no copy minted (a clone, a proxy, an object built from
+ * the prototype) passes none of them.
+ */
+let hasBrand: (x: unknown) => boolean = () => false;
 
 /**
  * Checked canonical audio. Made only by `checkCanonicalWav` (server, tests) and
@@ -156,10 +166,16 @@ export class CanonicalWav {
   }
 
   static {
-    hasBrand = (x: object) => #bytes in x;
+    hasBrand = brandAcrossCopies(
+      "datankare.platform.voice.CanonicalWav.v1",
+      (x: object) => #bytes in x
+    );
   }
 
-  /** True only for an object this module made (a copy, a clone, a proxy or a subclass is not). */
+  /**
+   * True only for an object a copy of this module made (a copy, a clone, a proxy or a subclass is
+   * not).
+   */
   static isCanonicalWav(x: unknown): x is CanonicalWav {
     return typeof x === "object" && x !== null && hasBrand(x);
   }
@@ -222,7 +238,7 @@ export class CanonicalWav {
 Object.freeze(CanonicalWav.prototype);
 Object.freeze(CanonicalWav);
 
-/** Provider boundary: returns `x` when this module made it, else throws TypeError. */
+/** Provider boundary: returns `x` when a copy of this module made it, else throws TypeError. */
 export function requireCanonicalWav(x: unknown): CanonicalWav {
   if (typeof x !== "object" || x === null || !hasBrand(x)) {
     throw new TypeError("audio is not a checked CanonicalWav");
@@ -239,6 +255,10 @@ export interface AudioLimits {
 
 /** Thrown for limits or options that are not usable numbers — a caller's bug, never input. */
 export class AudioLimitsError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.voice.AudioLimitsError.v1");
+  }
+
   readonly code = "misconfigured" as const;
   constructor(message: string) {
     super(message);

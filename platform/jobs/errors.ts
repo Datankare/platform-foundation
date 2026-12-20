@@ -12,9 +12,14 @@
  */
 
 import { DataScopeError, DataUnavailableError } from "@/platform/data";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** A handler's own failure, worded for operators. Its message is recorded as given (trimmed). */
 export class JobFailure extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.jobs.JobFailure.v1");
+  }
+
   readonly code = "jobs.failure";
   constructor(message: string) {
     super(message);
@@ -24,6 +29,10 @@ export class JobFailure extends Error {
 
 /** An attempt ran past its time. */
 export class JobTimeoutError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.jobs.JobTimeoutError.v1");
+  }
+
   readonly code = "jobs.timeout";
   constructor(readonly timeoutMs: number) {
     super(`The job did not finish within ${timeoutMs} ms`);

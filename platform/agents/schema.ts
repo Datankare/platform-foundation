@@ -15,6 +15,7 @@
 
 import Ajv from "ajv";
 import type { ValidateFunction } from "ajv";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /**
  * strict: false because tool schemas are authored for LLM consumption and carry keywords
@@ -39,6 +40,10 @@ export type SchemaEdge = "input" | "output";
 
 /** Raised when a tool's input or output fails its declared schema. */
 export class SchemaValidationError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.agents.SchemaValidationError.v1");
+  }
+
   constructor(
     message: string,
     readonly edge: SchemaEdge,

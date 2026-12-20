@@ -8,7 +8,9 @@
  * - safari-check.mjs where safaridriver is absent exits 1 ("it never skips"); a Safari older than
  *   18.4 is refused; recordings are named by type;
  * - serve.mjs serves only under /audio-gate/, the shipped modules transpiled, and refuses --lan
- *   without a certificate (a LAN page over http has no microphone API).
+ *   without a certificate (a LAN page over http has no microphone API); every module the shipped
+ *   ones import is served and in the page's import map, and an import the page could not resolve
+ *   stops the server at start (TASK-240 R2, REVIEW-B H1).
  * The modules are ES modules, so each case runs them in a child `node`.
  *
  * @not-guard: tests the gate's own tools against its committed expectation table
@@ -948,6 +950,98 @@ describe("serve.mjs", () => {
     expect(r.proto).toEqual([404, 404, 404]);
     expect(r.after).toBe(200);
     expect(r.readme).toBe(404);
+  });
+
+  it("(TASK-240 R2, REVIEW-B H1) every import of every served module is in the page's import map and served", () => {
+    const r = esm(
+      `import { startServer } from "./${DIR}/serve.mjs";
+       const s = await startServer();
+       const get = async (p) => { const r = await fetch(new URL(p, s.url)); return [r.status, await r.text()]; };
+       const page = (await get("/audio-gate/"))[1];
+       const map = JSON.parse(/<script type="importmap">(.*?)<\\/script>/s.exec(page)[1]).imports;
+       const problems = [];
+       const seen = new Set();
+       const queue = ["/audio-gate/runner.mjs"];
+       while (queue.length) {
+         const url = queue.shift();
+         if (seen.has(url)) continue;
+         seen.add(url);
+         const [status, text] = await get(url);
+         if (status !== 200) { problems.push(url + " answers " + status); continue; }
+         for (const [, spec] of text.matchAll(/(?:^|\\n)\\s*(?:import|export)\\b[^"'\\n]*?(?:from\\s*)?["']([^"']+)["']/g)) {
+           if (spec.startsWith("@/")) {
+             if (!(spec in map)) problems.push(url + " imports " + spec + ": not in the import map");
+             else queue.push(map[spec]);
+           } else queue.push(new URL(spec, new URL(url, s.url)).pathname);
+         }
+       }
+       await s.close();
+       console.log(JSON.stringify({ problems, served: [...seen].sort(), map }));`
+    ) as { problems: string[]; served: string[]; map: Record<string, string> };
+    // BECAUSE: in R1 the map held the three voice modules only, so "@/platform/kernel/identity"
+    // (imported by all three since TASK-240) resolved nowhere and the page never became ready.
+    expect(r.problems).toEqual([]);
+    expect(r.map["@/platform/kernel/identity"]).toBe("/audio-gate/m/kernel-identity.js");
+    expect(r.served).toEqual(
+      expect.arrayContaining([
+        "/audio-gate/m/browser-audio.js",
+        "/audio-gate/m/browser-recorder.js",
+        "/audio-gate/m/canonical-wav.js",
+        "/audio-gate/m/kernel-identity.js",
+      ])
+    );
+  });
+
+  it("(TASK-240 R2) [hostile] an import the page cannot resolve stops the server at start, naming it", () => {
+    const r = esm(
+      `import { moduleGraph } from "./${DIR}/serve.mjs";
+       const tree = {
+         "platform/voice/a.ts": 'import { b } from "@/platform/x/b"; export const a = b;',
+         "platform/x/b.ts": 'import { c } from "some-package"; export const b = c;',
+         "platform/voice/r.ts": 'import { d } from "./d"; export const r = d;',
+         "platform/voice/m.ts": 'import { e } from "@/platform/x/missing"; export const m = e;',
+         "platform/voice/t.ts": 'import type { T } from "some-package"; export const t: T = 1;',
+         "platform/voice/u.ts": 'import { f } from "@/../outside/f"; export const u = f;',
+         "platform/voice/v.ts": 'import { g } from "@/platform/../../outside/g"; export const v = g;',
+         "platform/voice/w.ts": 'import { h } from "@//etc/h"; export const w = h;',
+         "../outside/f.ts": "export const f = 1;",
+         "platform/../../outside/g.ts": "export const g = 1;",
+         "/etc/h.ts": "export const h = 1;",
+       };
+       const read = (f) => tree[f] ?? null;
+       const thrown = (entries) => { try { moduleGraph(entries, read); return null; } catch (e) { return e.message; } };
+       console.log(JSON.stringify({
+         pkg: thrown(["platform/voice/a.ts"]),
+         rel: thrown(["platform/voice/r.ts"]),
+         missing: thrown(["platform/voice/m.ts"]),
+         up: thrown(["platform/voice/u.ts"]),
+         upInside: thrown(["platform/voice/v.ts"]),
+         absolute: thrown(["platform/voice/w.ts"]),
+         typeOnly: moduleGraph(["platform/voice/t.ts"], read).map((m) => m.name),
+         names: moduleGraph(["platform/voice/t.ts"], read).map((m) => m.specifier),
+       }));`
+    ) as Record<string, unknown>;
+    expect(r.pkg).toBe(
+      'the browser-audio gate\'s page cannot resolve "some-package" (imported by platform/x/b.ts): serve.mjs maps "@/" imports only'
+    );
+    expect(r.rel).toMatch(
+      /cannot resolve "\.\/d" \(imported by platform\/voice\/r\.ts\)/
+    );
+    expect(r.missing).toBe(
+      'the browser-audio gate cannot serve "@/platform/x/missing" (imported by platform/voice/m.ts): no such file'
+    );
+    // [hostile] (R3, REVIEW-R2-A N1) a path that leaves the repository is refused at start, though
+    // the file is there to read. BECAUSE: R2 read and served it.
+    expect(r.up).toBe(
+      'the browser-audio gate cannot serve "@/../outside/f" (imported by platform/voice/u.ts): it leaves the repository'
+    );
+    expect(r.upInside).toMatch(
+      /"@\/platform\/\.\.\/\.\.\/outside\/g" .*: it leaves the repository$/
+    );
+    expect(r.absolute).toMatch(/"@\/\/etc\/h" .*: it leaves the repository$/);
+    // A type-only import is gone after transpiling: nothing to serve.
+    expect(r.typeOnly).toEqual(["t"]);
+    expect(r.names).toEqual(["@/platform/voice/t"]);
   });
 
   it("--lan without a certificate refuses to start (E-10)", () => {

@@ -19,3 +19,7 @@ export {
   resetAllSingletons,
   singletonKeys,
 } from "./singleton";
+
+// Class identity across the same module copies (ADR-062): `instanceof` and private brands hold for
+// an object any copy made.
+export { recogniseAcrossCopies, brandAcrossCopies } from "./identity";

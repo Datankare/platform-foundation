@@ -70,6 +70,8 @@ import { sameId } from "@/platform/auth/same-id";
 import { peekTenant } from "@/platform/tenancy/context";
 import { getTenancySettings } from "@/platform/providers/environment-contract";
 import { ADMIN_ACCESS, staffIn, type StaffAccount } from "./eligible-approvers";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // 077's readiness and the refusal every staff read gives while it names anything: the staff read's
 // own (eligible-approvers.ts), re-exported for the floor's callers.
@@ -103,6 +105,10 @@ export type FloorWorkspace = "own" | "another";
 
 /** A change the floor refused: nothing was changed (the transaction rolls back). */
 export class ApproverFloorRefused extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.admin.ApproverFloorRefused.v1");
+  }
+
   constructor(
     /** The tenant that would fall below the floor. */
     readonly tenantId: string,
@@ -451,15 +457,26 @@ const LOCK_ACCOUNTS_SQL = `/* approver-floor */
 
 /**
  * Inside withFloorOrder: user rows may already be locked, so the floor's lock must not come after
- * them.
+ * them. One store per process (ADR-032's registry, TASK-240 R2): with one per module copy, a
+ * keepApproverFloor reached from another copy than the withFloorOrder around it read no store, and
+ * took the floor's lock after the row locks — the order withFloorOrder exists to prevent.
  */
-const ORDERED = new AsyncLocalStorage<true>();
+const ORDERED_KEY = "platform.admin.erasure-approvers.floor-order";
+const ordered = (): AsyncLocalStorage<true> =>
+  getSingleton<AsyncLocalStorage<true>>(ORDERED_KEY, () => new AsyncLocalStorage<true>());
 
 /**
  * A decision that needed the floor's lock after rows were locked: withFloorOrder retries it in
  * order.
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
  */
-class FloorLockOrder extends Error {
+export class FloorLockOrder extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.admin.FloorLockOrder.v1");
+  }
+
   constructor() {
     super("approver floor: the floor's lock comes before row locks");
     this.name = "FloorLockOrder";
@@ -478,7 +495,7 @@ export async function withFloorOrder<T>(
   scope: FloorScope,
   fn: () => Promise<T>
 ): Promise<T> {
-  if (ORDERED.getStore()) return fn();
+  if (ordered().getStore()) return fn();
   const shared = deploymentShared();
   const now =
     scope === "tenant"
@@ -487,14 +504,14 @@ export async function withFloorOrder<T>(
   if (now.approvers.some((a) => named(a, ids))) await lockFloor(tx, shared);
   await tx.query("savepoint approver_floor_order");
   try {
-    const result = await ORDERED.run(true, fn);
+    const result = await ordered().run(true, fn);
     await tx.query("release savepoint approver_floor_order");
     return result;
   } catch (err) {
     if (!(err instanceof FloorLockOrder)) throw err;
     await tx.query("rollback to savepoint approver_floor_order");
     await lockFloor(tx, shared);
-    const result = await ORDERED.run(true, fn);
+    const result = await ordered().run(true, fn);
     await tx.query("release savepoint approver_floor_order");
     return result;
   }
@@ -577,7 +594,7 @@ export async function keepApproverFloor<T>(
 
   // 2. The floor's lock — before any row lock (withFloorOrder retries a path that locked rows) —
   // then 3. everything read again under it, by the one count.
-  if (ORDERED.getStore() && !(await holdsFloorLock(tx, shared)))
+  if (ordered().getStore() && !(await holdsFloorLock(tx, shared)))
     throw new FloorLockOrder();
   await lockFloor(tx, shared);
   const before = await settledState(tx, scope, shared);

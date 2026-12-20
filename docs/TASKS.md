@@ -7,6 +7,355 @@ Security-specific items live in SECURITY_DEBT.md.
 
 ## Open Items
 
+### TASK-240 — Platform classes recognised across the build's module copies (ADR-062)
+
+| Field        | Detail                                                                                                            |
+| ------------ | ----------------------------------------------------------------------------------------------------------------- |
+| **ID**       | TASK-240                                                                                                          |
+| **Type**     | Defect and architecture (a kernel mechanism, ADR-062; extends ADR-032)                                            |
+| **Severity** | High (Playform's live journey on playform-dev: a WAV with an 8 kHz header answered 500, not 422 `audio.invalid`)  |
+| **Phase**    | Phase 5                                                                                                           |
+| **Target**   | v6.0.0 (RC)                                                                                                       |
+| **Status**   | Built (batch 240, fix round R5); Playform's develop stays red until it lands                                      |
+| **Logged**   | 2026-12-19 (TASK-235's live journey after its push; the owner's decision: fix the whole class now, the full path) |
+
+A production build bundles `instrumentation.ts` apart from the routes, so every platform module both
+load exists as more than one copy, each with its own classes. `initProviders()` installs every
+provider in ADR-032's process-wide registry, so the errors an installed provider throws are the boot
+copy's classes; a route's `err instanceof AudioConversionError` uses its own copy's class and is
+false, and `respondToConversionError` fell through to `internalError`. Reproduced on a local
+production build of Playform (the same 500 and log line); Playform's own E2E now sends the same
+request on CI's production build (its TASK-5041). TASK-206 had met the same defect for
+`TenantDirectoryConflictError` (an admin console walk) and fixed that one error by reading its name;
+four siblings did the same (`isAIRefusalError`, `isJsonLimitError`, `isExternalServiceError`,
+`isFetchTimeoutError`), and the stream route and Playform's `isTransientError` read
+`AIProviderError` by name. This task fixes the class.
+
+- **The mechanism** (`platform/kernel/identity.ts`, ADR-062): `recogniseAcrossCopies(this, key)` in
+  a class's first static block gives each copy's prototype the same `Symbol.for(key)` and the class
+  a `Symbol.hasInstance` that walks the prototype chain for it. `brandAcrossCopies(key, ownCheck)`
+  asks every copy's own check, for a brand that must stay unforgeable by a value.
+- **Applied:** 50 classes in 37 platform-foundation files (every class an `instanceof` names in
+  either repository's code, `FetchTimeoutError` among them now that it is checked by class), nine of
+  them now exported so the copy test can load them; `CanonicalWav`'s `#bytes` brand and the jobs'
+  issued authorities through `brandAcrossCopies`; the rate limiter's charge state in one
+  `getSingleton` holder; the five name-reading checks above and the stream route's now `instanceof`
+  — a look-alike with the name is refused.
+- **The guard** (`__tests__/identity-across-copies.test.ts`, `scripts/identity-scan.cjs`,
+  `identity-register.json`) refuses exactly these seventeen (the test's header and ADR-062 D5 list
+  the same):
+  1. an `instanceof` whose right side the scan cannot resolve to a class name;
+  2. a class any `instanceof` names (an import alias or a namespace member resolved to the exported
+     name) without `static { recogniseAcrossCopies(this, "<key>"); }`;
+  3. an `instanceof` naming a class that is neither declared here nor a runtime global, unless
+     identity-register.json's `packageClasses` says why it is one class in the process;
+  4. a class marked more than once;
+  5. a key other than `datankare.<the file's directory, dotted>.<the class>.v<n>`;
+  6. a key two classes share;
+  7. a `recogniseAcrossCopies` call anywhere but as a statement of a class's static block, as
+     `(this, "<key>")`;
+  8. an identity check that bypasses `instanceof` (`.constructor ===`, `isPrototypeOf`, a comparison
+     with `X.prototype`) against a class declared here;
+  9. a `.name` or `["name"]` compared with such a class's name (`err.name === "X"`, `case "X":` of
+     `switch (err.name)`);
+  10. a class's name read (`x.constructor.name`, or `X.name` for a class declared here), which the
+      production build minifies (`av`);
+  11. the kernel's identity or singleton import placed after a doc comment, which then documents the
+      import instead of its declaration;
+  12. an import from a top-level directory that is neither a scan root nor listed in `NOT_CODE`;
+  13. a register class whose key differs from the code's, or a register class the code does not
+      mark;
+  14. an item with no reason of four words or more in the register: a package class (3); a private
+      brand (`#x in y`, or `other.#x` read on another object); a `brandAcrossCopies` registration; a
+      registry (`new` WeakMap, WeakSet, WeakRef, FinalizationRegistry or AsyncLocalStorage: bare,
+      renamed by its import, held in a top-level `const`, or through `globalThis`, `window`, `self`,
+      `global` or a namespace); a module-private `Symbol(…)`; module state (a top-level `let` or
+      `var`; a top-level `const` made by `new` other than a `Map`, a `Set`, `Intl.*`, `RegExp`,
+      `TextEncoder`, `TextDecoder` or `URL`; a top-level binding that a reference changes in place,
+      or hands where the scan cannot follow it, in its own file or any file that imports it, through
+      an alias of it or of a part of it that the scan models (ADR-062 D6); an object literal whose
+      own methods change or hand on `this`; a mutable static field); or a text or regex literal
+      naming a class declared here (other than the class's own `this.name = "X"`);
+  15. a register entry in those sections the scan no longer finds;
+  16. a `brandAcrossCopies` call whose key is not a literal `"datankare.<…>.v<n>"`;
+  17. a reference to a top-level binding in a syntactic position the module-state reading has no
+      rule for (the problem names it): it cannot be listed, only rewritten or taught to the scan.
+- **Module state moved to one per process (R2):** state a second copy would split, held in ADR-032's
+  `getSingleton` registry: `withFloorOrder`'s AsyncLocalStorage; three boot seams (provenance's
+  detector, image generation's risk policy, `screenModality`'s classifiers); the GDPR deletion, data
+  export and external erasure registries; the agent tool registry; the AI metrics buffer; the
+  realtime connection and channel counts; the permissions and platform-config caches; session
+  subscribers; moderation's unjudged counts; the Valkey late-error count; the approval policy
+  store's said-set; the two erasure floor alerts' last-alert times. The rest of the module state is
+  per copy with its reason in the register (`moduleState`).
+- **`className`** (`platform/voice/audio-converters.ts`) logs an error's own `name` when it is an
+  identifier, else `Error`; never `constructor.name`, which the build minifies (R2, REVIEW-B L5).
+
+| Inventory (this tree, R4; Playform's in its TASK-5041)            | Count                                           |
+| ----------------------------------------------------------------- | ----------------------------------------------- |
+| Bundled files scanned (R2: with `prompts/`, `types/`, `vendor/`)  | 681                                             |
+| Classes declared / marked                                         | 154 / 50 (37 files)                             |
+| `instanceof` checks: on a marked class / a runtime global / other | 131 / 205 / 0                                   |
+| Private brands / brand registrations                              | 1 (`CanonicalWav.#bytes`) / 2                   |
+| Registries (Weak…, AsyncLocalStorage) / module-private Symbols    | 12 listed for 13 made / 5, each with its reason |
+| Module state kept per copy or changing nothing (R2 to R5)         | 127, each with its reason                       |
+| Checks by `.name` or prototype against a class declared here      | 0 (6 `.name` reads, none of a class here)       |
+| Class names read (minified) / kernel imports detached (R2)        | 0 / 0                                           |
+
+**Design check**
+
+- **Reach:** `platform/kernel/identity.ts` (new) and the kernel's index and README; the 37 files
+  whose classes are marked (`platform/action-pipeline`, `admin`, `agents`, `ai`, `app-framework`,
+  `auth`, `cache`, `data`, `errors`, `gdpr`, `jobs`, `moderation`, `observability`, `tenancy`,
+  `voice`, and `lib/fetchWithTimeout.ts`); `platform/voice/canonical-wav.ts` (the brand);
+  `platform/jobs/authority.ts` (the issued set); `platform/rate-limit/enforce.ts` (the charge
+  state); the five `is…` checks and `app/api/stream/route.ts`; the guard's script, register and
+  test; `kernel-identity.test.ts`; the browser-audio guard's R1 (browser modules may import the
+  identity file, which imports nothing); four tests that had asserted the name-based workaround
+  (`ai-cache-governance`, `external-failure-classification`, `audio-request`, `directory-conflict`);
+  ADR-062, ADR-032's amendment, TAD, the READMEs' counts, ASSURANCE §2, `platform-paths.json`; and
+  the E2E request scan (`e2e-awaited-requests.test.ts`), which read a name bound to `null` as a
+  method and the argument after it as a path (found by Playform's new E2E test; fixed with a
+  self-test); the audio path's guard (G11) lists `scripts/identity-scan.cjs` with the other plain
+  JavaScript scripts (12 reads by a variable key, never bundled). No route file is added or removed,
+  and no status, code, message, setting, migration or screen changes.
+- **Races:** none new. A mark is set when its class is defined, at module load, before any instance;
+  the brand registry is created on first use and only appended to; a charge's state is the same
+  object to every copy, read and written in one turn of the event loop as before.
+- **Dependencies down:** none: no input or output, no store, no network. A brand check that throws
+  counts as no.
+- **Erasure leftovers:** none: nothing is stored. The brand registry holds each copy's check
+  function; the issued sets and the charge state hold objects weakly, as before.
+- **Screens × responses:** no answer's status, code or shape changes. What changes is which branch a
+  route takes for a refusal a boot-installed object throws: its coded answer (already in the route's
+  registry and handled by its screens, `refusal-coverage` unchanged) where a 500 was. The look-alike
+  objects the name checks accepted are made by no production code (each name is set only in its own
+  class's constructor), so no caller loses an answer.
+- **Journeys touched:** Playform's Upload a file (an 8 kHz WAV answers 422 and "This audio couldn't
+  be read"); every route that catches a boot-installed provider's error, with no visible change when
+  it already worked.
+- **Weakens a tenant's protection?** No. Recognition widens only to instances a copy of the same
+  module made; the look-alikes the name checks accepted are now refused; `CanonicalWav` and the
+  jobs' authorities still refuse a clone, a proxy, an object built from the prototype, a subclass
+  and a hand-built object in every copy.
+- **R2 reach:** the module state listed above (17 files), `platform/kernel/identity.ts`'s class
+  slot, `className`, five imports moved above their doc comments, nine `@internal` notes, the
+  guard's new rules and roots, `e2e/audio/serve.mjs` (serves every module the voice files import), a
+  guard for the loaders outside the Next build (`__tests__/outside-next-loaders.test.ts`), the
+  consumer template's sync excludes and RELEASE_NOTES, ADR-062 and ADR-032's amendment.
+- **R2, screens × responses:** two behaviours change. A tenant-domain change made through a route
+  (`platform/tenancy/admin.ts`, `directoryChanged`) now clears the directory cache that boot
+  installed, where it cleared nothing (the route copy's `instanceof` against the boot copy's
+  directory was false): the boot copy served the old domain mapping for up to its 30 s window. No
+  answer changes; a sign-in after the change resolves the new mapping at once. And GDPR deletion and
+  data export now reach every module registered at boot (Playform's delegation data among them), so
+  `/api/account/delete` erases it and `/api/account/export` returns it; neither answer's status or
+  shape changes. The realtime health probe's connection counts (`getConnectionStats`) are now the
+  process's, not one copy's; no route enforces them (R3, REVIEW-R2-A N2, REVIEW-R2-B N4).
+- **R2, weakens a tenant's protection?** No: it strengthens two. The 30 s window in which a moved
+  domain still resolved to its old tenant is closed, and erasure no longer leaves a module's data
+  behind.
+
+**Threat model**
+
+- **Boundary:** identity checks inside one server process, between the copies of a module the build
+  makes (instrumentation's, each route layer's): `instanceof` on a platform class, the
+  `CanonicalWav` brand, the jobs' authorities, the rate limiter's charges.
+- **Bypasses:** a request body, a stored row or a message cannot hold a symbol or a function, so no
+  data from outside is recognised as an instance or passes a brand; the name checks that accepted an
+  error with the right `name` (and code) are gone; a subclass marked in its own right does not
+  accept its base's instances; an unmarked subclass keeps the native check.
+- **Forgeries:** code running in the process can build a prototype with a class's mark or register a
+  brand check that says yes — as it can replace any provider in ADR-032's registry today. The actors
+  who write code are the owner and his agents; the guard lists every `brandAcrossCopies` call in
+  `identity-register.json`, so a new registration is reviewed. A clone, a proxy, `structuredClone`,
+  JSON or a spread copies no prototype and no private field: refused in every copy (tests).
+- **Legitimate flows:** a refusal thrown by a boot-installed converter, provider or store reaches
+  its route's coded answer; a WAV the boot converter minted passes any copy's provider boundary; the
+  runner's authority, claimed by the tick route's copy, is valid in the boot copy's module job
+  handler's `enqueueJob`; a charge made by one copy is counted and given back once by any.
+- **Agreed before code:** the owner's decision of 2026-12-19 ("The whole class now", the full
+  builder and review path) and batch 240's brief, which set this boundary and the forgeability
+  question for `CanonicalWav`; this block was written before either commit.
+
+**Self-review**
+
+- **Consumers checked:** every `instanceof` in the bundled code of both repositories (the scan: 131
+  here, 138 in Playform, on marked classes), every `.name` comparison (13 in both), every WeakMap,
+  WeakSet, brand and module-private Symbol (each with its reason in the register), the callers of
+  the five `is…` checks, the tests that faked a copy by name, Playform's own classes
+  (`CognitoError`, `PoolUserUnresolvedError`, `ProfileReadError`) and its Cognito pool maps, the
+  browser-audio and module-boundary guards, `platform-paths.json`, and Playform's copy of every
+  shared file.
+- **Hostile re-read:** each part taken out in turn, with its test failing (batch 240's REPORT.md,
+  the without-fix runs): the mark a no-op (every per-class copy case fails, and Playform's E2E
+  answers 500); `brandAcrossCopies` asking only its own copy (the `CanonicalWav` and authority copy
+  cases fail); the charge maps per copy (the charge case fails); each name check restored (its
+  look-alike case fails); each guard rule disabled (its self-test fails); the request scan's fix
+  taken out (its self-test fails). Attacks tried on the fix: a look-alike error, a structured clone,
+  a spread, JSON, a Proxy (walked as native `instanceof` walks it), a lying `getPrototypeOf` trap
+  (the same answer as native), a forged prototype (needs code in the process), a key of the wrong
+  shape, a class marked twice, removing the mark (non-configurable), a brand check that throws.
+
+**Fix round R2** (batch 240's REVIEW-A and REVIEW-B; each fix has a test that fails without it,
+recorded in the batch's REPORT.md)
+
+| Finding    | Fix                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------- |
+| A-M1       | The directory-cache clear across copies documented above; a copy test                           |
+| A-L1       | A separate class slot: a subclass's constructor is no instance of its base                      |
+| A-L2, B-M1 | `withFloorOrder`'s ALS and every module state a copy would split moved to `getSingleton`        |
+| A-L3, B-L1 | `prompts/`, `types/`, `vendor/` scanned; an import from an unscanned root refused               |
+| A-N1       | `authority.ts`'s comment: code in the process can register a check; no value can                |
+| A-N2       | Gotcha 4: `next dev`'s HMR appends a check per reload                                           |
+| A-N3       | `@internal` on the nine classes exported only for the copy test                                 |
+| A-N4       | The scan reads `x["name"]` as it reads `x.name`; a self-test                                    |
+| B-H1       | `e2e/audio/serve.mjs` serves the voice files' whole import graph; loaders guard                 |
+| B-M2       | The batch's REPORT.md and completeness table in the addendum's form                             |
+| B-L2       | The template's sync excludes and RELEASE_NOTES; a check that every shipped register is excluded |
+| B-L3       | The inventory's crossing column renamed and the crossing stated (REPORT.md)                     |
+| B-L4       | The guard's sixteen rules, the same in the test, ADR-062 D5 and here                            |
+| B-L5       | `className` reads the error's own name, never `constructor.name`; a rule refuses it             |
+| B-N1       | Five imports above their doc comments; the batch's marking tool; a rule refuses it              |
+| B-N2       | Playform's E2E without the fix re-run on the committed spec (its TASK-5041)                     |
+| B-N3       | ADR-062 D4 retitled                                                                             |
+
+- **Defects found and fixed in R2:** the directory cache (A-M1); Playform's delegation data,
+  registered for erasure and export at boot only, was neither erased by `/api/account/delete` nor
+  exported by `/api/account/export`; a boot seam (detector, risk policy, classifiers) set at boot
+  was unset in a route's copy; `withFloorOrder`'s ordering did not hold across copies.
+- **Kept per copy, with the register's reason:** Cognito's warn-once flags (a log line per copy),
+  `session.ts`'s `renewing` (one renewal per copy's callers), client modules (a browser has one
+  copy), memoised compilations (the same value in every copy).
+
+**Fix round R3** (batch 240's REVIEW-R2-A and REVIEW-R2-B: 5 Low, 8 Nit; each code fix has a test
+that fails without it, recorded in the batch's REPORT.md)
+
+| Finding        | Fix                                                                                                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R2A-L1, R2B-L2 | `registerTool` idempotent by id (same declaration kept, a different one refused naming ADR-062 D6); `subscribeSessionEvents` holds a function once; D6, RELEASE_NOTES, READMEs |
+| R2A-L2         | Module state also: a `const` made by `new` (not a Map, Set or immutable runtime object), and a change through a local alias or by an importer; `ajv` listed                    |
+| R2B-L1         | A registry made through a renamed import or a top-level `const` holding its constructor is read                                                                                |
+| R2B-L3         | The loaders guard reads a `node` command on a `.ts`, `.mts` or `.cts` file (Node 24 strips types)                                                                              |
+| R2A-N1         | `serve.mjs` refuses an import that leaves the repository, at start                                                                                                             |
+| R2A-N2, R2B-N4 | "Two behaviours change", the health probe's counts; "cleared nothing"; ADR-032's cache sentence                                                                                |
+| R2A-N3         | Playform's TASK-5041: erasures from before the fix heal themselves                                                                                                             |
+| R2B-N1         | Playform's register: `authority.ts#issued`'s reason as here                                                                                                                    |
+| R2B-N2         | The guard's rules one text in the test's header, ADR-062 D5 and here; a test compares them text for text                                                                       |
+| R2B-N3         | Counts derived from the code by a script (batch 240's `tools/counts.cjs`): kernel importers 24, Playform's 742 files                                                           |
+| R2B-N5         | The pinned gitleaks and actionlint run; every gate on the final trees (REPORT.md)                                                                                              |
+
+- **R3, a choice made against the review's letter (R2A-L2):** the review asked that every exported
+  top-level `[]`, `{}`, `Map` or `Set` be listed whether or not anything changes it. That lists 265
+  read-only tables here and 295 in Playform (configuration maps, schemas, page metadata), each
+  needing the same reason. R3 instead read every bundled file's changes to what it imports (by its
+  imported name, a namespace member or a local alias), so the review's plant (`shared.push(o)` in
+  another file) was reported. Part of the same choice, and not the review's allowlist (`Intl.*`,
+  `RegExp`, `TextEncoder`, `TextDecoder`, `URL`): R3 also kept a top-level `new Map` or `new Set`
+  out of the instance rule (REVIEW-R3 N2). What R3 left unread (REVIEW-R3 L1): a const exported
+  through an export list or as the default; an alias through a cast or of an alias; a destructured
+  part; `Object.assign` and `Reflect.set`; a renamed re-export; a dynamic import; a getter's result;
+  a stateful object made by a factory, a closure or an object literal changing `this`; and a const
+  passed to a function, or returned from one, that changes it — a non-exported `Map` passed to a
+  changing helper among them. R4 reads each, below.
+- **R3, design check:** reach: `platform/agents/tools.ts`, `platform/app-framework/session.ts`
+  (their registries' contract), `scripts/identity-scan.cjs`, `identity-register.json` (`ajv`),
+  `e2e/audio/serve.mjs`, the loaders and guard tests, ADR-062 D5–D7, ADR-032, RELEASE_NOTES, the
+  agents, app-framework and kernel READMEs, ASSURANCE. Screens × responses: none change; no route
+  registers a tool or subscribes (neither repository calls either outside tests). Races: a second
+  copy's registration of the same tool or subscriber is now a no-op where it threw or doubled.
+  Weakens a tenant's protection? No: no tenant data, route or permission is touched.
+- **R3, threat model:** `registerTool` now keeps the first of two equal declarations, so a second
+  registration with the same declaration and another handler is ignored, not refused. Only code in
+  the process registers a tool, at boot; that code could already replace any provider (ADR-032), so
+  no actor gains anything. A different declaration under a held id is still refused, loudly.
+- **R3, self-review:** each fix taken out in turn, with its test failing (REPORT.md's without-fix
+  lines); the scan's new reads run over both repositories (one new item each: `ajv`, listed); the
+  three rule lists compared by the test, and a reworded rule seen by its self-test.
+
+**Fix round R4** (batch 240's REVIEW-R3: 1 Low, 2 Nit; each fix has a self-test that fails without
+it, recorded in the batch's REPORT.md)
+
+| Finding | Fix                                                                                                                                                                                                          |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R3-L1   | Module state read reference by reference, through the forms the scan models (ADR-062 D6): changed or handed on is listed, a form with no rule fails (rule 17); ten forms' self-tests; the register's reasons |
+| R3-N1   | ADR-062 D6: `subscribeSessionEvents` de-duplicates one function; a load-time subscriber is one per copy, so it subscribes at boot                                                                            |
+| R3-N2   | The `Map`/`Set` exemption named as part of R3's choice, here and in REPORT.md; R4 states why it holds                                                                                                        |
+
+- **R4, what the module-state reading reads:** its roots are every top-level binding of every
+  bundled file, each file's `export default` value and each JSON file a bundled file imports. It
+  follows the references to a root it models: in its file by scope; in other files through its
+  import forms (named, renamed, default, namespace, `export … from`, `export *`, `require`,
+  `module.exports`, `import()` awaited or through `.then`); through its aliases (a declaration or
+  assignment, a destructured part, `as`, `satisfies`, `!`, parentheses, `?:`, `??`, `||`, `&&`, an
+  element, a spread, a member, a `for…of` element); through a holder it is put into; through an own
+  function's parameter, return value and callback; and through `getSingleton`/`setSingleton` with a
+  literal key. Each reference is read, changed, escapes (handed where the scan cannot follow) or
+  unread. Changed and escapes are listed with a reason (rule 14: 105 new entries here, 135 in
+  Playform, each a constant every copy holds equal, or a browser module's, with the three false
+  changes named); unread fails the guard and cannot be listed (rule 17). The `Map`/`Set` exemption
+  from the instance rule holds because their only changes are their methods or being handed on, both
+  read where the scan models them.
+- **R4, its limits as R4 stated them (ADR-062 D6):** what the parser cannot know without running the
+  code — a name computed at run time (`globalThis[name]`, `eval`, `new Function`, `with`); a
+  declared primitive type the code makes false by a cast or `any`; and a runtime reading method's
+  name (`READ_NAMES`) called on a part of a literal whose shape the scan lost. R4 stated these as
+  all it missed; REVIEW-R4 L1 found ten parser-visible forms it read as plain reads, and R5 states
+  the limits again (below).
+- **R4, design check:** reach: `scripts/identity-scan.cjs` (the module-state reading rewritten; R3's
+  change reader removed), its test (rules 14, 16 and 17; ten R4 forms, the Map/Set, unread and
+  read-only self-tests; the real-tree rule-17 test), `module-state-across-copies`' subscriber case
+  renamed (one function subscribed twice), both registers' `moduleState` reasons,
+  `audio-one-path-guard`'s G11 count for the scan (12 to 17: a parameter read by its position, the
+  scan's own notes by the kind of reference), ADR-062 D5–D6, ASSURANCE, RELEASE_NOTES' consumer
+  steps. No runtime code, route, message, error code or migration changes; screens × responses:
+  none. Weakens a tenant's protection? No: only the guard, a test's name and documents change.
+- **R4, self-review:** the review's 32 plants (`plants.json`, `plants2.json`; 33 labelled cases) run
+  against the final scan: every one reported, each for its intended reason (REPORT.md); each R4
+  form's self-test fails on R3's scan (its BECAUSE line); every register reason checked against a
+  search of the code for writes, casts, `Object.assign` and identity comparisons of its root (none
+  but `deepmerge.all`, assigned once at load).
+
+**Fix round R5** (batch 240's REVIEW-R4: 2 Low, 1 Nit; each code fix has a self-test that fails
+without it, recorded in the batch's REPORT.md)
+
+| Finding | Fix                                                                                                                                                                                                                                                                                                                                                       |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R4-L1   | The scan models the ten forms it read as plain reads (a parameter property, `arguments`, a derived class with no constructor, `Array.of`, `Object.fromEntries`, an array's `entries()`, `Array.from`'s callback, `sort`'s comparator, `import a = require(…)`, an `Error`'s `cause`), one self-test each; `PAID_PROBE_CACHE` listed; D6 states the limits |
+| R4-L2   | An unread form reached from an object literal's `this` is the root's unread form (rule 17), never a listable "instance" hit; a self-test                                                                                                                                                                                                                  |
+| R4-N1   | The recorded-text reasons say the stores keep the text in the record (the Postgres stores as JSON, the in-memory ones as the object) and never change it                                                                                                                                                                                                  |
+
+- **R5, what the reading claims (ADR-062 D6):** it follows the forms it models and refuses a
+  syntactic position it has no rule for (rule 17); it is not a proof that it reads every way the
+  code can reach a binding. Its call summaries (the reading, passing, callback and changing lists,
+  the runtime constructors' reading list) are a trusted table: a call whose summary is wrong, or a
+  form it does not model, may read as a plain read, with nothing listed and nothing refused. That is
+  a stated limit, not a guarantee; a review that finds such a form adds it with a self-test, as R5
+  did for REVIEW-R4 L1's ten.
+- **R5, what the scan now finds:** one new item in each repository, `PAID_PROBE_CACHE`, held by
+  `CachedHealthProbe`'s parameter property `options` (frozen, two numbers, only read: listed with
+  that reason). The review's other names hold no state the scan follows: `GOOGLE_TTS_PROBE`,
+  `GOOGLE_TRANSLATE_PROBE` and `AI_PROVIDER_PROBE` are text constants (a string is a primitive,
+  never followed, and a register entry for one would be stale, rule 15), and
+  `DEFAULT_APPROVAL_POLICY` was listed already. The new reading lists nothing else in either tree,
+  and neither tree has an unread form.
+- **R5, design check:** reach: `scripts/identity-scan.cjs` (`alias`, `toParameter`, `runtimeReads`,
+  `methodCall`, `classifyMember`, `classifyCall`, `callback`, the import-equals reference, the
+  literal-method pass), its test (ten R5 forms and the literal's rule-17 self-test), both registers
+  (`PAID_PROBE_CACHE`, the eleven recorded-text reasons), rule 14's text in its three lists ("an
+  alias … that the scan models"), ADR-062 D6, RELEASE_NOTES. No runtime code, route, message, error
+  code or migration changes; screens × responses: none. Weakens a tenant's protection? No: only the
+  guard, its tests and documents change.
+- **R5, self-review:** each fix taken out of the final scan in turn, with exactly its own self-test
+  failing (`proof/r5/mutations-r5.txt`); the R5 self-tests run on R4's scan, all eleven failing; the
+  reviewer's 130 plants on the final scan (127 caught, each formerly silent one for its intended
+  form, and the three correct non-catches still not caught), the R3 review's 33 still caught; 15
+  attacks on the fix (a two-level derived chain, an imported base with a parameter property, a
+  runtime `Error` base, `Array.of` spread, `fromEntries` of a `map`, a holder's `entries()`, own
+  named callbacks for `Array.from` and `sort`, an alias of a required namespace, `TypeError`'s
+  cause, a class expression, `arguments` spread, `Array.from`'s `this`, and two read-only controls),
+  each as intended.
+
 ### TASK-235 — Audio through one interface: every audio route converts through
 
 `AudioFormatConverter`; the default checks the browser's WAV; `mock` and the hosted converter
@@ -24,6 +373,11 @@ retired; Music and upload offered only when they can work
 
 Batch 56f-2, in both repositories (Playform: its TASK-5037, the three routes, the two hooks, the
 home page's offer and the Chromium journey). No migration, no stored data.
+
+**Found by its live journey (2026-12-19):** after the push, Playform's live journey on playform-dev
+sent a WAV with an 8 kHz header to `/api/extract` and got 500, not 422 `audio.invalid`: the
+converter installed at boot threw the boot copy's `AudioConversionError`, which the route's copy did
+not recognise. Fixed for every class with the same defect in TASK-240 (ADR-062).
 
 | Finding (review)                | Before                                                                                                   | After                                                                                                                                                                                                |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

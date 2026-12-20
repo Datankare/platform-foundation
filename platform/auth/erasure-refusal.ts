@@ -11,8 +11,14 @@
  * @module platform/auth
  */
 
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+
 /** A guard's refusal: nothing was erased. */
 export class ErasureRefused extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.ErasureRefused.v1");
+  }
+
   constructor(readonly reason: string) {
     super(`erasure refused: ${reason}`);
     this.name = "ErasureRefused";

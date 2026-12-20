@@ -193,14 +193,26 @@ describe("externalFailure records every failure (audit D-5)", () => {
     expect(alert.mock.calls[2][0].message).toContain("3 failures since the last alert");
   });
 
-  it("is recognised across bundle copies (by name and shape)", () => {
-    const copy = Object.assign(new Error("x"), {
+  it("is recognised across bundle copies (the class's mark, TASK-240)", () => {
+    let other: typeof import("@/platform/errors/external-service") | undefined;
+    jest.isolateModules(() => {
+      other = jest.requireActual<typeof import("@/platform/errors/external-service")>(
+        "@/platform/errors/external-service"
+      );
+    });
+    const copy = new other!.ExternalServiceError("s", "quota", "x");
+    expect(other!.ExternalServiceError).not.toBe(ExternalServiceError);
+    expect(isExternalServiceError(copy)).toBe(true);
+    expect(isExternalServiceError(new Error("Google TTS API error: 403"))).toBe(false);
+  });
+
+  it("[hostile] a look-alike with the name and shape is not one (TASK-240)", () => {
+    const lookAlike = Object.assign(new Error("x"), {
       name: "ExternalServiceError",
       service: "s",
       reason: "quota",
     });
-    expect(isExternalServiceError(copy)).toBe(true);
-    expect(isExternalServiceError(new Error("Google TTS API error: 403"))).toBe(false);
+    expect(isExternalServiceError(lookAlike)).toBe(false);
   });
 });
 

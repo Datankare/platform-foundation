@@ -25,6 +25,7 @@ import {
   TRANSIENT_REASONS_FOR_AI,
   type ExternalFailureReason,
 } from "./provider-failure";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 // ---------------------------------------------------------------------------
 // Anthropic provider
@@ -414,6 +415,10 @@ function toWireMessages(messages: AIRequest["messages"]): unknown[] {
 export type AIErrorKind = "config" | "transient" | "permanent";
 
 export class AIProviderError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.ai.AIProviderError.v1");
+  }
+
   readonly kind: AIErrorKind;
   /**
    * Why the provider failed, when it answered (TASK-197, audit D-8): `rate_limited` and
@@ -482,6 +487,10 @@ function streamFailure(event: { type: string; message: string }): AIProviderErro
  * `service.unavailable`.
  */
 export class AIRefusalError extends AIProviderError {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.ai.AIRefusalError.v1");
+  }
+
   /** What the declined call was billed for (a refusal is not free). */
   readonly usage: AIUsage;
   /** The model that declined, when known. */
@@ -497,16 +506,11 @@ export class AIRefusalError extends AIProviderError {
 
 /**
  * Whether `err` is a model refusal — also an AIRefusalError from another bundled copy of this
- * module (Next.js can load one per route bundle, ADR-032), where `instanceof` is false. The
- * precedent is isJsonLimitError (platform/errors/json-limits.ts).
+ * module (Next.js can load one per route bundle, ADR-032): the class is recognised across copies
+ * (TASK-240, ADR-062), so `instanceof` holds, and a look-alike with the name is not one.
  */
 export function isAIRefusalError(err: unknown): err is AIRefusalError {
-  return (
-    err instanceof AIRefusalError ||
-    (err instanceof Error &&
-      err.name === "AIRefusalError" &&
-      (err as { kind?: unknown }).kind === "permanent")
-  );
+  return err instanceof AIRefusalError;
 }
 
 /** The most tokens a refusal's usage is taken to count, per field. */

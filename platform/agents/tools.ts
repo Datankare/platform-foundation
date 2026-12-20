@@ -11,24 +11,58 @@
  */
 
 import type { Tool } from "./types";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // ---------------------------------------------------------------------------
 // Registry state
 // ---------------------------------------------------------------------------
 
-const tools = new Map<string, Tool>();
+/**
+ * The registered tools (one per process, ADR-032's registry, TASK-240 R2: instrumentation's module
+ * copy and the routes' share it).
+ */
+const tools = getSingleton("platform.agents.tools", () => new Map<string, Tool>());
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 /**
- * Register a tool definition.
- * Throws if a tool with the same ID is already registered.
+ * A tool's declaration as text: every field, its keys sorted, a function as its presence only. Two
+ * module copies' literals of one tool give the same text; a different declaration under the same id
+ * does not.
+ */
+function declaration(tool: Tool): string {
+  return JSON.stringify(tool, (_key, value: unknown) => {
+    if (typeof value === "function") return "[function]";
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+          a < b ? -1 : 1
+        )
+      );
+    }
+    return value;
+  });
+}
+
+/**
+ * Register a tool definition, idempotently by its id (ADR-062 D6).
+ *
+ * The registry is one per process, so a registration made at module load runs once for each module
+ * copy the build makes (instrumentation's and each route layer's). The same declaration under a
+ * held id is therefore taken as already registered, and the first definition is kept. A different
+ * declaration under a held id throws: register tools at boot (`instrumentation.ts`), not at module
+ * load.
  */
 export function registerTool(tool: Tool): void {
-  if (tools.has(tool.id)) {
-    throw new Error(`Tool already registered: ${tool.id}`);
+  const held = tools.get(tool.id);
+  if (held) {
+    if (declaration(held) === declaration(tool)) return;
+    throw new Error(
+      `Tool ${tool.id} registered twice with different definitions: register tools at boot, not ` +
+        `at module load (ADR-062 D6)`
+    );
   }
   tools.set(tool.id, tool);
 }

@@ -65,6 +65,8 @@ import {
   runExternalErasures,
   type RecordedExternalErasure,
 } from "@/platform/gdpr/external-erasure";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 export interface DeletionModule {
   moduleName: string;
@@ -76,7 +78,14 @@ export interface DeletionModule {
   hardPurge: (userId: string) => Promise<{ success: boolean; error?: string }>;
 }
 
-const registeredModules: DeletionModule[] = [];
+/**
+ * The registered deletion modules (one per process, ADR-032's registry, TASK-240 R2:
+ * instrumentation's module copy and the routes' share it).
+ */
+const registeredModules: DeletionModule[] = getSingleton(
+  "platform.auth.gdpr-deletion.modules",
+  (): DeletionModule[] => []
+);
 
 /**
  * Where an account's address can stand for the account, replaced by its id at the soft delete:
@@ -108,8 +117,17 @@ export const ADDRESS_REPLACEMENTS: readonly string[] = [
   "update app_sessions set state = jsonb_erase_address_text(state, $1::text, $2::text) where jsonb_may_mention_text(state, $1::text)",
 ];
 
-/** The soft delete found no account with the id. */
-class NoSuchUser extends Error {}
+/**
+ * The soft delete found no account with the id.
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class NoSuchUser extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.NoSuchUser.v1");
+  }
+}
 
 /** What failure() says for NoSuchUser. */
 const NO_SUCH_USER = "no such user";

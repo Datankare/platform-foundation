@@ -14,6 +14,7 @@
 
 import type { ActorType, MessageIntent, RealtimeMessage } from "./types";
 import { logger } from "@/lib/logger";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -38,8 +39,18 @@ const DEFAULT_CONFIG: Required<RealtimeMiddlewareConfig> = {
 // Connection tracking
 // ---------------------------------------------------------------------------
 
-const connectionCounts = new Map<string, number>();
-const channelSubscriberCounts = new Map<string, number>();
+/**
+ * The open connections, by actor and by channel (one per process, ADR-032's registry, TASK-240 R2:
+ * instrumentation's module copy and the routes' share it).
+ */
+const connectionCounts = getSingleton(
+  "platform.realtime.connection-guard.connections",
+  () => new Map<string, number>()
+);
+const channelSubscriberCounts = getSingleton(
+  "platform.realtime.connection-guard.channels",
+  () => new Map<string, number>()
+);
 
 // ---------------------------------------------------------------------------
 // Validation

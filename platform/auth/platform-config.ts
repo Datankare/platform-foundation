@@ -67,6 +67,8 @@ import type {
   ConfigScope,
   ConfigSearchOptions,
 } from "@/platform/admin/types";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // ── Re-export original ConfigEntry for backward compatibility ───────
 
@@ -87,7 +89,14 @@ interface CacheEntry {
   stamp?: string;
 }
 
-const cache = new Map<string, CacheEntry>();
+/**
+ * The cache (one per process, ADR-032's registry, TASK-240 R2: instrumentation's module copy and
+ * the routes' share it): an invalidation by one copy is every copy's.
+ */
+const cache = getSingleton(
+  "platform.auth.platform-config.cache",
+  () => new Map<string, CacheEntry>()
+);
 const CACHE_TTL_MS = 60_000; // 60 seconds
 
 /** The cache key: one value per tenant per key (ADR-053 D6). "-" is the no-tenant default. */
@@ -871,7 +880,15 @@ function configChangedText(key: string): string {
   return `"${key}" changed since it was read, so nothing was changed. Read it again and retry.`;
 }
 
-class ConfigChangedError extends Error {
+/**
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class ConfigChangedError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.ConfigChangedError.v1");
+  }
+
   constructor(key: string) {
     super(configChangedText(key));
     this.name = "ConfigChangedError";

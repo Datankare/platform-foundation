@@ -656,6 +656,96 @@ describe("sync excludes (H-3; TASK-204, R-80)", () => {
   const configs = [config, join(TEMPLATES, "sync-config.json")].filter((f) =>
     existsSync(f)
   );
+  /**
+   * The files each repository keeps its own (TASK-240 R2, REVIEW-B L2): a register, a baseline or
+   * an app file, at the root, in scripts/ or in docs/. Synced over, a consumer's would be the
+   * platform's, and its guard fails on every one of its own entries.
+   */
+  const OWN_FILE =
+    /^(?:[^/]+-(?:register|baseline)\.json|[^/]+\.app\.json|scripts\/[^/]+\.app\.json|docs\/[^/]+-register\.json)$/;
+  /**
+   * The repository's own files of those kinds that the platform ships (a consumer's: the ones in
+   * platform-paths.json, the platform's tree; the platform's: all of them).
+   */
+  function ownFiles(root: string, consumer: boolean): string[] {
+    const shipped = new Set(
+      (
+        JSON.parse(
+          readFileSync(join(root, "platform/modules/platform-paths.json"), "utf8")
+        ) as { paths: string[] }
+      ).paths
+    );
+    const out: string[] = [];
+    for (const dir of ["", "scripts", "docs"]) {
+      const abs = join(root, dir);
+      if (!existsSync(abs)) continue;
+      for (const n of readdirSync(abs)) {
+        const rel = dir ? `${dir}/${n}` : n;
+        if (OWN_FILE.test(rel) && (!consumer || shipped.has(rel))) out.push(rel);
+      }
+    }
+    return out.sort();
+  }
+  /** The own files a config does not exclude. */
+  const notExcluded = (file: string, own: readonly string[]) => {
+    const { exclude = [] } = JSON.parse(readFileSync(file, "utf8")) as {
+      exclude?: string[];
+    };
+    return own.filter((f) => !exclude.includes(`/${f}`));
+  };
+
+  it("every register, baseline and app file the platform ships is excluded by the template, and by this repository's own sync config (TASK-240 R2)", () => {
+    const consumer = existsSync(config);
+    const own = ownFiles(process.cwd(), consumer);
+    expect(own).toContain("identity-register.json");
+    // BECAUSE (REVIEW-B L2): R1's template kept /identity-register.json, and
+    // docs/credential-register.json, in the sync.
+    for (const file of configs)
+      expect([file, notExcluded(file, own)]).toEqual([file, []]);
+  });
+
+  it("[self-test] an own file the config does not exclude is named; one it excludes, or another kind, is not", () => {
+    const dir = mkdtempSync(join(tmpdir(), "own-files-"));
+    try {
+      mkdirSync(join(dir, "platform/modules"), { recursive: true });
+      mkdirSync(join(dir, "scripts"));
+      mkdirSync(join(dir, "docs"));
+      for (const f of [
+        "a-register.json",
+        "b-baseline.json",
+        "c.app.json",
+        "scripts/d.app.json",
+        "docs/e-register.json",
+        "package.json",
+        "docs/f.md",
+      ])
+        writeFileSync(join(dir, f), "{}");
+      writeFileSync(
+        join(dir, "platform/modules/platform-paths.json"),
+        JSON.stringify({
+          paths: ["a-register.json", "b-baseline.json", "docs/e-register.json"],
+        })
+      );
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({ exclude: ["/a-register.json", "b-baseline.json"] })
+      );
+      expect(notExcluded(join(dir, "config.json"), ownFiles(dir, false))).toEqual([
+        "b-baseline.json",
+        "c.app.json",
+        "docs/e-register.json",
+        "scripts/d.app.json",
+      ]);
+      // A consumer: only the ones the platform ships.
+      expect(notExcluded(join(dir, "config.json"), ownFiles(dir, true))).toEqual([
+        "b-baseline.json",
+        "docs/e-register.json",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(configs.length ? configs : ["(none)"])(
     "every exclude in %s is anchored",
     (file) => {

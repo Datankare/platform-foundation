@@ -28,6 +28,33 @@ Editor ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md) §1 step 2 lists each wit
 `REFRESH_COOKIE_KEY` for 30 days more), then the code. Consumer steps: §1b, the twelve "Release
 candidate" rows.
 
+- **Platform classes and state recognised across the build's module copies (TASK-240, ADR-062).** A
+  production build loads a platform module once for `instrumentation.ts` and once per route layer,
+  and what boot installs belongs to the boot copy: a route's `instanceof` against its own copy was
+  false (a WAV with an 8 kHz header answered 500, not 422 `audio.invalid`), and module-level state
+  was one per copy (an app's `registerDeletionModule` and `registerExportModule` at boot never
+  reached the account routes; a classifier, detector or risk policy set at boot never reached a
+  route). Every class an `instanceof` names carries
+  `recogniseAcrossCopies(this, "datankare.<directory>.<Class>.v1")` in its first static block
+  (`platform/kernel/identity.ts`); a private brand is asked of every copy (`brandAcrossCopies`); the
+  platform's registries, caches, counters and boot seams live in ADR-032's registry. The guard
+  (`__tests__/identity-across-copies.test.ts`) refuses a checked class with no mark, a name or
+  prototype check, and any brand, weak collection, AsyncLocalStorage, module-private Symbol, piece
+  of module state or class-name text not listed with its reason in `identity-register.json`;
+  `__tests__/outside-next-loaders.test.ts` lists every place that loads the code outside Next.
+  Consumer steps: mark your own classes that an `instanceof` names (the guard names each, with its
+  key); keep your own `identity-register.json` (`node scripts/identity-scan.cjs --write`, then a
+  reason for each listed item); sync-exclude `/identity-register.json` and
+  `/docs/credential-register.json` (both now in `docs/templates/sync-config.json`); register into a
+  platform registry at boot (`instrumentation.ts`) or idempotently by key, never at module load,
+  which runs once per module copy (ADR-062 D6: `registerTool` takes the same declaration under a
+  held id as registered and throws on a different one; `subscribeSessionEvents` holds one function
+  once, but a subscriber made at module load is a different function in each copy, so subscribe at
+  boot). The guard reads the references to each top-level binding through the forms it models
+  (ADR-062 D6, R4 and R5): one changed, or handed where the scan cannot follow, is listed and needs
+  a reason — a constant every copy holds equal says so — and a reference in a form the scan has no
+  rule for fails until rewritten. A form it does not model, or a call its trusted table summarises
+  wrongly, may read as a read: a stated limit (D6), not a guarantee. No migration.
 - **Deleting an account asks for its address and a fresh proof (TASK-232; migration 077, applied
   before the build: the audit action `account_deletion_requested`).** The account page's **Delete my
   account** asks the person to type the address they sign in with (the field starts empty; the

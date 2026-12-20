@@ -94,6 +94,10 @@ ActivitySession<TState, TAction>                 ← generic runtime object
 | `subscribeSessionEvents(fn)`     | Subscribe to the session event stream; returns an unsubscribe. |
 | `resetSessionEventSubscribers()` | Testing only.                                                  |
 
+`subscribeSessionEvents` holds a function once (ADR-062 D6): the subscribers are one per process, so
+a subscriber added again hears each event once. Subscribe at boot (`instrumentation.ts`), not at
+module load: each module copy's load would make its own function.
+
 Types (`ActivitySession`, `ActivityDefinition`, `ActionContext`, `SessionEvent`, `Capability`,
 `EffectType`, `RiskLevel`, `ActionResult`, `VersionedState`, `CommitResult`, `TurnState`, …)
 are exported from `./types`.

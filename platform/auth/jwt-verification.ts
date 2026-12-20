@@ -46,6 +46,7 @@ import {
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { getSingleton } from "@/platform/kernel/singleton";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /**
  * The longest one request waits for the signing keys, in all — the backoff and every fetch it
@@ -60,6 +61,10 @@ export const ACCESS_TOKEN_ALGORITHM = "RS256";
 
 /** The keys could not be fetched, and no recent ones can stand in. */
 export class JwksUnavailableError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.JwksUnavailableError.v1");
+  }
+
   constructor(readonly reason: string) {
     super(`signing keys unavailable: ${reason}`);
     this.name = "JwksUnavailableError";

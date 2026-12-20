@@ -23,6 +23,7 @@
  */
 
 import { AUDIO_TYPES } from "@/platform/voice/canonical-wav";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** Recorder types in order of preference under the current D-3 decision ("audio/mp4" never by default). */
 export const RECORDER_TYPES: readonly string[] = AUDIO_TYPES.recorder;
@@ -34,6 +35,10 @@ export type RecorderCode =
   MicrophoneFailure | "recording_interrupted" | "browser_unsupported";
 
 export class RecorderError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.voice.RecorderError.v1");
+  }
+
   readonly code: RecorderCode;
   constructor(code: RecorderCode, cause?: unknown) {
     super(code);

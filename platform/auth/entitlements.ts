@@ -30,6 +30,7 @@ import {
 } from "@/platform/auth/role-governance";
 import type { Tx } from "@/platform/data";
 import { hasCanonicalUuidShape, sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 export interface EntitlementGrant {
   userId: string;
@@ -48,6 +49,10 @@ export interface EntitlementRevoke {
 
 /** A grant or revoke refused by a rule, with its coded reason. */
 export class EntitlementRuleError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.EntitlementRuleError.v1");
+  }
+
   constructor(readonly refusal: RoleRefusal) {
     super(refusal.code);
     this.name = "EntitlementRuleError";

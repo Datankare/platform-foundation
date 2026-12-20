@@ -427,11 +427,16 @@ const G11_DYNAMIC_ALLOWED: Readonly<Record<string, number>> = {
   // R7B (G11 typed): plain JavaScript the checker cannot type, so every read by a variable key
   // counts — operator and CI scripts and the lint rules (never bundled, never served), and the
   // vendored deepmerge (whose reads are guarded by its own propertyIsUnsafe, and never called).
+  // TASK-240: the identity scan reads its register's sections by name, and the global object by a
+  // class name only for `typeof` (whether `instanceof X` names a runtime global), never a call; R4:
+  // and a parameter by its position, and its own notes by the kind of reference ("changed",
+  // "imported", "escapes") — arrays of its own records, never called.
   "eslint-rules/every-needs-nonempty.cjs": 2,
   "scripts/catalog-definitions-check.mjs": 4,
   "scripts/check-model-ids.mjs": 3,
   "scripts/coverage-ratchet.mjs": 4,
   "scripts/deploy-smoke.mjs": 4,
+  "scripts/identity-scan.cjs": 17,
   "scripts/module-manifest.cjs": 22,
   "scripts/override-audit.mjs": 2,
   "scripts/process-check.mjs": 26,

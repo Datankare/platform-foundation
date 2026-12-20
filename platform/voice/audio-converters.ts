@@ -187,10 +187,18 @@ function withinDeadline<T>(p: Promise<T>, request: ConversionRequest): Promise<T
 /** A deadline that is not a number still ends (the route's own budget). */
 const AUDIO_ROUTE_DEADLINE_FALLBACK_MS = 28_000;
 
-/** The class name of a thrown value, never its message (which may hold input). */
+/** A name that is an identifier: a class's, never text from input. */
+const IDENTIFIER = /^[a-z_$][\w$]{0,63}$/i;
+
+/**
+ * The class name of a thrown value, never its message (which may hold input): its `name`, which
+ * every platform error sets in its constructor — never the constructor's own name, which the
+ * production build minifies (`av`; TASK-240 R2, REVIEW-B L5). Only an identifier is logged;
+ * anything else is "Error".
+ */
 function className(e: unknown): string {
-  if (e instanceof Error) return e.constructor?.name || e.name || "Error";
-  return typeof e;
+  if (!(e instanceof Error)) return typeof e;
+  return typeof e.name === "string" && IDENTIFIER.test(e.name) ? e.name : "Error";
 }
 
 /**

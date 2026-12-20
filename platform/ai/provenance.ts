@@ -11,6 +11,7 @@
  */
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { getSingleton } from "@/platform/kernel/singleton";
 import {
   getProvenanceSigningKey,
   getPreviousProvenanceSigningKey,
@@ -183,12 +184,18 @@ const DEFAULT_DETECTOR: SyntheticDetector = async () => ({
   confidence: 0,
   unconfigured: true,
 });
-let detector: SyntheticDetector = DEFAULT_DETECTOR;
+/**
+ * The process's detector (ADR-032's registry, TASK-240 R2): an app sets it at boot, in
+ * instrumentation's module copy, and the routes read it from theirs — a module-level variable would
+ * hold the boot copy's detector only, and every route would go on with the default.
+ */
+const detectorSeam = (): { current: SyntheticDetector } =>
+  getSingleton("platform.ai.provenance.detector", () => ({ current: DEFAULT_DETECTOR }));
 export function setSyntheticDetector(d: SyntheticDetector): void {
-  detector = d;
+  detectorSeam().current = d;
 }
 export function resetSyntheticDetector(): void {
-  detector = DEFAULT_DETECTOR;
+  detectorSeam().current = DEFAULT_DETECTOR;
 }
 
 /**
@@ -200,7 +207,7 @@ export async function detectSyntheticOrigin(
   content: ImageBytes
 ): Promise<DetectionSignal> {
   try {
-    const signal = await detector(content);
+    const signal = await detectorSeam().current(content);
     if (typeof signal?.synthetic !== "boolean") {
       return { synthetic: true, confidence: 0, unconfigured: true };
     }

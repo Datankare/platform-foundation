@@ -647,8 +647,10 @@ export function specTargets(specs: readonly SourceText[]): SpecScan {
             n.arguments.forEach((a, i) => {
               const next = n.arguments[i + 1];
               if (!next) return;
+              // A name bound to null reads as no values, and no values is no method (TASK-240:
+              // `let sent: Buffer | null = null`, then a header, was read as a method and a path).
               const m = r.text(a, n, env);
-              if (!m || !m.every((x) => METHODS.includes(x))) return;
+              if (!m || m.length === 0 || !m.every((x) => METHODS.includes(x))) return;
               const p = strip(next);
               if (ts.isIdentifier(p) && r.parameterOf(p.text, n) && !env.has(p.text))
                 return;
@@ -1347,6 +1349,31 @@ describe("browser specs wait for requests the app makes (TASK-217)", () => {
     };
     expect(awaitedRequestFindings([], [opaque], [], {}, {})).toEqual([
       "components/Y.tsx: /api/y: a request whose method the scan cannot read (it would answer a wait for any method) — make it readable, or list it in ANY_METHOD with why",
+    ]);
+  });
+});
+
+describe("the request scan reads a value bound to null as nothing (TASK-240)", () => {
+  it("[self-test] an argument that reads as no values is not a method: the value after it is not a path (TASK-240)", () => {
+    const spec = (sent: string): SourceText[] => [
+      {
+        file: "e2e/planted.spec.ts",
+        text: [
+          `let sent: Buffer | null = ${sent};`,
+          `const part = multipartPart(sent, req.headers()["content-type"] ?? "", "file");`,
+          `const got = await apiFetch(request, ADMIN, "GET", somewhere());`,
+        ].join("\n"),
+      },
+    ];
+    // Bound to null: no method, so its neighbour is no path. The helper given a method still has
+    // its path read, and an unreadable one is still a finding.
+    expect(awaitedRequestFindings(spec("null"), [], [])).toEqual([
+      "e2e/planted.spec.ts: somewhere() (line 3): a request path the scan cannot read — not in ALLOWED",
+    ]);
+    // Bound to a method, it is one: the header after it is a path the scan cannot read.
+    expect(awaitedRequestFindings(spec(`"POST"`), [], [])).toEqual([
+      'e2e/planted.spec.ts: req.headers()["content-type"] ?? "" (line 2): a request path the scan cannot read — not in ALLOWED',
+      "e2e/planted.spec.ts: somewhere() (line 3): a request path the scan cannot read — not in ALLOWED",
     ]);
   });
 });

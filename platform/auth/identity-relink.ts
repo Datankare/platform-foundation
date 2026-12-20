@@ -121,6 +121,7 @@ import { sameId } from "@/platform/auth/same-id";
 import { recordHash } from "@/platform/auth/record-hash";
 import { logCaught } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -408,6 +409,10 @@ export const CHUNK_OUTCOME_UNKNOWN =
  * (review 16 M2): the report says which, in these words — never a cache's own text (R-77).
  */
 export class NotPublishedError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.NotPublishedError.v1");
+  }
+
   constructor(readonly parts: readonly string[]) {
     super(`not published (${parts.join("; ")})`);
     this.name = "NotPublishedError";
@@ -416,6 +421,10 @@ export class NotPublishedError extends Error {
 export const CHUNK_FAILED = "the chunk failed (the detail is in the log)";
 
 export class RelinkUsageError extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.RelinkUsageError.v1");
+  }
+
   /**
    * The operator's usage text: written by this module (a flag, a missing value), never another
    * error's, so the command prints it as it is (R-77).
@@ -1072,8 +1081,17 @@ function contestedSubjects(plans: readonly AccountPlan[]): Set<string> {
   return twice;
 }
 
-/** An address changed between the preview and its locked plan (or while it was applied). */
-class ChangedMeanwhile extends Error {
+/**
+ * An address changed between the preview and its locked plan (or while it was applied).
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class ChangedMeanwhile extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.ChangedMeanwhile.v1");
+  }
+
   constructor(
     readonly code: RefusalCode,
     /** The refusal's text for the report: this module's own words (R-77). */
@@ -1084,8 +1102,17 @@ class ChangedMeanwhile extends Error {
   }
 }
 
-/** The run stops in this chunk: its transaction rolls back, carrying the chunk's plans. */
-class ChunkStopped extends Error {
+/**
+ * The run stops in this chunk: its transaction rolls back, carrying the chunk's plans.
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class ChunkStopped extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.ChunkStopped.v1");
+  }
+
   constructor(readonly plans: AccountPlan[]) {
     super("chunk stopped by a refusal");
     this.name = "ChunkStopped";

@@ -14,6 +14,7 @@
 import { AICallMetrics, AIUsage, ModelTier, MODEL_REGISTRY } from "./types";
 import { logger } from "@/lib/logger";
 import { tryGetObservability } from "@/platform/observability";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 // ---------------------------------------------------------------------------
 // Cost calculation
@@ -41,7 +42,14 @@ export function estimateCost(tier: ModelTier, usage: AIUsage | undefined): numbe
 // ---------------------------------------------------------------------------
 
 /** In-memory metrics buffer — always available, even without observability. */
-const metricsBuffer: AICallMetrics[] = [];
+/**
+ * The recent calls (one per process, ADR-032's registry, TASK-240 R2: instrumentation's module copy
+ * and the routes' share it).
+ */
+const metricsBuffer: AICallMetrics[] = getSingleton(
+  "platform.ai.instrumentation.metrics",
+  (): AICallMetrics[] => []
+);
 const MAX_BUFFER_SIZE = 1000;
 
 export function recordMetrics(metrics: AICallMetrics): void {

@@ -49,6 +49,7 @@ import type {
 import type { ExplanationChain } from "@/platform/rag/types";
 import type { SafetyCategory } from "@/prompts/safety/classify-v1";
 import { sameId } from "@/platform/auth/same-id";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 // ---------------------------------------------------------------------------
 // Source → priority (P6: compile-time exhaustive map, not a switch)
@@ -879,8 +880,17 @@ interface StatusChangeRecord {
 }
 
 /** A restoration that could not be made; the message is the failure returned to the caller. */
-/** A restoration refused for a reason this module states (its words: shown to the reviewer). */
-class RestoreFailure extends Error {
+/**
+ * A restoration refused for a reason this module states (its words: shown to the reviewer).
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class RestoreFailure extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.moderation.RestoreFailure.v1");
+  }
+
   constructor(readonly reason: string) {
     super(reason);
   }

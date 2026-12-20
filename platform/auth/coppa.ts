@@ -26,6 +26,7 @@ export type ParentalConsentStatus = "not_required" | "pending" | "granted" | "de
 export type { AgeVerificationResult } from "@/platform/auth/age";
 export { calculateAge, evaluateAge } from "@/platform/auth/age";
 import { evaluateAge, type AgeVerificationResult } from "@/platform/auth/age";
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** A date of birth that is not a real, past calendar date: the result's `error` (R-77). */
 export const INVALID_BIRTH_DATE = "the date of birth is not a real, past calendar date";
@@ -37,8 +38,17 @@ export const AGE_ALREADY_RECORDED =
 /** Parental consent recorded for an account that does not need it. */
 export const CONSENT_NOT_NEEDED = "this account does not need parental consent";
 
-/** The update matched no row: the refusal its result names, never a store's text. */
-class NothingToUpdate extends Error {}
+/**
+ * The update matched no row: the refusal its result names, never a store's text.
+ *
+ * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
+ * caught inside this module.
+ */
+export class NothingToUpdate extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.auth.NothingToUpdate.v1");
+  }
+}
 
 /**
  * Record age verification for a user.

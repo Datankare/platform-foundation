@@ -15,6 +15,8 @@
  * @see ROADMAP.md Phase 2 Sprint 4 — GDPR hard purge
  */
 
+import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+
 /**
  * Status of a purge operation. `indeterminate` (N-27): the time limit ran out while a handler was
  * running — the pipeline stopped waiting and started no further handler, but the one running may
@@ -45,6 +47,10 @@ export interface PurgeStepResult {
 
 /** A handler's refusal: coded, nothing changed (not a failure of the store). */
 export class PurgeStepRefused extends Error {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.gdpr.PurgeStepRefused.v1");
+  }
+
   constructor(
     readonly code: string,
     readonly params: Record<string, string | number>

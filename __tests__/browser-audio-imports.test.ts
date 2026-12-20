@@ -9,7 +9,9 @@
  * Rules, each read from the TypeScript AST (identifiers and import declarations — never comments
  * or strings):
  *   R1  "@/platform/voice/browser-audio" and "@/platform/voice/browser-recorder" import only
- *       "@/platform/voice/canonical-wav" (and DOM globals) — no server module, no package.
+ *       "@/platform/voice/canonical-wav" and "@/platform/kernel/identity" (and DOM globals) — no
+ *       server module, no package. The identity file (TASK-240: their error classes are marked
+ *       for `instanceof` across module copies) imports nothing itself, which R1 checks too.
  *   R2  `encodeCanonicalPcm`, the browser's way to mint a CanonicalWav, is imported only by
  *       browser-audio.ts (tests aside).
  *   R4  neither browser module reads the browser's name or version (`navigator.userAgent`,
@@ -180,6 +182,11 @@ export function specifierPath(from: string, spec: string): string {
 const CANONICAL_PATH = "platform/voice/canonical-wav";
 const isCanonicalFrom = (from: string, s: string) =>
   specifierPath(from, s) === CANONICAL_PATH;
+/** R1's one other import (TASK-240): the kernel's identity marks, a file that imports nothing. */
+const IDENTITY = "@/platform/kernel/identity";
+const IDENTITY_FILE = "platform/kernel/identity.ts";
+const isIdentityFrom = (from: string, s: string) =>
+  specifierPath(from, s) === "platform/kernel/identity";
 
 const NAME_READS = ["userAgent", "vendor", "appVersion", "userAgentData", "platform"];
 
@@ -226,10 +233,12 @@ export function r4Problems(file: string, text: string): string[] {
 /** R1: what a browser module imports besides canonical-wav. */
 export function r1Problems(file: string, text: string): string[] {
   return importsOf(file, text)
-    .filter((i) => !isCanonicalFrom(file, i.specifier))
+    .filter(
+      (i) => !isCanonicalFrom(file, i.specifier) && !isIdentityFrom(file, i.specifier)
+    )
     .map(
       (i) =>
-        `${file}: imports "${i.specifier}" — a browser module imports only ${CANONICAL}`
+        `${file}: imports "${i.specifier}" — a browser module imports only ${CANONICAL} and ${IDENTITY}`
     );
 }
 
@@ -318,6 +327,8 @@ describe("the browser audio modules' imports (T20)", () => {
   it("R1: browser-audio.ts and browser-recorder.ts import only canonical-wav — and do import it", () => {
     for (const f of BROWSER_MODULES) {
       expect(r1Problems(f, read(f))).toEqual([]);
+      // What R1 lets them import imports nothing (TASK-240): the browser bundle stays server-free.
+      expect(importsOf(IDENTITY_FILE, read(IDENTITY_FILE))).toEqual([]);
       expect([
         f,
         importsOf(f, read(f)).some((i) => isCanonicalFrom(f, i.specifier)),
@@ -497,13 +508,18 @@ describe("planted violations (self-tests)", () => {
       'import fs from "fs";',
       'const x = require("@/platform/voice/google-stt");',
       'export { y } from "@/lib/z";',
+      'import { recogniseAcrossCopies } from "@/platform/kernel/identity";',
+      'import { getSingleton } from "@/platform/kernel/singleton";',
     ].join("\n");
     expect(r1Problems(BROWSER_RECORDER, planted)).toEqual([
-      `${BROWSER_RECORDER}: imports "@/lib/db" — a browser module imports only ${CANONICAL}`,
-      `${BROWSER_RECORDER}: imports "fs" — a browser module imports only ${CANONICAL}`,
-      `${BROWSER_RECORDER}: imports "@/platform/voice/google-stt" — a browser module imports only ${CANONICAL}`,
-      `${BROWSER_RECORDER}: imports "@/lib/z" — a browser module imports only ${CANONICAL}`,
+      `${BROWSER_RECORDER}: imports "@/lib/db" — a browser module imports only ${CANONICAL} and ${IDENTITY}`,
+      `${BROWSER_RECORDER}: imports "fs" — a browser module imports only ${CANONICAL} and ${IDENTITY}`,
+      `${BROWSER_RECORDER}: imports "@/platform/voice/google-stt" — a browser module imports only ${CANONICAL} and ${IDENTITY}`,
+      `${BROWSER_RECORDER}: imports "@/lib/z" — a browser module imports only ${CANONICAL} and ${IDENTITY}`,
+      `${BROWSER_RECORDER}: imports "@/platform/kernel/singleton" — a browser module imports only ${CANONICAL} and ${IDENTITY}`,
     ]);
+    // The identity file itself imports nothing: a planted import there is reported.
+    expect(r1Problems(IDENTITY_FILE, 'import { x } from "@/lib/z";')).toHaveLength(1);
   });
 
   it("[self-test] R2: a route importing the encoder, renamed, by namespace, or re-exported", () => {

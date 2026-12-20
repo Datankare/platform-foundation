@@ -58,6 +58,7 @@ import {
   type ResponseSchema,
   type ResponseSchemaNode,
 } from "@/platform/errors/response-schema";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 /** The error an export over EXPORT_MAX_ROWS rows answers with (nothing is disclosed). */
 export const EXPORT_TOO_LARGE = "export.too_large";
@@ -135,7 +136,14 @@ export interface ExportModule {
   ) => Promise<{ data: Record<string, unknown>; error?: string }>;
 }
 
-const registeredExportModules: ExportModule[] = [];
+/**
+ * The registered export modules (one per process, ADR-032's registry, TASK-240 R2:
+ * instrumentation's module copy and the routes' share it).
+ */
+const registeredExportModules: ExportModule[] = getSingleton(
+  "platform.auth.data-export.modules",
+  (): ExportModule[] => []
+);
 
 /**
  * Register a module's data export handler.

@@ -5,9 +5,14 @@
  * Serves, on 127.0.0.1 only and every path under /audio-gate/:
  *   /audio-gate/                 the gate page (a Start button; the click is the gesture audio needs)
  *   /audio-gate/m/<module>.js    the SHIPPED modules platform/voice/{canonical-wav,browser-audio,
- *                                browser-recorder}.ts, transpiled with the repository's TypeScript
- *                                and loaded through an import map that resolves their
- *                                "@/platform/voice/…" imports
+ *                                browser-recorder}.ts and every module they import, transitively
+ *                                (platform/kernel/identity.ts since TASK-240, at
+ *                                m/kernel-identity.js), transpiled with the repository's TypeScript
+ *                                and loaded through an import map that resolves every "@/…" import
+ *                                they make; an import the page could not resolve (a package, a
+ *                                relative path, a file that is not there) stops the server at start,
+ *                                never the page (TASK-240 R2, REVIEW-B H1: the map held the three
+ *                                voice modules only, and the page waited out its timeout)
  *   /audio-gate/runner.mjs       the in-page gate logic (shared by the Playwright spec and Safari)
  *   /audio-gate/expect.json      the per-engine expectation table
  *   /audio-gate/fx/<name>        the committed fixtures (__tests__/fixtures/audio) and the ones
@@ -23,18 +28,128 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
 import { createServer as createHttps } from "node:https";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
 const FIXTURES = join(ROOT, "__tests__", "fixtures", "audio");
-const MODULES = ["canonical-wav", "browser-audio", "browser-recorder"];
+/** The modules the gate runs (runner.mjs imports them as ./m/<name>.js). */
+const ENTRIES = [
+  "platform/voice/canonical-wav.ts",
+  "platform/voice/browser-audio.ts",
+  "platform/voice/browser-recorder.ts",
+];
 export const BASE = "/audio-gate/";
 
-function transpile(file) {
-  return ts.transpileModule(readFileSync(file, "utf8"), {
+/**
+ * The served name of a module: platform/voice/x.ts → x (runner.mjs's names), any other
+ * platform/a/b.ts → a-b (platform/kernel/identity.ts → kernel-identity).
+ */
+export function servedName(file) {
+  const path = file.replace(/^platform\//, "").replace(/\.tsx?$/, "");
+  return path.startsWith("voice/")
+    ? path.slice("voice/".length)
+    : path.split("/").join("-");
+}
+
+/** The specifiers a transpiled module imports (type-only imports are gone by then). */
+export function importsOf(js) {
+  const out = [];
+  const sf = ts.createSourceFile(
+    "m.js",
+    js,
+    ts.ScriptTarget.ES2022,
+    true,
+    ts.ScriptKind.JS
+  );
+  for (const st of sf.statements) {
+    if (
+      (ts.isImportDeclaration(st) || ts.isExportDeclaration(st)) &&
+      st.moduleSpecifier &&
+      ts.isStringLiteral(st.moduleSpecifier)
+    )
+      out.push(st.moduleSpecifier.text);
+  }
+  const dynamic = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments[0] &&
+      ts.isStringLiteralLike(node.arguments[0])
+    )
+      out.push(node.arguments[0].text);
+    ts.forEachChild(node, dynamic);
+  };
+  dynamic(sf);
+  return out;
+}
+
+/**
+ * Every module the entries need, transitively: { file, name, specifier, js } each, `specifier` the
+ * "@/…" the import map resolves. `read(file)` gives a file's source, or null when it is not there.
+ * Throws, naming the importer, for an import the page cannot resolve: a package, a relative path, a
+ * path that leaves the repository, or a file that is not there.
+ */
+export function moduleGraph(entries = ENTRIES, read = readSource) {
+  const out = new Map();
+  const visit = (file, from) => {
+    if (out.has(file)) return;
+    const source = read(file);
+    if (source === null)
+      throw new Error(
+        `the browser-audio gate cannot serve ${file} (imported by ${from})`
+      );
+    const js = transpile(file, source);
+    const specifier = `@/${file.replace(/\.tsx?$/, "")}`;
+    out.set(file, { file, name: servedName(file), specifier, js });
+    for (const spec of importsOf(js)) {
+      if (!spec.startsWith("@/"))
+        throw new Error(
+          `the browser-audio gate's page cannot resolve "${spec}" (imported by ${file}): serve.mjs maps "@/" imports only`
+        );
+      const base = spec.slice(2);
+      // Only the repository's own files: no `..` or `.` segment, no absolute path, nothing that
+      // resolves outside ROOT (R3, REVIEW-R2-A N1).
+      const inside = resolve(ROOT, base);
+      if (
+        base.split(/[\\/]/).some((seg) => seg === ".." || seg === ".") ||
+        isAbsolute(base) ||
+        !inside.startsWith(ROOT + sep)
+      )
+        throw new Error(
+          `the browser-audio gate cannot serve "${spec}" (imported by ${file}): it leaves the repository`
+        );
+      const found = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find(
+        (f) => read(f) !== null
+      );
+      if (!found)
+        throw new Error(
+          `the browser-audio gate cannot serve "${spec}" (imported by ${file}): no such file`
+        );
+      visit(found, file);
+    }
+  };
+  for (const e of entries) visit(e, "the gate");
+  const names = new Set();
+  for (const m of out.values()) {
+    if (names.has(m.name)) throw new Error(`two served modules are named ${m.name}`);
+    names.add(m.name);
+  }
+  return [...out.values()];
+}
+
+function readSource(file) {
+  try {
+    return readFileSync(join(ROOT, file), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function transpile(file, source = readFileSync(file, "utf8")) {
+  return ts.transpileModule(source, {
     compilerOptions: {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.ESNext,
@@ -67,9 +182,9 @@ function committedFixtures() {
   return out;
 }
 
-function page() {
+function page(modules) {
   const imports = Object.fromEntries(
-    MODULES.map((m) => [`@/platform/voice/${m}`, `${BASE}m/${m}.js`])
+    modules.map((m) => [m.specifier, `${BASE}m/${m.name}.js`])
   );
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Browser audio gate</title>
@@ -105,8 +220,9 @@ export async function startServer({ port = 0, lan = false, cert, key } = {}) {
   // nothing (an object's inherited keys did, and the server crashed on them).
   const files = new Map();
   const add = (key, value) => files.set(key, value);
+  const modules = moduleGraph();
   const base = {
-    "": { type: "text/html; charset=utf-8", body: Buffer.from(page()) },
+    "": { type: "text/html; charset=utf-8", body: Buffer.from(page(modules)) },
     "runner.mjs": {
       type: "text/javascript",
       body: readFileSync(join(HERE, "runner.mjs")),
@@ -117,11 +233,8 @@ export async function startServer({ port = 0, lan = false, cert, key } = {}) {
     },
   };
   for (const [k, v] of Object.entries(base)) add(k, v);
-  for (const m of MODULES) {
-    add(`m/${m}.js`, {
-      type: "text/javascript",
-      body: Buffer.from(transpile(join(ROOT, "platform", "voice", `${m}.ts`))),
-    });
+  for (const m of modules) {
+    add(`m/${m.name}.js`, { type: "text/javascript", body: Buffer.from(m.js) });
   }
   const committed = committedFixtures();
   const fixtures = { ...committed, ...(await generatedFixtures(committed)) };
