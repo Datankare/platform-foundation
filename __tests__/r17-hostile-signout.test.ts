@@ -53,6 +53,7 @@ import { createAuthPoolShapeProbe } from "@/platform/auth/pool-shape-probe";
 import { MemorySessionStore, setSessionStore } from "@/platform/auth/session-store";
 import { DEFAULT_TENANT_ID, runWithTenant } from "@/platform/tenancy/context";
 import { startTestSession } from "./helpers/session";
+import { secretWith } from "@/__tests__/helpers/secret-match";
 
 const VICTIM = "0a1b2c3d-4e5f-4a6b-8c7d-8e9f01234567";
 const ATTACKER = "6f1c2d3e-4a5b-4c6d-8e7f-901234567890";
@@ -143,7 +144,10 @@ describe("review 17 M1: a forged legacy refresh cookie is no cookie", () => {
     );
     expect(res.status).toBe(200);
     expect(provider.signOut).toHaveBeenCalledTimes(1);
-    expect(provider.signOut).toHaveBeenCalledWith("", "refresh-v");
+    expect(provider.signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("refresh-v", "cognito.refresh-token")
+    );
     // Holding a refresh token proves nothing the record is willing to state (no session ended).
     expect(logoutRecords()).toEqual([]);
   });
@@ -160,8 +164,8 @@ describe("review 17 M1: only the session's own subject is ended and recorded", (
     expect((await recordOf(a.idHash))?.revokedReason).toBe("sign_out");
     expect((await recordOf(b.idHash))?.revokedAt).toBeUndefined();
     expect(provider.signOut.mock.calls).toEqual([
-      ["", "refresh-a"],
-      ["", "legacy-b"],
+      [undefined, secretWith("refresh-a", "cognito.refresh-token")],
+      [undefined, secretWith("legacy-b", "cognito.refresh-token")],
     ]);
     expect(logoutRecords()).toEqual([
       expect.objectContaining({ actorId: A, targetId: A }),

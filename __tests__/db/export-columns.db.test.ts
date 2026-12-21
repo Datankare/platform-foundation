@@ -21,7 +21,7 @@
  *     and a tenant's export holds no network address, job payload, lease or tenant key.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Client } from "pg";
 import {
   connectTestDatabase,
@@ -39,6 +39,8 @@ import {
   tenantExportColumns,
 } from "@/platform/auth/user-data";
 import { writeTenantExport } from "@/platform/tenancy/admin";
+import { AUTH_SESSIONS_TABLE } from "@/platform/data/auth-sessions";
+import { SECRET_COLUMNS } from "@/platform/data/secret-columns";
 
 import { APP_TENANT_EXPORT } from "@/platform/tenancy/app-tenant-export";
 
@@ -220,5 +222,31 @@ dbDescribe("export columns: every column classified (TASK-215, A-7, A-14)", () =
     expect(lines.some((l) => l.table === "audit_log")).toBe(true);
     expect(lines.some((l) => l.table === "jobs")).toBe(true);
     expect(lines.some((l) => l.table === "rate_limit_events")).toBe(false);
+  });
+
+  it("auth_sessions is pinned: a tenant's export gives none of its columns, and no secret column anywhere (round 4, R3-L2)", async () => {
+    // The decision, as the register holds it: every auth_sessions column classified, none given.
+    expect(tenantExportColumns(AUTH_SESSIONS_TABLE, appTenantExport())).toStrictEqual([]);
+    for (const c of Object.keys(SECRET_COLUMNS)) {
+      expect(TENANT_EXPORT_COLUMNS[`${AUTH_SESSIONS_TABLE}.${c}`]).toEqual({
+        exported: false,
+        why: expect.any(String),
+      });
+    }
+    // Against Postgres: a session row's secret columns never reach the file.
+    const PLANTED_CSRF = "planted-csrf-token-".padEnd(43, "Q");
+    const t = await createTestTenant();
+    const user = await t.user("session-holder");
+    await owner(
+      "insert into auth_sessions (tenant_id, id_hash, kind, subject, method, csrf_token, sealed_tokens) values ($1::uuid, $2, 'user', $3, 'password', $4, 'planted-sealed-tokens')",
+      [t.id, createHash("sha256").update(randomUUID()).digest("hex"), user, PLANTED_CSRF]
+    );
+    let text = "";
+    await writeTenantExport(t.id, async (c) => {
+      text += c;
+    });
+    expect(text).not.toContain(PLANTED_CSRF);
+    expect(text).not.toContain("planted-sealed-tokens");
+    for (const c of Object.keys(SECRET_COLUMNS)) expect(text).not.toContain(`"${c}"`);
   });
 });

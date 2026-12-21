@@ -19,6 +19,7 @@ import {
   CognitoAuthProvider,
   type CognitoConfig,
 } from "@/platform/auth/cognito-provider";
+import { Secret } from "@/platform/kernel/secret";
 
 const CONFIG: CognitoConfig = {
   region: "us-east-1",
@@ -28,8 +29,8 @@ const CONFIG: CognitoConfig = {
   // ADR-057 D7: the session's user is read with the administrative key (AdminGetUser), never
   // with the user's own token.
   adminCredentials: {
-    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+    secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
   },
 };
 const SUB = "11111111-2222-4333-8444-555555555555";

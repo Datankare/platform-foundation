@@ -60,6 +60,32 @@ export const CHECKED_DIRS = [
 const APP_CONVENTION =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|forbidden|unauthorized|default|route|opengraph-image|twitter-image|icon|apple-icon|sitemap|robots|manifest)\.(?:ts|tsx|js|jsx)$/;
 
+/**
+ * The entry points of a test-only build, each with why (TASK-241 round 2): next.config.ts adds the
+ * `.plant` page extension only when E2E_SECRET_PLANT=1, which CI's E2E build sets. They are entries
+ * for what they import, so the self-plant's own files are reached; but they are no production
+ * entry, so they neither make a consumer entry stale nor prove one reached — the self-plant page
+ * reaches platform/security/client-plain.ts, which must stay Playform's to prove through its own
+ * home page. A `.plant` file not listed here is no entry; a listed one that is gone fails.
+ */
+export const HARNESS_ENTRIES: Readonly<Record<string, string>> = {
+  "app/e2e-secret-plant/page.plant.tsx":
+    "the self-plant page (TASK-241, DESIGN 56g v2 §3.1): renders a marker Secret as an RSC prop " +
+    "and through toClientPlain, compiled only in an E2E_SECRET_PLANT=1 build (e2e/secret-plant.spec.ts)",
+  "app/e2e-secret-plant/not-found.plant.tsx":
+    "the self-plant's not-found page (TASK-241 round 3, L4): renders a marker Secret when a plant " +
+    "page below it calls notFound(), compiled only in an E2E_SECRET_PLANT=1 build (e2e/secret-plant.spec.ts)",
+  "app/e2e-secret-plant/metadata/page.plant.tsx":
+    "the self-plant's metadata page (TASK-241 round 3, L4): generateMetadata from a marker Secret, " +
+    "compiled only in an E2E_SECRET_PLANT=1 build (e2e/secret-plant.spec.ts)",
+  "app/e2e-secret-plant/missing/page.plant.tsx":
+    "the self-plant's not-found trigger (TASK-241 round 3, L4): calls notFound() so the segment's " +
+    "not-found page renders, compiled only in an E2E_SECRET_PLANT=1 build (e2e/secret-plant.spec.ts)",
+  "app/api/e2e-secret-plant/[path]/route.plant.ts":
+    "the self-plant route (TASK-241, DESIGN 56g v2 §3.1): sends a marker Secret down each path to a " +
+    "browser, compiled only in an E2E_SECRET_PLANT=1 build (e2e/secret-plant.spec.ts)",
+};
+
 /** The root files the server, the build and the lint load: middleware, instrumentation, configs. */
 const ROOT_ENTRY =
   /^(?:proxy|middleware|instrumentation|instrumentation-client|next\.config|eslint\.config|postcss\.config)\.(?:ts|js|mjs|cjs)$/;
@@ -87,7 +113,8 @@ export const CONSUMER_ENTRIES: Readonly<
     "platform/security/client-plain.ts":
       "the boundary a registered server read crosses into a client component's props (SEC-016, " +
       "ADR-057 §4a; TASK-235 R3): Playform's app/page.tsx passes its audio offer through it; the " +
-      "platform's home reads nothing at render (its serverReads register is empty)",
+      "platform's home reads nothing at render (its serverReads register is empty; the self-plant " +
+      "page that imports it is a HARNESS_ENTRIES entry, no production one — TASK-241 round 2)",
     "platform/voice/browser-recorder.ts":
       "records the microphone in the browser (TASK-234/235): Playform's " +
       "hooks/useAudioRecorder.ts imports it; the platform's home has no audio input",
@@ -244,7 +271,10 @@ export function entryPoints(root: string): string[] {
 export interface ReachReport {
   /** Modules no entry reaches and the known list does not name. */
   readonly unreached: string[];
-  /** Known or consumer entries that name nothing unreached (reached anyway, or gone). */
+  /**
+   * Known or consumer entries that name nothing unreached (reached anyway, or gone), and harness
+   * entries that name no file.
+   */
   readonly stale: string[];
 }
 
@@ -252,10 +282,12 @@ export interface ReachReport {
 export function unreachedModules(
   root: string,
   known: Readonly<Record<string, string>>,
-  consumerEntries: Readonly<Record<string, string>> = {}
+  consumerEntries: Readonly<Record<string, string>> = {},
+  harnessEntries: Readonly<Record<string, string>> = {}
 ): ReachReport {
   const checked = (f: string) => CHECKED_DIRS.some((d) => f.startsWith(d)) && !isTest(f);
   const sources = filesUnder(root, "").filter(checked);
+  // Production entries only: a harness entry (a test-only build's) never makes a list entry stale.
   const base = entryPoints(root);
   const reachedBase = reachedFrom(root, base);
   // A list entry is an entry point for what it imports; it may only name what is not reached.
@@ -263,13 +295,17 @@ export function unreachedModules(
     sources.filter((f) => Object.keys(entries).some((k) => names(k, f)));
   const reached = reachedFrom(root, [
     ...base,
+    ...listed(harnessEntries),
     ...listed(consumerEntries),
     ...listed(known),
   ]);
   const notReachedBase = sources.filter((f) => !reachedBase.has(f));
-  const stale = [...Object.keys(consumerEntries), ...Object.keys(known)].filter(
-    (k) => !notReachedBase.some((f) => names(k, f))
-  );
+  const stale = [
+    ...[...Object.keys(consumerEntries), ...Object.keys(known)].filter(
+      (k) => !notReachedBase.some((f) => names(k, f))
+    ),
+    ...Object.keys(harnessEntries).filter((k) => !sources.includes(k)),
+  ];
   return {
     unreached: sources.filter((f) => !reached.has(f)),
     stale,
@@ -300,7 +336,8 @@ describe("every module is reached from an entry point (N-118)", () => {
     const report = unreachedModules(
       ROOT,
       KNOWN_UNREACHED[name],
-      CONSUMER_ENTRIES[name] ?? {}
+      CONSUMER_ENTRIES[name] ?? {},
+      HARNESS_ENTRIES
     );
     // Wire it into what it exists for, or remove it with its tests; never list it to pass.
     expect(report.unreached).toEqual([]);
@@ -320,6 +357,14 @@ describe("every module is reached from an entry point (N-118)", () => {
   });
 
   it("every list entry says why, and every known entry is read by a CI guard", () => {
+    for (const [entry, why] of Object.entries(HARNESS_ENTRIES)) {
+      expect([
+        entry,
+        /\.plant\.tsx?$/.test(entry),
+        CHECKED_DIRS.some((d) => entry.startsWith(d)),
+      ]).toEqual([entry, true, true]);
+      expect(why.split(/\s+/).length).toBeGreaterThanOrEqual(8);
+    }
     for (const lists of [KNOWN_UNREACHED, CONSUMER_ENTRIES]) {
       for (const [repo, entries] of Object.entries(lists)) {
         for (const [entry, why] of Object.entries(entries)) {
@@ -359,7 +404,8 @@ describe("every module is reached from an entry point (N-118)", () => {
     });
     afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-    const report = (known = {}, consumer = {}) => unreachedModules(root, known, consumer);
+    const report = (known = {}, consumer = {}, harness = {}) =>
+      unreachedModules(root, known, consumer, harness);
 
     it("[self-test] a module nothing imports is refused; one a page reaches passes", () => {
       expect(report()).toEqual({ unreached: [], stale: [] });
@@ -400,6 +446,50 @@ describe("every module is reached from an entry point (N-118)", () => {
       put("app/api/x/route.ts", 'import { r } from "@/lib/r";\nexport const GET = r;\n');
       put("lib/r.ts", "export const r = 1;\n");
       expect(report().unreached).toEqual([]);
+    });
+
+    it("[self-test] a .plant page or route is an entry only when it is a harness entry; a .plant helper never is", () => {
+      put("app/p/page.plant.tsx", 'import S from "./shown.plant";\nexport default S;\n');
+      put("app/p/shown.plant.tsx", "export default function S() { return null; }\n");
+      put("app/api/p/route.plant.ts", "export const GET = () => new Response(null);\n");
+      expect(report().unreached).toEqual([
+        "app/api/p/route.plant.ts",
+        "app/p/page.plant.tsx",
+        "app/p/shown.plant.tsx",
+      ]);
+      const harness = {
+        "app/p/page.plant.tsx": "the plant page",
+        "app/api/p/route.plant.ts": "the plant route",
+      };
+      expect(report({}, {}, harness)).toEqual({ unreached: [], stale: [] });
+      put("app/p/stray.plant.tsx", "export default 1;\n");
+      expect(report({}, {}, harness).unreached).toEqual(["app/p/stray.plant.tsx"]);
+      // A harness entry that names no file is stale.
+      expect(
+        report({}, {}, { ...harness, "app/gone/page.plant.tsx": "gone" }).stale
+      ).toEqual(["app/gone/page.plant.tsx"]);
+    });
+
+    it("[self-test] a harness entry neither makes a consumer entry stale nor proves it reached (TASK-241 round 2)", () => {
+      put("platform/boundary.ts", "export const b = 1;\n");
+      put(
+        "app/p/page.plant.tsx",
+        'import { b } from "@/platform/boundary";\nexport default b;\n'
+      );
+      const harness = { "app/p/page.plant.tsx": "the plant page" };
+      const consumer = { "platform/boundary.ts": "the consumer's home page imports it" };
+      // Reached only by the plant page: the consumer entry stands (not stale), nothing unreached.
+      expect(report({}, consumer, harness)).toEqual({ unreached: [], stale: [] });
+      // Without the consumer entry the module is still reached (by the harness entry).
+      expect(report({}, {}, harness)).toEqual({ unreached: [], stale: [] });
+      // The consumer's proof uses production entries only: the plant page is not one.
+      expect(entryPoints(root)).not.toContain("app/p/page.plant.tsx");
+      // A production page that reaches it makes the consumer entry stale, as before.
+      put(
+        "app/q/page.tsx",
+        'import { b } from "@/platform/boundary";\nexport default b;\n'
+      );
+      expect(report({}, consumer, harness).stale).toEqual(["platform/boundary.ts"]);
     });
 
     it("[self-test] scripts, the files they name, workflows and package scripts are entry points", () => {

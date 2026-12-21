@@ -417,13 +417,21 @@ const G11_DYNAMIC_ALLOWED: Readonly<Record<string, number>> = {
   // R7B (G11 typed): a read by a key the checker cannot prove names no loading member, on a value
   // that may be a function. In these TypeScript files each value read is narrowed by `typeof … ===
   // "object"` first (never a function at run time) or is only stored, compared or serialized, never
-  // called; browser-audio.ts hands the global object to its own capability check, which reads named
-  // members only.
+  // called.
   "platform/action-pipeline/canonical-json.ts": 1,
   "platform/errors/messages.ts": 1,
   "platform/errors/request-body.ts": 1,
   "platform/moderation/store.ts": 1,
-  "platform/voice/browser-audio.ts": 1,
+  // TASK-241 round 4 (R3-L1): globalSlot, the one holder of the process-wide slots, takes the
+  // global object as a value and reads and writes it by a `symbol` key the caller passes (checked
+  // `typeof key === "symbol"` first, so never a name such as "constructor"): the object alias and
+  // its two keyed accesses. The value is returned to the caller, never called here.
+  // browser-audio.ts no longer hands the global object whole to its check: it reads the four
+  // globals by name.
+  "platform/kernel/identity.ts": 3,
+  // TASK-241: a row's secret column read by its name from SECRET_COLUMNS (a constant of its own),
+  // the value narrowed by `typeof … === "string"` before it is wrapped as a Secret: never called.
+  "platform/data/secret-columns.ts": 1,
   // R7B (G11 typed): plain JavaScript the checker cannot type, so every read by a variable key
   // counts — operator and CI scripts and the lint rules (never bundled, never served), and the
   // vendored deepmerge (whose reads are guarded by its own propertyIsUnsafe, and never called).

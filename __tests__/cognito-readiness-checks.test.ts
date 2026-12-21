@@ -25,6 +25,7 @@ import {
 } from "@/platform/auth/admin-key-readiness";
 import { TEST_JWKS } from "./helpers/test-jwt";
 import { renderShown, type ShownText } from "@/platform/errors/shown-text";
+import { Secret } from "@/platform/kernel/secret";
 
 const BASE: CognitoConfig = {
   region: "us-east-1",
@@ -36,8 +37,8 @@ const BASE: CognitoConfig = {
 const ADMIN: CognitoConfig = {
   ...BASE,
   adminCredentials: {
-    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+    secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
   },
 };
 
@@ -153,7 +154,7 @@ describe("checkClientSecret (N-52)", () => {
   it("without the administrative key: not checkable, nothing sent", async () => {
     const r = await new CognitoAuthProvider({
       ...BASE,
-      clientSecret: SECRET,
+      clientSecret: Secret.of(SECRET),
     }).checkClientSecret();
     expect(r.state).toBe("not_checkable");
     expect(mockFetch).not.toHaveBeenCalled();
@@ -161,7 +162,7 @@ describe("checkClientSecret (N-52)", () => {
 
   it("ready when the held secret is the client's; a mismatch otherwise — never the secret in the answer", async () => {
     mockFetch.mockResolvedValueOnce(ok({ UserPoolClient: { ClientSecret: SECRET } }));
-    const p = new CognitoAuthProvider({ ...ADMIN, clientSecret: SECRET });
+    const p = new CognitoAuthProvider({ ...ADMIN, clientSecret: Secret.of(SECRET) });
     expect(await p.checkClientSecret()).toEqual({ state: "ready" });
     expect(call(0)).toMatchObject({
       action: "DescribeUserPoolClient",
@@ -176,10 +177,12 @@ describe("checkClientSecret (N-52)", () => {
   });
 
   it("a client with a secret and none held, or one held for a client without: mismatch", () => {
-    expect(compareClientSecrets("x", undefined).state).toBe("mismatch");
-    expect(compareClientSecrets(undefined, "x").state).toBe("mismatch");
+    expect(compareClientSecrets(Secret.of("x"), undefined).state).toBe("mismatch");
+    expect(compareClientSecrets(undefined, Secret.of("x")).state).toBe("mismatch");
     expect(compareClientSecrets(undefined, undefined).state).toBe("ready");
-    expect(compareClientSecrets("ab", "abc").state).toBe("mismatch");
+    expect(compareClientSecrets(Secret.of("ab"), Secret.of("abc")).state).toBe(
+      "mismatch"
+    );
   });
 
   it("a refused or unanswered read is unknown", async () => {
@@ -188,7 +191,7 @@ describe("checkClientSecret (N-52)", () => {
       (
         await new CognitoAuthProvider({
           ...ADMIN,
-          clientSecret: SECRET,
+          clientSecret: Secret.of(SECRET),
         }).checkClientSecret()
       ).state
     ).toBe("unknown");

@@ -46,6 +46,7 @@ import {
 } from "@/platform/auth/identity-relink-command";
 import { storedEmail } from "@/platform/auth/user-provisioning";
 import { closedPort } from "./helpers/closed-port";
+import { Secret } from "@/platform/kernel/secret";
 
 fc.configureGlobal(fuzzParams());
 
@@ -225,8 +226,8 @@ describe("the pool client (Cognito ListUsers, against a local stand-in)", () => 
       userPoolId: "us-east-1_TestPool1",
       region: "us-east-1",
       credentials: {
-        accessKeyId: "AKIATESTTESTTESTTEST",
-        secretAccessKey: "s".repeat(40),
+        accessKeyId: Secret.of("AKIATESTTESTTESTTEST"),
+        secretAccessKey: Secret.of("s".repeat(40)),
       },
       endpoint,
       sleep: async () => undefined,

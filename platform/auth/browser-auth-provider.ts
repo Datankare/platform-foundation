@@ -11,6 +11,7 @@
 
 import type { AuthProvider, SignUpProfile } from "@/platform/auth/provider";
 import { apiFetch } from "@/platform/auth/api-fetch";
+import type { Secret } from "@/platform/kernel/secret";
 import type {
   AuthResult,
   AuthSession,
@@ -122,11 +123,11 @@ export function createBrowserAuthProvider(): AuthProvider {
       postAuth<EmailVerificationResult>("/api/auth/resend-verification", { email }),
 
     // ── MFA ──
-    setupMfa: async (_accessToken: AuthToken): Promise<MfaSetupResult> =>
+    setupMfa: async (_accessToken: Secret): Promise<MfaSetupResult> =>
       notFromTheBrowser("setupMfa"),
 
     verifyMfaSetup: async (
-      _accessToken: AuthToken,
+      _accessToken: Secret,
       _totpCode: string
     ): Promise<MfaVerifyResult> => notFromTheBrowser("verifyMfaSetup"),
 

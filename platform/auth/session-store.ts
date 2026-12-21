@@ -16,11 +16,24 @@
  * @module platform/auth
  */
 
-import { withTenantTx, hasDatabase } from "@/platform/data";
+import { hasDatabase } from "@/platform/data";
+import {
+  countLiveAuthSessions,
+  deleteTenantAuthSessions,
+  insertAuthSession,
+  readAuthSession,
+  replaceAuthSessionTokens,
+  revokeAuthSession,
+  revokeAuthSessionsOf,
+  touchAuthSession,
+  type AuthSessionRow,
+} from "@/platform/data/auth-sessions";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
 import { TenantPartitionedMap } from "@/platform/tenancy/partition";
 import { allowsHarnessSwitches } from "@/platform/providers/environment-contract";
 import type { SealedTokens } from "@/platform/auth/session-vault";
+import type { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 export type SessionKind = "user" | "guest";
 
@@ -48,7 +61,11 @@ export interface SessionRecord {
   readonly subject: string;
   /** How the session was obtained (password, mfa, sso, guest, migrated, …). */
   readonly method: string;
-  readonly csrfToken: string;
+  /**
+   * The forgery token (a Secret, TASK-241): kept as text in auth_sessions.csrf_token (it is handed
+   * back to the page, so it cannot be stored as a hash), mapped to a Secret on read.
+   */
+  readonly csrfToken: Secret;
   readonly sealedTokens: SealedTokens;
   readonly tokenVersion: number;
   /** ms since the epoch. */
@@ -170,19 +187,7 @@ export class MemorySessionStore implements SessionStore {
   }
 }
 
-interface Row {
-  id_hash: string;
-  kind: SessionKind;
-  subject: string;
-  method: string;
-  csrf_token: string;
-  sealed_tokens: string;
-  token_version: number;
-  created_at: Date | string;
-  last_seen_at: Date | string;
-  revoked_at: Date | string | null;
-  revoked_reason: string | null;
-}
+type Row = AuthSessionRow;
 
 const ms = (v: Date | string): number => (v instanceof Date ? v : new Date(v)).getTime();
 
@@ -192,8 +197,9 @@ function fromRow(r: Row): SessionRecord {
     kind: r.kind,
     subject: r.subject,
     method: r.method,
+    // TASK-241: the secret columns are Secrets from the moment platform/data reads them.
     csrfToken: r.csrf_token,
-    sealedTokens: r.sealed_tokens as SealedTokens,
+    sealedTokens: r.sealed_tokens,
     tokenVersion: Number(r.token_version),
     createdAt: ms(r.created_at),
     lastSeenAt: ms(r.last_seen_at),
@@ -203,47 +209,32 @@ function fromRow(r: Row): SessionRecord {
   };
 }
 
-/** SessionStore on Postgres through platform/data, in the request's tenant. */
+/**
+ * SessionStore on Postgres through platform/data, in the request's tenant. Every query is a named
+ * function of platform/data/auth-sessions.ts, the one file that names the table (TASK-241 round 3):
+ * the secret columns come back as Secrets, and leave only by the named reveals below.
+ */
 export class PostgresSessionStore implements SessionStore {
   async open(session: NewSession): Promise<void> {
-    await withTenantTx((tx) =>
-      tx.query(
-        `insert into auth_sessions
-           (id_hash, kind, subject, method, csrf_token, sealed_tokens, created_at, last_seen_at)
-         values ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz)`,
-        [
-          session.idHash,
-          session.kind,
-          session.subject,
-          session.method,
-          session.csrfToken,
-          session.sealedTokens,
-          new Date(session.createdAt).toISOString(),
-          new Date(session.lastSeenAt).toISOString(),
-        ]
-      )
-    );
+    await insertAuthSession({
+      idHash: session.idHash,
+      kind: session.kind,
+      subject: session.subject,
+      method: session.method,
+      csrfToken: revealSecret(session.csrfToken, "session.csrf.store"),
+      sealedTokens: revealSecret(session.sealedTokens, "session-vault.sealed.store"),
+      createdAt: new Date(session.createdAt).toISOString(),
+      lastSeenAt: new Date(session.lastSeenAt).toISOString(),
+    });
   }
 
   async find(idHash: string): Promise<SessionRecord | null> {
-    const { rows } = await withTenantTx((tx) =>
-      tx.query<Row>(
-        "select id_hash, kind, subject, method, csrf_token, sealed_tokens, token_version, created_at, last_seen_at, revoked_at, revoked_reason from auth_sessions where id_hash = $1",
-        [idHash]
-      )
-    );
-    return rows[0] ? fromRow(rows[0]) : null;
+    const row = await readAuthSession(idHash);
+    return row ? fromRow(row) : null;
   }
 
   async touch(idHash: string, at: number): Promise<boolean> {
-    const { rowCount } = await withTenantTx((tx) =>
-      tx.query(
-        `update auth_sessions set last_seen_at = greatest(last_seen_at, $2::timestamptz)
-          where id_hash = $1 and revoked_at is null`,
-        [idHash, new Date(at).toISOString()]
-      )
-    );
-    return (rowCount ?? 0) > 0;
+    return touchAuthSession(idHash, new Date(at).toISOString());
   }
 
   async replaceTokens(
@@ -251,25 +242,15 @@ export class PostgresSessionStore implements SessionStore {
     expectedVersion: number,
     sealed: SealedTokens
   ): Promise<boolean> {
-    const { rowCount } = await withTenantTx((tx) =>
-      tx.query(
-        `update auth_sessions set sealed_tokens = $3, token_version = token_version + 1
-          where id_hash = $1 and token_version = $2 and revoked_at is null`,
-        [idHash, expectedVersion, sealed]
-      )
+    return replaceAuthSessionTokens(
+      idHash,
+      expectedVersion,
+      revealSecret(sealed, "session-vault.sealed.store")
     );
-    return (rowCount ?? 0) > 0;
   }
 
   async revoke(idHash: string, reason: RevocationReason, at: number): Promise<boolean> {
-    const { rowCount } = await withTenantTx((tx) =>
-      tx.query(
-        `update auth_sessions set revoked_at = $3::timestamptz, revoked_reason = $2
-          where id_hash = $1 and revoked_at is null`,
-        [idHash, reason, new Date(at).toISOString()]
-      )
-    );
-    return (rowCount ?? 0) > 0;
+    return revokeAuthSession(idHash, reason, new Date(at).toISOString());
   }
 
   async revokeSubject(
@@ -278,30 +259,22 @@ export class PostgresSessionStore implements SessionStore {
     at: number,
     exceptIdHash?: string
   ): Promise<SessionRecord[]> {
-    const { rows } = await withTenantTx((tx) =>
-      tx.query<Row>(
-        `update auth_sessions set revoked_at = $3::timestamptz, revoked_reason = $2
-          where subject = $1 and revoked_at is null and id_hash <> $4
-        returning id_hash, kind, subject, method, csrf_token, sealed_tokens, token_version, created_at, last_seen_at, revoked_at, revoked_reason`,
-        [subject, reason, new Date(at).toISOString(), exceptIdHash ?? ""]
-      )
+    const rows = await revokeAuthSessionsOf(
+      subject,
+      reason,
+      new Date(at).toISOString(),
+      exceptIdHash ?? ""
     );
     // As they were: the caller revokes their provider tokens; they are ended in the store now.
     return rows.map((r) => fromRow({ ...r, revoked_at: null, revoked_reason: null }));
   }
 
   async countLive(subject: string): Promise<number> {
-    const { rows } = await withTenantTx((tx) =>
-      tx.query<{ n: number }>(
-        "select count(*)::int as n from auth_sessions where subject = $1 and revoked_at is null",
-        [subject]
-      )
-    );
-    return rows[0]?.n ?? 0;
+    return countLiveAuthSessions(subject);
   }
 
   async reset(): Promise<void> {
-    await withTenantTx((tx) => tx.query("delete from auth_sessions"));
+    await deleteTenantAuthSessions();
   }
 }
 

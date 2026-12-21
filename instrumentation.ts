@@ -100,8 +100,14 @@ export function register() {
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { PLATFORM_VERSION } = require("@/platform/version");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getSentryDsn } = require("@/platform/providers/secrets");
+    // TASK-241: initProviders has moved every secret setting into the secret store and out of the
+    // process environment, so the DSN is read from the store (a Secret, revealed only in Sentry's
+    // init).
+    const sentryDsn = getSentryDsn();
     initObservability({
-      sentryDsn: process.env.SENTRY_DSN,
+      sentryDsn,
       environment: process.env.NODE_ENV ?? "development",
       // The platform release (platform/version.ts) — npm_package_version is unset under a
       // standalone server, so it cannot identify a container build (ADR-055 D2).
@@ -114,7 +120,7 @@ export function register() {
 
     console.log("[instrumentation] Observability initialized", {
       errorReporter: process.env.ERROR_REPORTER ?? "noop",
-      hasSentryDsn: !!process.env.SENTRY_DSN,
+      hasSentryDsn: sentryDsn !== undefined,
     });
   } catch (err) {
     boot.recordBootFailed();

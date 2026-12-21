@@ -28,6 +28,7 @@
  */
 
 import type { AuthProvider } from "@/platform/auth/provider";
+import { Secret } from "@/platform/kernel/secret";
 
 /** Canonical inputs every AuthProvider implementation must honor. */
 export const AUTH_CONTRACT = {
@@ -120,11 +121,13 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
   describe("signOut", () => {
     it("ends one sign-in from its refresh token alone (no access token needed)", async () => {
-      await expect(auth.signOut("", fx.validRefreshToken)).resolves.toBeUndefined();
+      await expect(
+        auth.signOut(undefined, Secret.of(fx.validRefreshToken))
+      ).resolves.toBeUndefined();
     });
 
     it("completes with nothing to revoke", async () => {
-      await expect(auth.signOut("")).resolves.toBeUndefined();
+      await expect(auth.signOut(undefined)).resolves.toBeUndefined();
     });
   });
 
@@ -138,7 +141,10 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
   describe("renewSession (ADR-057 D3)", () => {
     it("renews a session for its own subject, with an expiry in epoch seconds", async () => {
-      const outcome = await auth.renewSession(fx.validRefreshToken, fx.validUserId);
+      const outcome = await auth.renewSession(
+        Secret.of(fx.validRefreshToken),
+        fx.validUserId
+      );
       expect(outcome.kind).toBe("renewed");
       if (outcome.kind !== "renewed") return;
       expect(outcome.session.userId).toBe(fx.validUserId);
@@ -150,9 +156,11 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
     it("refuses a renewal for another subject, or with no refresh token — never renews it", async () => {
       await expect(
-        auth.renewSession(fx.validRefreshToken, "someone-else")
+        auth.renewSession(Secret.of(fx.validRefreshToken), "someone-else")
       ).resolves.toEqual({ kind: "refused" });
-      await expect(auth.renewSession("", fx.validUserId)).resolves.toEqual({
+      await expect(
+        auth.renewSession(undefined as unknown as Secret, fx.validUserId)
+      ).resolves.toEqual({
         kind: "refused",
       });
     });
@@ -160,7 +168,7 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
   describe("verifyToken", () => {
     it("returns payload for valid token", async () => {
-      const payload = await auth.verifyToken(fx.validAccessToken);
+      const payload = await auth.verifyToken(Secret.of(fx.validAccessToken));
       expect(payload).not.toBeNull();
       expect(payload!.sub).toBeDefined();
       expect(payload!.email).toBeDefined();
@@ -169,12 +177,12 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
     });
 
     it("returns null for invalid token", async () => {
-      const payload = await auth.verifyToken(fx.invalidAccessToken);
+      const payload = await auth.verifyToken(Secret.of(fx.invalidAccessToken));
       expect(payload).toBeNull();
     });
 
     it("reports the sign-in session, when it reports one, as a non-empty string (PF v5.1.0)", async () => {
-      const payload = await auth.verifyToken(fx.validAccessToken);
+      const payload = await auth.verifyToken(Secret.of(fx.validAccessToken));
       const sessionId = payload!.sessionId;
       // Optional: a provider without sessions omits it, and held-action independence then
       // falls back to the actor identity alone. One that reports it must report something usable.
@@ -187,7 +195,7 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
   describe("refreshToken", () => {
     it("returns new session with fresh tokens", async () => {
-      const session = await auth.refreshToken(fx.validRefreshToken);
+      const session = await auth.refreshToken(Secret.of(fx.validRefreshToken));
       expect(session).not.toBeNull();
       expect(session!.accessToken).toBeDefined();
       expect(session!.refreshToken).toBeDefined();
@@ -219,7 +227,7 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
   describe("changePassword", () => {
     it("succeeds with correct current password", async () => {
       const result = await auth.changePassword(
-        fx.validAccessToken,
+        Secret.of(fx.validAccessToken),
         C.currentPassword,
         C.newStrongPassword
       );
@@ -228,7 +236,7 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
     it("fails with wrong current password", async () => {
       const result = await auth.changePassword(
-        fx.validAccessToken,
+        Secret.of(fx.validAccessToken),
         C.wrongPassword,
         C.newStrongPassword
       );
@@ -251,14 +259,17 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
   describe("MFA", () => {
     it("sets up TOTP MFA", async () => {
-      const result = await auth.setupMfa(fx.validAccessToken);
+      const result = await auth.setupMfa(Secret.of(fx.validAccessToken));
       expect(result.success).toBe(true);
       expect(result.secretCode).toBeDefined();
       expect(result.qrCodeUri).toBeDefined();
     });
 
     it("verifies MFA setup with TOTP code", async () => {
-      const result = await auth.verifyMfaSetup(fx.validAccessToken, C.totpCode);
+      const result = await auth.verifyMfaSetup(
+        Secret.of(fx.validAccessToken),
+        C.totpCode
+      );
       expect(result.success).toBe(true);
     });
 
@@ -337,34 +348,34 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
     });
 
     it("verifies a valid guest token", async () => {
-      const result = await auth.verifyGuestToken(fx.validGuestToken);
+      const result = await auth.verifyGuestToken(Secret.of(fx.validGuestToken));
       expect(result.valid).toBe(true);
       expect(result.guestId).toBeDefined();
     });
 
     it("rejects an invalid guest token", async () => {
-      const result = await auth.verifyGuestToken(fx.invalidGuestToken);
+      const result = await auth.verifyGuestToken(Secret.of(fx.invalidGuestToken));
       expect(result.valid).toBe(false);
     });
   });
 
   describe("device management", () => {
     it("lists devices", async () => {
-      const devices = await auth.listDevices(fx.validAccessToken);
+      const devices = await auth.listDevices(Secret.of(fx.validAccessToken));
       expect(devices.length).toBeGreaterThan(0);
       expect(devices[0].deviceId).toBeDefined();
       expect(devices[0].lastUsedAt).toBeDefined();
     });
 
     it("forgets a device", async () => {
-      const result = await auth.forgetDevice(fx.validAccessToken, C.deviceId);
+      const result = await auth.forgetDevice(Secret.of(fx.validAccessToken), C.deviceId);
       expect(result.success).toBe(true);
     });
   });
 
   describe("user info", () => {
     it("returns user info for valid token", async () => {
-      const info = await auth.getUserInfo(fx.validAccessToken);
+      const info = await auth.getUserInfo(Secret.of(fx.validAccessToken));
       expect(info).not.toBeNull();
       expect(info!.userId).toBeDefined();
       expect(info!.email).toBeDefined();
@@ -374,7 +385,7 @@ export function runAuthProviderContract(fx: AuthContractFixtures): void {
 
   describe("account deletion", () => {
     it("deletes user account", async () => {
-      const result = await auth.deleteUser(fx.validAccessToken);
+      const result = await auth.deleteUser(Secret.of(fx.validAccessToken));
       expect(result.success).toBe(true);
     });
   });

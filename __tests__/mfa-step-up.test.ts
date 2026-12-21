@@ -54,6 +54,8 @@ import { sanitizeAuditDetails } from "@/platform/auth/audit-details";
 import { confirmStepUp, FACTOR_CHANGING_ROUTES } from "@/platform/auth/mfa-routes";
 import { POST as setup } from "@/app/api/auth/mfa/setup/route";
 import { POST as disable } from "@/app/api/auth/mfa/disable/route";
+import { Secret } from "@/platform/kernel/secret";
+import { secretWith } from "@/__tests__/helpers/secret-match";
 
 const USER = "6f1c2d3e-4a5b-4c6d-8e7f-901234567890";
 
@@ -104,8 +106,8 @@ beforeEach(() => {
   enrolled(true);
   provider.setupMfa.mockResolvedValue({
     success: true,
-    secretCode: "S",
-    qrCodeUri: "otpauth://x",
+    secretCode: Secret.of("S"),
+    qrCodeUri: Secret.of("otpauth://x"),
   });
   provider.disableMfa.mockResolvedValue({ success: true });
   provider.confirmCurrentFactor.mockImplementation(
@@ -204,7 +206,7 @@ describe.each(Object.keys(FACTOR_CHANGING_ROUTES))("%s (factor-changing)", (rout
     // Removal is an administrative call, by the session's subject; enrolment is the one call
     // made with the session's own access token (ADR-057 D7).
     expect(CHANGE[route]).toHaveBeenCalledWith(
-      route.includes("/disable/") ? USER : "access-1"
+      route.includes("/disable/") ? USER : secretWith("access-1", "cognito.access-token")
     );
   });
 

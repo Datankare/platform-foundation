@@ -15,7 +15,9 @@
  */
 
 import type { ErrorReporter, ErrorContext } from "./types";
+import type { Secret } from "@/platform/kernel/secret";
 import { logger } from "@/lib/logger";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 // ---------------------------------------------------------------------------
 // No-op implementation — zero overhead when no DSN configured
@@ -52,7 +54,8 @@ export class NoopErrorReporter implements ErrorReporter {
 // ---------------------------------------------------------------------------
 
 interface SentryConfig {
-  dsn: string;
+  /** SENTRY_DSN, revealed only inside Sentry's own init call (TASK-241). */
+  dsn: Secret;
   environment: string;
   version: string;
   traceSampleRate?: number;
@@ -117,7 +120,7 @@ export class SentryErrorReporter implements ErrorReporter {
 
       /* istanbul ignore next -- requires @sentry/nextjs installed */
       sentryModule.init({
-        dsn: this.config.dsn,
+        dsn: revealSecret(this.config.dsn, "sentry.init.dsn"),
         environment: this.config.environment,
         release: this.config.version,
         tracesSampleRate: this.config.traceSampleRate ?? 0.1,
@@ -216,12 +219,12 @@ export class SentryErrorReporter implements ErrorReporter {
  * Returns NoopErrorReporter when no DSN is provided.
  */
 export function createErrorReporter(options: {
-  sentryDsn?: string;
+  sentryDsn?: Secret;
   environment: string;
   version: string;
   traceSampleRate?: number;
 }): ErrorReporter {
-  if (!options.sentryDsn) {
+  if (options.sentryDsn === undefined) {
     logger.info("No SENTRY_DSN configured — error reporter is no-op");
     return new NoopErrorReporter();
   }

@@ -50,6 +50,11 @@ import { ValkeyCacheProvider } from "./valkey-cache";
 import type { CacheConfig, CacheProvider } from "./types";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
 import {
+  getUpstashRest,
+  getValkeyUrl,
+  publicSetting,
+} from "@/platform/providers/secrets";
+import {
   allowsHarnessSwitches,
   getCacheProviderSetting,
 } from "@/platform/providers/environment-contract";
@@ -78,8 +83,9 @@ export function createCacheProvider(config?: Partial<CacheConfig>): CacheProvide
     config?.defaultTTLSeconds ?? parseInt(getEnv("CACHE_DEFAULT_TTL", "3600"), 10);
 
   if (provider === "redis") {
-    const url = config?.redisUrl ?? getRedisUrl();
-    const token = config?.redisToken ?? getRedisToken();
+    const rest = getUpstashRest();
+    const url = config?.redisUrl ?? rest?.url;
+    const token = config?.redisToken ?? rest?.token;
 
     if (!url || !token) {
       // Fail closed (TASK-139): a chosen Redis cache missing its credentials is a
@@ -93,14 +99,14 @@ export function createCacheProvider(config?: Partial<CacheConfig>): CacheProvide
   }
 
   if (provider === "valkey") {
-    const url = config?.valkeyUrl ?? process.env.VALKEY_URL;
+    const url = config?.valkeyUrl ?? getValkeyUrl();
     if (!url) {
       // Fail closed (TASK-139), as for Upstash.
       throw new Error("CACHE_PROVIDER=valkey but VALKEY_URL is not set");
     }
     return new ValkeyCacheProvider({
       url,
-      caCert: config?.valkeyCaCert ?? process.env.VALKEY_CA_CERT,
+      caCert: config?.valkeyCaCert ?? publicSetting("VALKEY_CA_CERT"),
       allowPlaintext: config?.valkeyAllowPlaintext ?? allowsHarnessSwitches(),
       namespace,
       defaultTTLSeconds,
@@ -138,14 +144,10 @@ export function resetCache(): void {
   writeCacheInstance(null);
 }
 
-function getRedisUrl(): string | undefined {
-  return process.env.UPSTASH_REDIS_REST_URL;
-}
-
-function getRedisToken(): string | undefined {
-  return process.env.UPSTASH_REDIS_REST_TOKEN;
-}
-
+/**
+ * A cache setting that is not secret (CACHE_NAMESPACE, CACHE_DEFAULT_TTL), read through the store's
+ * seam.
+ */
 function getEnv(key: string, fallback: string): string {
-  return process.env[key] ?? fallback;
+  return publicSetting(key) ?? fallback;
 }

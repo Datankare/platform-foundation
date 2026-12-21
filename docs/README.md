@@ -43,7 +43,7 @@ graph TD
         PLAT[PLATFORM_ARCHITECTURE<br/>the layers]
         AGENT[AGENT_ARCHITECTURE<br/>agents + governed authority]
         AUX[AUX_DESIGN<br/>agent UX surface]
-        ADR[(adr/ · 61 ADRs<br/>every decision + rationale)]
+        ADR[(adr/ · 62 ADRs<br/>every decision + rationale)]
     end
 
     subgraph GUIDES["Developer Guides"]
@@ -100,6 +100,7 @@ graph TD
 | [APP_API_ERRORS.md](APP_API_ERRORS.md)               | The consuming app's own `app.*` error codes (ADR-051 D1). Generated; consumer-owned — empty in platform-foundation.                                                                    |
 | [ENV_REFERENCE.md](ENV_REFERENCE.md)                 | Every environment variable — purpose, required, default, values, incl. delegation keys.                                                                                                |
 | [APP_ENV_REFERENCE.md](APP_ENV_REFERENCE.md)         | The consuming app's own settings and its per-environment provider choices. Consumer-owned — a template here.                                                                           |
+| [APP_SECRET_USES.md](APP_SECRET_USES.md)             | The consuming app's own secret use sites (ADR-063), as `secret-uses.md` lists the platform's. Consumer-owned — empty in platform-foundation.                                           |
 | [MIGRATION_v1_to_v2.md](MIGRATION_v1_to_v2.md)       | Upgrading from v1.x: the breaking rung-1 retirement + adoption steps.                                                                                                                  |
 | [MIGRATION_v2_to_v3.md](MIGRATION_v2_to_v3.md)       | Upgrading from v2.x: stricter production boot, signed guests, coded errors, removed guest lifecycle.                                                                                   |
 | [MIGRATION_v3_to_v4.md](MIGRATION_v3_to_v4.md)       | Upgrading from v3.x: required rate-limit store, route checks for verification and limits, stricter `/api/stream`.                                                                      |
@@ -117,7 +118,7 @@ graph TD
 | [PLATFORM_ARCHITECTURE.md](PLATFORM_ARCHITECTURE.md) | The platform layers and how they compose.                                  |
 | [AGENT_ARCHITECTURE.md](AGENT_ARCHITECTURE.md)       | Agent clusters, workflow, and the governed-authority layer.                |
 | [AUX_DESIGN.md](AUX_DESIGN.md)                       | The agent user-experience surface.                                         |
-| [adr/](adr/)                                         | 61 Architecture Decision Records — every decision and its rationale.       |
+| [adr/](adr/)                                         | 62 Architecture Decision Records — every decision and its rationale.       |
 
 ### Developer Guides
 
@@ -127,6 +128,7 @@ graph TD
 | [ROTATION_RUNBOOK.md](ROTATION_RUNBOOK.md)                           | Operational runbook for key/secret rotation.                                                                       |
 | [AUDIO_CONVERSION.md](AUDIO_CONVERSION.md)                           | Audio in the browser (ADR-061): the checked WAV, converting, browsers, every failure.                              |
 | [credential-register.json](credential-register.json)                 | Every credential this repository holds and when it expires (never a value); checked weekly (TASK-197).             |
+| [secret-uses.md](secret-uses.md)                                     | Every place a secret's value leaves its `Secret` (ADR-063): the site, the file, what it sends where.               |
 | [runbooks/jobs.md](runbooks/jobs.md)                                 | Background jobs (ADR-056): dead letters, stuck jobs, pausing a schedule, nothing runs.                             |
 | [runbooks/approvals-and-agents.md](runbooks/approvals-and-agents.md) | Undecided approvals (a run whose outcome is unknown) and the agent kill switch (review 11).                        |
 | [runbooks/accounts.md](runbooks/accounts.md)                         | A deletion request from a single sign-on account: confirmed with the person, erased under dual control (TASK-232). |

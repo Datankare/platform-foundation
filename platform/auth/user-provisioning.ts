@@ -56,20 +56,24 @@
  * @module platform/auth
  */
 
+import { Secret } from "@/platform/kernel/secret";
 import { createHash, createHmac } from "node:crypto";
 import {
   TEST_DOUBLE_AUTH_PROVIDERS,
   getAuthProviderSetting,
-  getErasureHashKey,
-  getPreviousErasureHashKey,
   isProductionContext,
 } from "@/platform/providers/environment-contract";
+import {
+  getErasureHashKey,
+  getPreviousErasureHashKey,
+} from "@/platform/providers/secrets";
 import { hasDatabase, withTenantTx, type Tx } from "@/platform/data";
 import { logger } from "@/lib/logger";
 import { WRITE_FAILED, logCaught } from "@/platform/observability/caught-error";
 import { AuditWriteError, audited } from "@/platform/auth/audit";
 import { bindingOf } from "@/platform/auth/account-identity";
 import { BAN_CARRIED_OVER } from "@/platform/errors/recorded-text";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** The role every new account starts with (seeded by the schema baseline). */
 export const DEFAULT_USER_ROLE = "free";
@@ -98,8 +102,9 @@ export type ProvisioningOutcome =
  * environment contract requires the key with a real auth provider, and emailHash refuses there
  * without it.
  */
-const DEVELOPMENT_KEY =
-  "platform-foundation development erasure-hash key (not for production)";
+const DEVELOPMENT_KEY = Secret.of(
+  "platform-foundation development erasure-hash key (not for production)"
+);
 
 /** The address as it is hashed: trimmed, lower-case. */
 const normalised = (email: string): string => email.trim().toLowerCase();
@@ -148,8 +153,8 @@ export interface ErasureHash {
 }
 
 /** A key's id: derived from it (never the key), so rows say which key of the ring made them. */
-export function erasureKeyId(key: string): string {
-  return createHmac("sha256", key)
+export function erasureKeyId(key: Secret): string {
+  return createHmac("sha256", revealSecret(key, "erasure-hash.hmac-key"))
     .update("erasure-hash key id")
     .digest("hex")
     .slice(0, 16);
@@ -160,15 +165,19 @@ const sha256Hex = (email: string): string =>
   createHash("sha256").update(normalised(email)).digest("hex");
 
 /** HMAC-SHA256 under `key` of the address's SHA-256 (hex): so a legacy row can be upgraded. */
-const keyed = (key: string, digestHex: string): string =>
-  createHmac("sha256", key).update(digestHex).digest("hex");
+const keyed = (key: Secret, digestHex: string): string =>
+  createHmac("sha256", revealSecret(key, "erasure-hash.hmac-key"))
+    .update(digestHex)
+    .digest("hex");
 
 /** The pre-release review 7 form: HMAC-SHA256 under `key` of the address itself. */
-const keyedAddress = (key: string, email: string): string =>
-  createHmac("sha256", key).update(normalised(email)).digest("hex");
+const keyedAddress = (key: Secret, email: string): string =>
+  createHmac("sha256", revealSecret(key, "erasure-hash.hmac-key"))
+    .update(normalised(email))
+    .digest("hex");
 
 /** The current key (ERASURE_HASH_KEY), or the development key outside a deployment. */
-function currentKey(): string {
+function currentKey(): Secret {
   const key = getErasureHashKey();
   // Required where the environment contract requires it: production with a real auth provider
   // (a production-build harness on the mock provider may run without it).
@@ -210,7 +219,10 @@ export function erasureHashCandidates(email: string): readonly ErasureHash[] {
   const digest = sha256Hex(email);
   const current = currentKey();
   const previous = getPreviousErasureHashKey();
-  const hasPrevious = Boolean(previous && previous !== current);
+  // A previous key equal to the current one (refused at boot) has the same id: not listed twice.
+  const hasPrevious = Boolean(
+    previous && erasureKeyId(previous) !== erasureKeyId(current)
+  );
   return [
     {
       hash: keyed(current, digest),

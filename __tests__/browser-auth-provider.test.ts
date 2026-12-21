@@ -12,6 +12,7 @@
 
 import { createBrowserAuthProvider } from "@/platform/auth/browser-auth-provider";
 import { resetSessionStateForTests } from "@/platform/auth/context";
+import { Secret } from "@/platform/kernel/secret";
 
 const fetchMock = jest.fn();
 beforeEach(() => {
@@ -96,7 +97,7 @@ describe("methods with a route post to it", () => {
   });
 
   it("signOut posts to the sign-out route with the cookie and no credential of its own (ADR-057)", async () => {
-    await provider().signOut("tok");
+    await provider().signOut(Secret.of("tok"));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/auth/sign-out");
@@ -121,26 +122,28 @@ describe("methods with a route post to it", () => {
   });
 
   it("holds no token: nothing is verified or renewed from the browser", async () => {
-    await expect(provider().verifyToken("t")).resolves.toBeNull();
-    await expect(provider().refreshToken("r")).resolves.toBeNull();
-    await expect(provider().renewSession("r", "u")).resolves.toEqual({ kind: "refused" });
+    await expect(provider().verifyToken(Secret.of("t"))).resolves.toBeNull();
+    await expect(provider().refreshToken(Secret.of("r"))).resolves.toBeNull();
+    await expect(provider().renewSession(Secret.of("r"), "u")).resolves.toEqual({
+      kind: "refused",
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 describe("methods without a route answer a coded failure and make no request", () => {
   it.each([
-    ["changePassword", () => provider().changePassword("t", "old", "new")],
-    ["setupMfa", () => provider().setupMfa("t")],
-    ["verifyMfaSetup", () => provider().verifyMfaSetup("t", "123")],
+    ["changePassword", () => provider().changePassword(Secret.of("t"), "old", "new")],
+    ["setupMfa", () => provider().setupMfa(Secret.of("t"))],
+    ["verifyMfaSetup", () => provider().verifyMfaSetup(Secret.of("t"), "123")],
     ["disableMfa", () => provider().disableMfa("t")],
     ["initiateSso", () => provider().initiateSso("google", "https://x/cb")],
     [
       "handleSsoCallback",
       () => provider().handleSsoCallback("google", "c", "https://x/cb"),
     ],
-    ["forgetDevice", () => provider().forgetDevice("t", "d")],
-    ["deleteUser", () => provider().deleteUser("t")],
+    ["forgetDevice", () => provider().forgetDevice(Secret.of("t"), "d")],
+    ["deleteUser", () => provider().deleteUser(Secret.of("t"))],
   ])("%s", async (_name, call) => {
     await expect(call()).resolves.toMatchObject({
       success: false,
@@ -150,11 +153,11 @@ describe("methods without a route answer a coded failure and make no request", (
   });
 
   it("verifies nothing itself: the server is the authority", async () => {
-    expect(await provider().verifyToken("t")).toBeNull();
-    expect(await provider().refreshToken("t")).toBeNull();
-    expect(await provider().verifyGuestToken("t")).toEqual({ valid: false });
-    expect(await provider().listDevices("t")).toEqual([]);
-    expect(await provider().getUserInfo("t")).toBeNull();
+    expect(await provider().verifyToken(Secret.of("t"))).toBeNull();
+    expect(await provider().refreshToken(Secret.of("t"))).toBeNull();
+    expect(await provider().verifyGuestToken(Secret.of("t"))).toEqual({ valid: false });
+    expect(await provider().listDevices(Secret.of("t"))).toEqual([]);
+    expect(await provider().getUserInfo(Secret.of("t"))).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

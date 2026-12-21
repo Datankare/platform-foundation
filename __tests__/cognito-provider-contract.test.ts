@@ -23,6 +23,8 @@ import {
 } from "@/platform/auth/cognito-provider";
 import { mintGuestToken } from "@/platform/auth/guest-token";
 import { TEST_JWKS, signJwt } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const C = AUTH_CONTRACT;
 
@@ -37,8 +39,8 @@ const TEST_CONFIG: CognitoConfig = {
   // ADR-057 D7: the user a token names is read, signed out everywhere and its factor removed
   // with the administrative key — never with the user's own token.
   adminCredentials: {
-    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+    secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
   },
 };
 
@@ -63,7 +65,7 @@ const VALID_ACCESS_TOKEN = fakeJwt({
 // kit reads the fixture at test time.
 let VALID_GUEST_TOKEN = "";
 beforeAll(async () => {
-  VALID_GUEST_TOKEN = (await mintGuestToken()).token;
+  VALID_GUEST_TOKEN = revealSecret((await mintGuestToken()).token, "guest-token.verify");
   cognitoFixtures.validGuestToken = VALID_GUEST_TOKEN;
 });
 

@@ -80,7 +80,7 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
   if (legacy) {
     try {
       initAuth();
-      await getAuthProvider().signOut("", legacy.refreshToken);
+      await getAuthProvider().signOut(undefined, legacy.refreshToken);
     } catch {
       // It expires on its own; the cookie is cleared below.
     }

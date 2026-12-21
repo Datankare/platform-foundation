@@ -423,11 +423,23 @@ export interface AudioEnv {
 }
 
 /**
+ * The page's own globals the support check reads, each by its name (never the global object whole).
+ */
+function pageAudioEnv(): AudioEnv {
+  return {
+    OfflineAudioContext: (globalThis as AudioEnv).OfflineAudioContext,
+    MediaRecorder: (globalThis as AudioEnv).MediaRecorder,
+    navigator: (globalThis as AudioEnv).navigator,
+    document: (globalThis as AudioEnv).document,
+  };
+}
+
+/**
  * Which audio features this browser can run, by capability (never by name or version):
  * decode at 16 kHz, record one of the recorder types (browser-recorder's RECORDER_TYPES), the microphone API, and every upload format.
  * `missing` names each capability that failed.
  */
-export function detectAudioSupport(env: AudioEnv = globalThis as unknown as AudioEnv): {
+export function detectAudioSupport(env: AudioEnv = pageAudioEnv()): {
   music: boolean;
   upload: boolean;
   missing: readonly string[];

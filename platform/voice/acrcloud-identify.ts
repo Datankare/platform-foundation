@@ -25,6 +25,8 @@
  * @module platform/voice/song-id
  */
 
+import type { Secret } from "@/platform/kernel/secret";
+import { getAcrCloudCredentials } from "@/platform/providers/secrets";
 import { createHmac } from "crypto";
 import type {
   SongIdentificationProvider,
@@ -42,6 +44,8 @@ import {
 import { logger, generateRequestId } from "@/lib/logger";
 import { parseCreditAlertAt, recordAcrCloudRequest } from "./acrcloud-usage";
 import { requireCanonicalWav, type CanonicalWav } from "./canonical-wav";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -81,8 +85,9 @@ export class ACRCloudIdentifier implements SongIdentificationProvider {
   readonly name = "acrcloud";
 
   private readonly host: string;
-  private readonly accessKey: string;
-  private readonly accessSecret: string;
+  /** The access key and secret, Secrets (TASK-241): revealed only into the signed request. */
+  private readonly accessKey: Secret | undefined;
+  private readonly accessSecret: Secret | undefined;
   private readonly creditAlertAt: number | undefined;
 
   constructor() {
@@ -164,22 +169,30 @@ export class ACRCloudIdentifier implements SongIdentificationProvider {
   /** Build HMAC-SHA1 signed multipart form for ACRCloud API */
   private buildSignedFormData(audioPayload: Uint8Array): FormData {
     const timestamp = Math.floor(Date.now() / 1000).toString();
+    const accessKey = this.accessKey;
+    const accessSecret = this.accessSecret;
+    /* istanbul ignore next -- identify() validated the config first */
+    if (!accessKey || !accessSecret) throw new Error("ACRCloud not configured");
 
-    const stringToSign = [
-      "POST",
-      "/v1/identify",
-      this.accessKey,
-      DATA_TYPE,
-      SIGNATURE_VERSION,
-      timestamp,
-    ].join("\n");
-
-    const signature = createHmac("sha1", this.accessSecret)
-      .update(stringToSign)
-      .digest("base64");
+    // TASK-241: the key and the secret are revealed only inside the signature's own calls; the text
+    // signed is never held.
+    const mac = () =>
+      createHmac("sha1", revealSecret(accessSecret, "acrcloud.signature.hmac"))
+        .update(
+          [
+            "POST",
+            "/v1/identify",
+            revealSecret(accessKey, "acrcloud.access-key.form"),
+            DATA_TYPE,
+            SIGNATURE_VERSION,
+            timestamp,
+          ].join("\n")
+        )
+        .digest("base64");
+    const signature = mac();
 
     const formData = new FormData();
-    formData.append("access_key", this.accessKey);
+    formData.append("access_key", revealSecret(accessKey, "acrcloud.access-key.form"));
     formData.append("data_type", DATA_TYPE);
     formData.append("signature_version", SIGNATURE_VERSION);
     formData.append("signature", signature);
@@ -329,8 +342,9 @@ export function acrCloudFailureReason(code: number): ExternalFailureReason {
 /** ACRCloud credentials read from the environment. */
 export interface AcrCloudConfig {
   readonly host: string;
-  readonly accessKey: string;
-  readonly accessSecret: string;
+  /** Secrets (TASK-241): read through platform/providers/secrets.ts; undefined when unset. */
+  readonly accessKey: Secret | undefined;
+  readonly accessSecret: Secret | undefined;
   /**
    * ACRCLOUD_CREDIT_ALERT_AT (TASK-212, N-77): the valid requests after which the prepaid credit
    * is to be topped up, as written ("" when unset); ./acrcloud-usage.ts parses it.
@@ -339,17 +353,17 @@ export interface AcrCloudConfig {
 }
 
 /**
- * The ONLY place ACRCLOUD_* environment variables are read (TASK-042).
- * Both the provider registry and ACRCloudIdentifier call this — do not read
+ * The ONLY place ACRCLOUD_* environment variables are read (TASK-042): the host and the credit
+ * alert here, the access key and secret through platform/providers/secrets.ts as Secrets
+ * (TASK-241). Both the provider registry and ACRCloudIdentifier call this — do not read
  * process.env.ACRCLOUD_* anywhere else.
  */
 export function getAcrCloudConfig(
-  env: Readonly<Record<string, string | undefined>> = process.env
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings()
 ): AcrCloudConfig {
   return {
     host: env.ACRCLOUD_HOST ?? "",
-    accessKey: env.ACRCLOUD_ACCESS_KEY ?? "",
-    accessSecret: env.ACRCLOUD_ACCESS_SECRET ?? "",
+    ...getAcrCloudCredentials(env),
     creditAlertAt: env.ACRCLOUD_CREDIT_ALERT_AT ?? "",
   };
 }

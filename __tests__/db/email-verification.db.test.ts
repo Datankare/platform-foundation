@@ -38,6 +38,8 @@ import {
   dropTestTenants,
   type TestTenant,
 } from "../helpers/db";
+import { tokenText } from "@/__tests__/helpers/secret-match";
+import { Secret } from "@/platform/kernel/secret";
 
 type Row = Record<string, unknown>;
 
@@ -173,8 +175,8 @@ if (DB_ENABLED) {
     const base = createMockAuthProvider();
     const provider: AuthProvider = {
       ...base,
-      verifyToken: async (t: string) => {
-        const p = tokens.get(t);
+      verifyToken: async (s: Secret) => {
+        const p = tokens.get(tokenText(s));
         // GetUser throttled or down, with no remembered answer (token-verification.ts).
         if (p === "unavailable") throw new TokenVerificationUnavailableError("Throttled");
         return p ?? null;

@@ -27,7 +27,7 @@ import {
   runWithoutTenant,
 } from "@/platform/tenancy/context";
 import { Pool } from "pg";
-import { dbDescribe } from "../helpers/db";
+import { dbDescribe, testPoolConfig } from "../helpers/db";
 import { closedPortSync } from "../helpers/closed-port";
 
 /** A loopback port nothing listens on (TASK-229). */
@@ -64,7 +64,7 @@ d("platform/data on Postgres", () => {
       // and rv9 loaded it. The timeout itself is proved below, in one test, with a short value.
       DATABASE_STATEMENT_TIMEOUT_MS: "10000",
     };
-    await setDataPoolFactory((role) => new Pool(poolConfig(role)));
+    await setDataPoolFactory((role) => new Pool(testPoolConfig(role)));
     await withOwnerTx("tenant-lifecycle", async (tx) => {
       await tx.query(
         "insert into tenants (id, slug, name) values ($1, 'data-a', 'Data A'), ($2, 'data-b', 'Data B') on conflict do nothing",
@@ -290,12 +290,12 @@ d("platform/data on Postgres", () => {
       });
       return pool;
     };
-    await setDataPoolFactory((role) => newYork(poolConfig(role)));
+    await setDataPoolFactory((role) => newYork(testPoolConfig(role)));
     // 30 days from the eve of the US fall-back change: in New York that is 30 days and an hour.
     const span =
       "select extract(epoch from (timestamptz '2026-10-24 12:00:00Z' + interval '30 days') - timestamptz '2026-10-24 12:00:00Z') / 86400 as days, current_setting('TimeZone') as tz";
     try {
-      const raw = newYork(poolConfig("owner"));
+      const raw = newYork(testPoolConfig("owner"));
       try {
         const { rows } = await raw.query(span);
         expect([Number(rows[0].days).toFixed(4), rows[0].tz]).toEqual([
@@ -316,7 +316,7 @@ d("platform/data on Postgres", () => {
         expect([Number(rows[0].days), rows[0].tz]).toEqual([30, "UTC"]);
       }
     } finally {
-      await setDataPoolFactory((role) => new Pool(poolConfig(role)));
+      await setDataPoolFactory((role) => new Pool(testPoolConfig(role)));
     }
   });
 
@@ -331,6 +331,6 @@ d("platform/data on Postgres", () => {
     await expect(asA(() => withTenantTx((tx) => tx.query("select 1")))).rejects.toThrow(
       DataUnavailableError
     );
-    await setDataPoolFactory((role) => new Pool(poolConfig(role)));
+    await setDataPoolFactory((role) => new Pool(testPoolConfig(role)));
   });
 });

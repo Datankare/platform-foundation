@@ -32,6 +32,7 @@ import {
 } from "@/platform/auth/pool-shape-probe";
 import type { PoolShapeReadiness } from "@/platform/auth/provider";
 import { TEST_JWKS, signJwt } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 const TEST_CONFIG: CognitoConfig = {
   region: "us-east-1",
@@ -42,7 +43,10 @@ const TEST_CONFIG: CognitoConfig = {
 };
 const ADMIN: CognitoConfig = {
   ...TEST_CONFIG,
-  adminCredentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "s".repeat(40) },
+  adminCredentials: {
+    accessKeyId: Secret.of("AKIAEXAMPLE"),
+    secretAccessKey: Secret.of("s".repeat(40)),
+  },
 };
 
 const SUB = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
@@ -111,7 +115,7 @@ describe("review 17 L1: a GetUser answer without sub", () => {
       })
     );
     const p = new CognitoAuthProvider(ADMIN);
-    expect(await p.verifyToken(accessJwt())).toBeNull();
+    expect(await p.verifyToken(Secret.of(accessJwt()))).toBeNull();
     mockFetch.mockResolvedValueOnce(ok({}));
     await p.assignTenant(SUB, TENANT);
     expect(targetOf(1)).toBe("AdminUpdateUserAttributes");
@@ -127,7 +131,7 @@ describe("review 17 L1: a GetUser answer without sub", () => {
       })
     );
     const p = new CognitoAuthProvider(ADMIN);
-    expect(await p.verifyToken(accessJwt())).toBeNull();
+    expect(await p.verifyToken(Secret.of(accessJwt()))).toBeNull();
     mockFetch.mockResolvedValueOnce(ok({}));
     await p.assignTenant(SUB, TENANT);
     expect(JSON.parse(String(mockFetch.mock.calls[1][1].body)).Username).toBe(SUB);
@@ -185,7 +189,7 @@ describe("review 17 L2: the native-user rule", () => {
       ClientId: TEST_CONFIG.clientId,
     });
     mockFetch.mockResolvedValueOnce(ok({ Username: SUB, UserAttributes: NATIVE_ATTRS }));
-    const payload = await p.verifyToken(accessJwt({ username: SUB }));
+    const payload = await p.verifyToken(Secret.of(accessJwt({ username: SUB })));
     expect(payload).toMatchObject({ sub: SUB, emailVerified: true });
     expect(payload).not.toHaveProperty("identityProviders");
   });

@@ -19,6 +19,7 @@ import {
   valkeyConnectionOptions,
 } from "@/platform/cache/valkey-cache";
 import { startValkey, valkeyDescribe, type RunningValkey } from "./helpers/valkey-server";
+import { Secret } from "@/platform/kernel/secret";
 
 describe("GuardedValkeyConnector", () => {
   let server: Server;
@@ -55,7 +56,9 @@ describe("GuardedValkeyConnector", () => {
   });
 
   it("is the connector the provider gives ioredis", () => {
-    const { options } = valkeyConnectionOptions({ url: "rediss://cache.internal:6380" });
+    const { options } = valkeyConnectionOptions({
+      url: Secret.of("rediss://cache.internal:6380"),
+    });
     expect(options.Connector).toBe(GuardedValkeyConnector);
   });
 });
@@ -74,10 +77,11 @@ valkeyDescribe("clients that cannot verify the server, reconnecting, then closed
     for (let i = 0; i < 20; i++) {
       providers.push(
         new ValkeyCacheProvider({
-          url:
+          url: Secret.of(
             i % 2 === 0
               ? server.url
-              : `rediss://:${server.password}@127.0.0.1:${server.port}`,
+              : `rediss://:${server.password}@127.0.0.1:${server.port}`
+          ),
           // Even ones trust no CA; odd ones trust it but connect by a name it does not carry.
           caCert: i % 2 === 0 ? undefined : server.caPem,
           timeoutMs: 500,

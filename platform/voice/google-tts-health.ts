@@ -20,6 +20,8 @@ import { PAID_PROBE_CACHE, PaidApiProbe } from "@/platform/observability/paid-ap
 import type { HealthProbe } from "@/platform/observability/types";
 import { getGoogleApiKeySetting } from "@/shared/config/apiKeys";
 import { VOICE_CONFIGS } from "./voices";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 export const GOOGLE_TTS_PROBE = "google-tts";
 export const GOOGLE_TTS_PROBE_TTL_MS = 15 * 60_000;
@@ -42,14 +44,14 @@ export function missingVoices(
 }
 
 export function createGoogleTtsProbe(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings(),
   options: { readonly ttlMs?: number } = {}
 ): HealthProbe {
   return new CachedHealthProbe(
     new PaidApiProbe({
       name: GOOGLE_TTS_PROBE,
       calls: () => {
-        const key = getGoogleApiKeySetting(env).trim();
+        const key = getGoogleApiKeySetting(env);
         if (!key) return null;
         return [
           {
@@ -58,7 +60,9 @@ export function createGoogleTtsProbe(
               fetchWithTimeout(VOICES_URL, {
                 timeoutMs: 10_000,
                 maxRetries: 0,
-                headers: { "X-Goog-Api-Key": key },
+                headers: {
+                  "X-Goog-Api-Key": revealSecret(key, "google.tts-health.x-goog-api-key"),
+                },
                 signal,
               }),
             verify: async (res) => {

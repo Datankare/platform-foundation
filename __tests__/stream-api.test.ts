@@ -16,6 +16,8 @@ import {
 } from "@/platform/ai/stream-policy";
 import { AIProviderError, AIRefusalError } from "@/platform/ai/provider";
 import { renderMessage } from "@/platform/errors/messages";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "./helpers/reveal";
 
 jest.mock("@/lib/safety", () => ({
   checkSafety: jest.fn().mockResolvedValue({ safe: true }),
@@ -38,7 +40,9 @@ let userToken = "";
 beforeAll(async () => {
   const mock = createMockAuthProvider();
   registerAuthProvider(mock);
-  userToken = (await mock.signIn("a@b.c", "x")).accessToken ?? "";
+  userToken =
+    revealMaybe((await mock.signIn("a@b.c", "x")).accessToken, "mock-provider.token") ??
+    "";
 });
 
 beforeEach(() => {
@@ -92,7 +96,9 @@ describe("/api/stream — caller verification", () => {
 
   it("[hostile:role] refuses a guest — streaming is for signed-in users", async () => {
     const guest = await mintGuestToken();
-    const res = await POST(await req({ prompt: "hi" }, guest.token));
+    const res = await POST(
+      await req({ prompt: "hi" }, revealSecret(guest.token, "guest-token.verify"))
+    );
     expect(res.status).toBe(401);
     expect(await code(res)).toBe("auth.sign_in_required");
     expect(streamMock).not.toHaveBeenCalled();

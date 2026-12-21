@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { ROLE_PERMISSIONS } from "../helpers/test-identities";
 import { withOwnerTx } from "@/platform/data";
-import { getTenantDirectoryStore } from "@/platform/providers/environment-contract";
+import { getTenantDirectoryStore } from "@/platform/providers/secrets";
 import { initTenantDirectory } from "@/platform/providers/registry";
 import { getTenantDirectory } from "@/platform/tenancy/directory";
 import { PostgresTenantDirectory } from "@/platform/tenancy/postgres-directory";

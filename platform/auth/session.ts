@@ -42,6 +42,7 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { Secret } from "@/platform/kernel/secret";
 import type { NextResponse } from "next/server";
 import { logger } from "@/lib/logger";
 import { apiError } from "@/platform/errors";
@@ -87,6 +88,7 @@ import {
   sealTokens,
   type SessionTokens,
 } from "@/platform/auth/session-vault";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 export { LOCAL_SESSION_COOKIE, SESSION_COOKIE, sessionCookieName };
 export const CSRF_HEADER = "x-csrf-token";
@@ -119,14 +121,19 @@ export function hashSessionId(id: string): string {
   return createHash("sha256").update(`pf_session.v1\0${id}`).digest("hex");
 }
 
-const newToken = (): string => randomBytes(32).toString("base64url");
+/** 256 random bits: a session id or a forgery token, a Secret from mint (TASK-241). */
+const newToken = (): Secret => Secret.of(randomBytes(32).toString("base64url"));
+
+/** The store's key for a minted id: its hash (the id itself is never stored). */
+const mintedIdHash = (id: Secret): string =>
+  hashSessionId(revealSecret(id, "session.id-hash"));
 
 function setSessionCookie(
   response: CookieWriter,
-  id: string,
+  id: Secret,
   maxAgeSeconds: number
 ): void {
-  response.cookies.set(sessionCookieName(), id, {
+  response.cookies.set(sessionCookieName(), revealSecret(id, "session.cookie"), {
     httpOnly: true,
     secure: secureCookies(),
     sameSite: "lax",
@@ -176,7 +183,11 @@ async function audienceOf(kind: SessionKind, subject: string): Promise<SessionAu
 
 export interface StartedSession {
   readonly idHash: string;
-  readonly csrfToken: string;
+  /**
+   * A Secret (TASK-241): handed to the page only by a named reveal (session.csrf.body,
+   * mfa.csrf.body).
+   */
+  readonly csrfToken: Secret;
 }
 
 /**
@@ -202,7 +213,7 @@ export async function startSession(
     if (old && old.revokedAt === undefined) await endRecord(old, "rotated");
   }
   const id = newToken();
-  const idHash = hashSessionId(id);
+  const idHash = mintedIdHash(id);
   const csrfToken = newToken();
   await store.open({
     idHash,
@@ -238,7 +249,7 @@ export async function rotateSession(
 ): Promise<StartedSession> {
   const store = getSessionStore();
   const id = newToken();
-  const idHash = hashSessionId(id);
+  const idHash = mintedIdHash(id);
   const csrfToken = newToken();
   const now = Date.now();
   const current = (await store.find(session.idHash)) ?? session.record;
@@ -273,10 +284,12 @@ export async function rotateSession(
 // Cross-site request forgery
 // ---------------------------------------------------------------------------
 
-function sameToken(given: string | null, expected: string): boolean {
+function sameToken(given: string | null, expected: Secret): boolean {
   if (!given) return false;
   const a = createHash("sha256").update(given).digest();
-  const b = createHash("sha256").update(expected).digest();
+  const hashExpected = () =>
+    createHash("sha256").update(revealSecret(expected, "session.csrf.compare")).digest();
+  const b = hashExpected();
   return timingSafeEqual(a, b);
 }
 
@@ -289,14 +302,21 @@ export interface LiveSession {
   readonly kind: SessionKind;
   readonly subject: string;
   readonly method: string;
-  readonly csrfToken: string;
+  /**
+   * A Secret (TASK-241): GET /api/auth/session reveals it to this origin's page
+   * (session.csrf.body).
+   */
+  readonly csrfToken: Secret;
   readonly audience: SessionAudience;
   readonly lifetimes: SessionLifetimes;
   /** When the session ends by each limit, ms since the epoch (`idleAt` null: no idle limit). */
   readonly idleAt: number | null;
   readonly absoluteAt: number;
-  /** The token that names the session's user or guest (verified by the caller). */
-  readonly identityToken: string;
+  /**
+   * The token that names the session's user or guest (verified by the caller): a Secret (TASK-241),
+   * revealed only by the verifier it is handed to.
+   */
+  readonly identityToken: Secret;
   readonly record: SessionRecord;
 }
 
@@ -355,7 +375,7 @@ async function renew(
   let pending = renewing.get(key);
   if (!pending) {
     pending = (async () => {
-      let refreshToken: string | null;
+      let refreshToken: Secret | null;
       try {
         refreshToken = openForProvider(record.sealedTokens, record.idHash, "renewal");
       } catch {
@@ -367,10 +387,8 @@ async function renew(
       if (outcome.kind !== "renewed") return outcome.kind;
       const sealed = resealRenewed(record.sealedTokens, record.idHash, {
         accessToken: outcome.session.accessToken,
-        refreshToken:
-          outcome.session.refreshToken && outcome.session.refreshToken !== refreshToken
-            ? outcome.session.refreshToken
-            : undefined,
+        // The refresh token Cognito returned, or (none returned) the one already held.
+        refreshToken: outcome.session.refreshToken,
         expiresAt: outcome.session.expiresAt,
       });
       // Not stored when another request renewed first: its tokens are the session's.
@@ -544,7 +562,7 @@ export async function keepAlive(session: LiveSession): Promise<LiveSession> {
 }
 
 /** The access token of a user's session for enrolling an authenticator app — its one provider use. */
-export function totpEnrolmentToken(session: LiveSession): string | null {
+export function totpEnrolmentToken(session: LiveSession): Secret | null {
   return openForProvider(session.record.sealedTokens, session.idHash, "totp_enrolment");
 }
 

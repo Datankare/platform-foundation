@@ -80,6 +80,8 @@ import { POST as mfa } from "@/app/api/auth/mfa-challenge/route";
 import { POST as newPassword } from "@/app/api/auth/new-password-challenge/route";
 import { POST as confirmReset } from "@/app/api/auth/confirm-forgot-password/route";
 import { POST as ssoCallback } from "@/app/api/auth/sso/callback/route";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -133,8 +135,8 @@ beforeEach(async () => {
     handleSsoCallback: async () => ({
       success: true,
       userId: SUB,
-      accessToken: "mock-access-token",
-      refreshToken: "mock-refresh-token",
+      accessToken: Secret.of("mock-access-token"),
+      refreshToken: Secret.of("mock-refresh-token"),
       expiresIn: 3600,
     }),
   });
@@ -153,7 +155,12 @@ function ssoRequest(host = "acme.example.com") {
     state,
     verifier: randomToken(),
   })}`;
-  return post("/api/auth/sso/callback", { code: "the-code", state }, host, cookie);
+  return post(
+    "/api/auth/sso/callback",
+    { code: "the-code", state: revealSecret(state, "sso.state.cookie") },
+    host,
+    cookie
+  );
 }
 
 /** Each route that can end in a session, called at `host`. */
@@ -263,7 +270,7 @@ describe("a session with no access token to check", () => {
       respondToMfaChallenge: async () => ({
         success: true,
         userId: SUB,
-        refreshToken: "mock-refresh-token",
+        refreshToken: Secret.of("mock-refresh-token"),
       }),
     });
     const res = await SESSION_ROUTES["mfa-challenge"]();
@@ -281,8 +288,8 @@ describe("sign-up", () => {
       signUp: async () => ({
         success: true,
         userId: SUB,
-        accessToken: "mock-access-token",
-        refreshToken: "mock-refresh-token",
+        accessToken: Secret.of("mock-access-token"),
+        refreshToken: Secret.of("mock-refresh-token"),
       }),
     });
     const res = await signUp(

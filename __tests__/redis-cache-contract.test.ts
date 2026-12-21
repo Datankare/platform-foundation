@@ -10,6 +10,7 @@
 
 import { runCacheProviderContract } from "./contract/cache-provider-contract";
 import { RedisCacheProvider } from "@/platform/cache/redis-cache";
+import { Secret } from "@/platform/kernel/secret";
 
 const store = new Map<string, string>();
 
@@ -67,8 +68,8 @@ describe("CacheProvider contract — Redis (PF reference impl)", () => {
   runCacheProviderContract({
     makeProvider: () =>
       new RedisCacheProvider({
-        url: "https://test.upstash.io",
-        token: "test-token",
+        url: Secret.of("https://test.upstash.io"),
+        token: Secret.of("test-token"),
       }),
   });
 });

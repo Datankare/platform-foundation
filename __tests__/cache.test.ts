@@ -13,6 +13,7 @@ import {
   resetCache,
   createCacheHealthProbe,
 } from "../platform/cache/index";
+import { Secret } from "@/platform/kernel/secret";
 
 // ============================================================
 // InMemoryCacheProvider
@@ -218,12 +219,20 @@ describe("RedisCacheProvider", () => {
   });
 
   it("throws if url or token is missing", () => {
-    expect(() => new RedisCacheProvider({ url: "", token: "tok" })).toThrow(
+    // An unset setting is no Secret (a Secret is never empty): the provider refuses it, and a plain
+    // string in its place (a bypass of the secret store, TASK-241).
+    const none = undefined as unknown as Secret;
+    expect(() => new RedisCacheProvider({ url: none, token: Secret.of("tok") })).toThrow(
       "requires url and token"
     );
-    expect(() => new RedisCacheProvider({ url: "http://x", token: "" })).toThrow(
-      "requires url and token"
-    );
+    expect(
+      () => new RedisCacheProvider({ url: Secret.of("http://x"), token: none })
+    ).toThrow("requires url and token");
+    const plain = "tok" as unknown as Secret;
+    expect(
+      () => new RedisCacheProvider({ url: Secret.of("http://x"), token: plain })
+    ).toThrow("requires url and token");
+    expect(() => Secret.of("")).toThrow(TypeError);
   });
 
   it("sets a value with TTL via REST API", async () => {
@@ -233,8 +242,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     await cache.set("key1", { data: "hello" }, { ttlSeconds: 300 });
 
@@ -254,8 +263,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     const result = await cache.get<{ data: string }>("key1");
 
@@ -269,8 +278,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     expect(await cache.get("missing")).toBeNull();
   });
@@ -282,8 +291,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     const deleted = await cache.delete("key1");
     expect(deleted).toBe(true);
@@ -296,8 +305,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     expect(await cache.has("key1")).toBe(true);
   });
@@ -309,8 +318,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     const health = await cache.health();
     expect(health.connected).toBe(true);
@@ -321,8 +330,8 @@ describe("RedisCacheProvider", () => {
     mockFetch.mockRejectedValueOnce(new Error("Network error"));
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     const health = await cache.health();
     expect(health.connected).toBe(false);
@@ -338,8 +347,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "bad-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("bad-token"),
     });
     await expect(cache.get("key1")).rejects.toThrow("Redis HTTP 401");
   });
@@ -351,8 +360,8 @@ describe("RedisCacheProvider", () => {
     });
 
     const cache = new RedisCacheProvider({
-      url: "https://redis.test",
-      token: "test-token",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("test-token"),
     });
     await cache.set("key1", "val", { onlyIfAbsent: true, ttlSeconds: 60 });
 

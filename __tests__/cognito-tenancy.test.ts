@@ -14,6 +14,7 @@ import {
   type CognitoConfig,
 } from "@/platform/auth/cognito-provider";
 import { TEST_JWKS, signJwt } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const BASE: CognitoConfig = {
@@ -26,8 +27,8 @@ const BASE: CognitoConfig = {
 const ADMIN: CognitoConfig = {
   ...BASE,
   adminCredentials: {
-    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+    secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
   },
 };
 
@@ -93,9 +94,9 @@ describe("verifyToken carries the tenant attribute", () => {
         ],
       })
     );
-    expect((await new CognitoAuthProvider(BASE).verifyToken(token))?.tenantId).toBe(
-      TENANT
-    );
+    expect(
+      (await new CognitoAuthProvider(BASE).verifyToken(Secret.of(token)))?.tenantId
+    ).toBe(TENANT);
   });
 
   it("reports none when the attribute is absent or empty", async () => {
@@ -113,8 +114,8 @@ describe("verifyToken carries the tenant attribute", () => {
         })
       );
     const p = new CognitoAuthProvider(BASE);
-    expect((await p.verifyToken(token))?.tenantId).toBeUndefined();
-    expect((await p.verifyToken(token))?.tenantId).toBeUndefined();
+    expect((await p.verifyToken(Secret.of(token)))?.tenantId).toBeUndefined();
+    expect((await p.verifyToken(Secret.of(token)))?.tenantId).toBeUndefined();
   });
 
   it("passes a malformed value on, for the resolver to refuse — never read as 'no tenant'", async () => {
@@ -127,9 +128,9 @@ describe("verifyToken carries the tenant attribute", () => {
         ],
       })
     );
-    expect((await new CognitoAuthProvider(BASE).verifyToken(token))?.tenantId).toBe(
-      "not-a-uuid"
-    );
+    expect(
+      (await new CognitoAuthProvider(BASE).verifyToken(Secret.of(token)))?.tenantId
+    ).toBe("not-a-uuid");
   });
 });
 
@@ -155,7 +156,7 @@ describe("an attribute change voids remembered verifications (review 8 M1)", () 
   it("after the address is verified, the next request reads it from the pool, not the cache", async () => {
     const p = new CognitoAuthProvider(ADMIN);
     mockFetch.mockResolvedValueOnce(getUser(false));
-    expect((await p.verifyToken(token))?.emailVerified).toBe(false);
+    expect((await p.verifyToken(Secret.of(token)))?.emailVerified).toBe(false);
     mockFetch
       .mockResolvedValueOnce(ok({})) // ConfirmSignUp
       // AdminGetUser: the token's subject is the user's sub (TASK-177), never its username.
@@ -167,7 +168,7 @@ describe("an attribute change voids remembered verifications (review 8 M1)", () 
       success: true,
     });
     expect(call(2).action).toBe("AdminGetUser");
-    expect((await p.verifyToken(token))?.emailVerified).toBe(true);
+    expect((await p.verifyToken(Secret.of(token)))?.emailVerified).toBe(true);
     // The user a token names is read with the administrative key (ADR-057 D7), not the token.
     expect(call(3).action).toBe("AdminGetUser");
   });
@@ -218,8 +219,9 @@ describe("assignTenant", () => {
     expect(auth?.[1]).toMatch(
       /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/us-east-1\/cognito-idp\/aws4_request, SignedHeaders=[^,]+, Signature=[0-9a-f]{64}$/
     );
+    // The made-up secret access key ADMIN holds (AWS's documented example).
     expect(JSON.stringify(c.headers)).not.toContain(
-      ADMIN.adminCredentials!.secretAccessKey
+      "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     );
   });
 
@@ -235,15 +237,17 @@ describe("assignTenant", () => {
       ok({ Username: "Google_1093", UserAttributes: [{ Name: "sub", Value: SUB }] })
     );
     await p.verifyToken(
-      fakeJwt({
-        sub: SUB,
-        username: "Google_1093",
-        token_use: "access",
-        client_id: BASE.clientId,
-        iss: `https://cognito-idp.${BASE.region}.amazonaws.com/${BASE.userPoolId}`,
-        iat: 1000,
-        exp: 9_999_999_999,
-      })
+      Secret.of(
+        fakeJwt({
+          sub: SUB,
+          username: "Google_1093",
+          token_use: "access",
+          client_id: BASE.clientId,
+          iss: `https://cognito-idp.${BASE.region}.amazonaws.com/${BASE.userPoolId}`,
+          iat: 1000,
+          exp: 9_999_999_999,
+        })
+      )
     );
     mockFetch.mockResolvedValueOnce(ok({})).mockResolvedValueOnce(ok({}));
     await expect(p.assignTenant(SUB, TENANT)).resolves.toEqual({ success: true });

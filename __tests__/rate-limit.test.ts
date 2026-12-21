@@ -15,6 +15,7 @@ import {
 } from "../platform/rate-limit/index";
 import { RATE_LIMITER_NAMES } from "../platform/rate-limit/factory";
 import type { RateLimitRule } from "../platform/rate-limit/types";
+import { Secret } from "@/platform/kernel/secret";
 
 const TEST_RULE: RateLimitRule = {
   id: "test:basic",
@@ -154,8 +155,16 @@ describe("RedisRateLimiter", () => {
   });
 
   it("throws if url or token missing", () => {
-    expect(() => new RedisRateLimiter({ url: "", token: "t" })).toThrow();
-    expect(() => new RedisRateLimiter({ url: "http://x", token: "" })).toThrow();
+    const none = undefined as unknown as Secret;
+    expect(() => new RedisRateLimiter({ url: none, token: Secret.of("t") })).toThrow();
+    expect(
+      () => new RedisRateLimiter({ url: Secret.of("http://x"), token: none })
+    ).toThrow();
+    // TASK-241: a plain string in a Secret's place (a bypass of the store) is refused too.
+    const plain = "t" as unknown as Secret;
+    expect(
+      () => new RedisRateLimiter({ url: Secret.of("http://x"), token: plain })
+    ).toThrow();
   });
 
   it("allows request when under limit", async () => {
@@ -171,8 +180,8 @@ describe("RedisRateLimiter", () => {
     });
 
     const limiter = new RedisRateLimiter({
-      url: "https://redis.test",
-      token: "tok",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("tok"),
     });
     const result = await limiter.check("user1", TEST_RULE);
     expect(result.allowed).toBe(true);
@@ -193,8 +202,8 @@ describe("RedisRateLimiter", () => {
       });
 
     const limiter = new RedisRateLimiter({
-      url: "https://redis.test",
-      token: "tok",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("tok"),
     });
     const result = await limiter.check("user1", TEST_RULE);
     expect(result.allowed).toBe(false);
@@ -212,8 +221,8 @@ describe("RedisRateLimiter", () => {
     });
 
     const limiter = new RedisRateLimiter({
-      url: "https://redis.test",
-      token: "tok",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("tok"),
     });
     const result = await limiter.peek("user1", TEST_RULE);
     expect(result.remaining).toBe(1);
@@ -230,8 +239,8 @@ describe("RedisRateLimiter", () => {
     });
 
     const limiter = new RedisRateLimiter({
-      url: "https://redis.test",
-      token: "tok",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("tok"),
     });
     await limiter.reset("user1", TEST_RULE);
 
@@ -247,8 +256,8 @@ describe("RedisRateLimiter", () => {
     });
 
     const limiter = new RedisRateLimiter({
-      url: "https://redis.test",
-      token: "tok",
+      url: Secret.of("https://redis.test"),
+      token: Secret.of("tok"),
     });
     await expect(limiter.check("user1", TEST_RULE)).rejects.toThrow(
       "Redis pipeline HTTP 500"

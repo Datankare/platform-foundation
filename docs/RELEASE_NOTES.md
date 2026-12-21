@@ -28,6 +28,68 @@ Editor ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md) §1 step 2 lists each wit
 `REFRESH_COOKIE_KEY` for 30 days more), then the code. Consumer steps: §1b, the twelve "Release
 candidate" rows.
 
+- **No secret reaches a browser, by construction (TASK-241, ADR-063).** Every secret the app reads
+  is declared `secret: true` in the environment contract (28; new: `ANTHROPIC_API_KEY`,
+  `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
+  `ACRCLOUD_ACCESS_KEY`, `ACRCLOUD_ACCESS_SECRET`, `SENTRY_DSN`, with loose shapes no working value
+  fails) and read only by `platform/providers/secrets.ts` (`import "server-only"`), which hands out
+  a `Secret` (`platform/kernel/secret.ts`): `[redacted]` in any string, JSON, header, cookie,
+  redirect, SSE event, log line or RSC prop, the value only through `revealSecret(secret, site)` at
+  one of the use sites listed in `docs/secret-uses.md`. `initProviders()` empties `process.env` of
+  every secret after the contract's check, so a read that bypasses the store finds nothing
+  (readiness probe `secret-settings` names one set again). Session ids, CSRF tokens, SSO state and
+  verifier, guest tokens, the TOTP secret and the sealed tokens are Secrets from mint;
+  `platform/data` reads `auth_sessions.csrf_token` and `sealed_tokens` as Secrets and refuses a
+  Secret as a query value. A self-plant route (compiled only with `E2E_SECRET_PLANT=1`, CI's E2E
+  build) proves each path in the E2E layer. Consumer steps: read your secrets through `secrets.ts`'s
+  getters (a getter returns a `Secret`; reveal it inside the call that sends it, with a site you add
+  to `SECRET_USE_SITES` and `docs/secret-uses.md`); never read a secret setting from `process.env`
+  after boot (it is gone) — `__tests__/secret-one-reader.test.ts` names each such read; mark your
+  own secret rows `"appSecret": true` in your credential register; declare your own secrets in the
+  new seam `platform/providers/app-environment-contract.ts` (read them with `getAppSecret`) and name
+  your own reveal sites in `platform/kernel/app-secret-sites.ts` with rows in
+  `docs/APP_SECRET_USES.md` — sync-exclude all three (now in `docs/templates/sync-config.json`); if
+  your `next.config.ts` is your own, add the plant's page extensions (`pageExtensions` with
+  `plant.tsx` and `plant.ts` when `E2E_SECRET_PLANT=1`); a test that sets a secret after
+  `initProviders` resets the providers first. No migration; no setting changes for a
+  deployment. **The `AuthProvider` seam changes (round 2).** Every token it passes is a `Secret`:
+  `AuthToken` is now `Secret` — `AuthResult`'s and `AuthSession`'s access, refresh and id tokens,
+  `verifyToken`'s argument and every access-token argument, `signOut` and `renewSession`'s refresh
+  token, the guest token, `SsoInitOptions.state` and `SsoCallbackOptions.codeVerifier`. `signOut`'s
+  first argument is `AuthToken | undefined` (the session passes none, where it passed `""`), and
+  `AuthSession.refreshToken` is optional (absent: keep the one held). The helpers take Secrets too:
+  `verifyAccessTokenSignature`, `TokenVerifier.verify`, `tokenKey`, `forgetTokenVerification`,
+  `tokenSubject`, `idTokenIdentity`, `ensureIdentityTenant`; the session vault's `UserTokens`,
+  `SessionTokens` and `OpenedIdentity.token`. The MFA and new-password challenge sessions and the
+  SSO `code` stay strings (the browser holds them on purpose). Consumer steps: an `AuthProvider` of
+  your own wraps each token as it reads it from its identity provider's answer (`Secret.maybe`) and
+  reveals it only at a named site (`cognito.access-token`, `cognito.refresh-token`,
+  `sso.state.redirect`, `sso.pkce.code-exchange`, `jwt.claims.decode`, …); where your file replaces
+  a platform file that reveals a platform site, list the site again in your
+  `docs/APP_SECRET_USES.md` with your files (your row replaces the platform's); a test asserts a
+  token with `secretWith` (`__tests__/helpers/secret-match.ts`), and a stand-in `verifyToken` reads
+  one with `tokenText`. **Round 3:** `Secret` has no `reveal` method any more. Replace every
+  `x.reveal("site")` with `revealSecret(x, "site")`, imported by a named import from
+  `@/platform/kernel/secret-reveal` — only in a file your register names for that site, and passed
+  straight into the call that sends it (never stored in a local, a property or a return); tests may
+  use `__tests__/helpers/reveal.ts`'s `revealMaybe`. Where your code took `process.env` whole (a
+  default `env = process.env`, a spread, `Object.keys`), take `deploymentSettings()` from the
+  environment contract instead: the secret guards now refuse any use of `process.env` but a static
+  name, `process` as a value and `globalThis.process`. The guards scan every top-level code root
+  your repository has (prompts, vendor and `next.config.ts` included) but their listed exclusions,
+  and refuse a tree without `proxy.ts` or `instrumentation.ts`. SQL that names `auth_sessions` lives
+  only in `platform/data/auth-sessions.ts`. **Round 4:** `process` may appear only as
+  `process.env.NAME` or `process.<member>`: rewrite `process.env["NAME"]` and a destructuring of
+  `process.env` as `process.env.NAME`; no property named `process`, no `"process"` text, no
+  `globalThis` / `window` / `self` / `global` as a value (read a member by name, or keep a
+  process-wide value with `globalSlot` from `@/platform/kernel/identity`), no `eval` or `Function`
+  (ESLint now refuses them too). The name `auth_sessions` is written only in
+  `platform/data/auth-sessions.ts`: import `AUTH_SESSIONS_TABLE`. A column of `SECRET_COLUMNS`
+  classified `exported:` in your `app-tenant-export.ts` now throws. A reveal's enclosing call may
+  not be stored: return it from a helper (`const send = () => fetch(…revealSecret(…)…)`).
+  `__tests__/reachable-modules.test.ts` gains `HARNESS_ENTRIES` (the self-plant's page and route):
+  `platform/security/client-plain.ts` is a consumer entry again, which your own home page must
+  reach.
 - **Platform classes and state recognised across the build's module copies (TASK-240, ADR-062).** A
   production build loads a platform module once for `instrumentation.ts` and once per route layer,
   and what boot installs belongs to the boot copy: a route's `instanceof` against its own copy was

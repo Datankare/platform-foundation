@@ -16,6 +16,7 @@
  * @module platform/rate-limit
  */
 
+import { isSecret, type Secret } from "@/platform/kernel/secret";
 import type {
   RateLimitCheckOptions,
   RateLimiter,
@@ -29,6 +30,11 @@ import {
   classifyHttpFailure,
   externalFailure,
 } from "@/platform/observability/external-failure";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+
+/** The REST endpoint: the base URL without a trailing slash, then `path`. */
+const restEndpoint = (base: string, path: string): string =>
+  base.replace(/\/$/, "") + path;
 
 interface RedisResponse<T = unknown> {
   result: T;
@@ -36,10 +42,10 @@ interface RedisResponse<T = unknown> {
 }
 
 export interface RedisRateLimiterConfig {
-  /** Upstash Redis REST URL */
-  url: string;
-  /** Upstash Redis REST token */
-  token: string;
+  /** Upstash Redis REST URL: a Secret (TASK-241) */
+  url: Secret;
+  /** Upstash Redis REST token: a Secret (TASK-241) */
+  token: Secret;
   /** Key namespace prefix. Default: "rl:" */
   namespace?: string;
   /** Request timeout in ms. Default: 5000 */
@@ -55,18 +61,18 @@ function countOf(result: unknown): number {
 
 export class RedisRateLimiter implements RateLimiter {
   readonly name = "redis";
-  private readonly url: string;
-  private readonly token: string;
+  private readonly url: Secret;
+  private readonly token: Secret;
   private readonly namespace: string;
   private readonly timeoutMs: number;
 
   constructor(config: RedisRateLimiterConfig) {
-    if (!config.url || !config.token) {
+    if (!isSecret(config.url) || !isSecret(config.token)) {
       throw new Error(
         "RedisRateLimiter requires url and token. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN."
       );
     }
-    this.url = config.url.replace(/\/$/, "");
+    this.url = config.url;
     this.token = config.token;
     this.namespace = config.namespace ?? "rl:";
     this.timeoutMs = config.timeoutMs ?? 5000;
@@ -81,20 +87,28 @@ export class RedisRateLimiter implements RateLimiter {
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
-      const response = await fetchWithTimeout(`${this.url}/pipeline`, {
-        timeoutMs: 10_000,
-        // Retry is the caller's: reduceCommit loops on version conflict and the effect
-        // ledger owns at-most-once. A transport retrying a PATCH underneath either can
-        // double-apply a committed write (ADR-028 D5, ADR-031 D7).
-        maxRetries: 0,
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(commands),
-        signal: controller.signal,
-      });
+      const send = () =>
+        fetchWithTimeout(
+          restEndpoint(
+            revealSecret(this.url, "upstash.rate-limit.rest-url"),
+            "/pipeline"
+          ),
+          {
+            timeoutMs: 10_000,
+            // Retry is the caller's: reduceCommit loops on version conflict and the effect ledger
+            // owns at-most-once. A transport retrying a PATCH underneath either can double-apply a
+            // committed write (ADR-028 D5, ADR-031 D7).
+            maxRetries: 0,
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${revealSecret(this.token, "upstash.rate-limit.bearer")}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(commands),
+            signal: controller.signal,
+          }
+        );
+      const response = await send();
 
       if (!response.ok) {
         const text = await response.text().catch(() => "unknown error");
@@ -132,20 +146,25 @@ export class RedisRateLimiter implements RateLimiter {
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
-      const response = await fetchWithTimeout(`${this.url}`, {
-        timeoutMs: 10_000,
-        // Retry is the caller's: reduceCommit loops on version conflict and the effect
-        // ledger owns at-most-once. A transport retrying a PATCH underneath either can
-        // double-apply a committed write (ADR-028 D5, ADR-031 D7).
-        maxRetries: 0,
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(command),
-        signal: controller.signal,
-      });
+      const send = () =>
+        fetchWithTimeout(
+          restEndpoint(revealSecret(this.url, "upstash.rate-limit.rest-url"), ""),
+          {
+            timeoutMs: 10_000,
+            // Retry is the caller's: reduceCommit loops on version conflict and the effect ledger
+            // owns at-most-once. A transport retrying a PATCH underneath either can double-apply a
+            // committed write (ADR-028 D5, ADR-031 D7).
+            maxRetries: 0,
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${revealSecret(this.token, "upstash.rate-limit.bearer")}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(command),
+            signal: controller.signal,
+          }
+        );
+      const response = await send();
 
       if (!response.ok) {
         const text = await response.text().catch(() => "unknown error");

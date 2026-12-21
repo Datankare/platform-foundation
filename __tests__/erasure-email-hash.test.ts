@@ -20,6 +20,7 @@ import {
   erasureKeyId,
   upgradeLegacyHash,
 } from "@/platform/auth/user-provisioning";
+import { Secret } from "@/platform/kernel/secret";
 
 const saved = { ...process.env };
 const env = process.env as Record<string, string | undefined>;
@@ -45,12 +46,12 @@ describe("the erased-ban address hash (review 7 L4, review 8 L6)", () => {
     const expected = createHmac("sha256", K).update(sha("gone@x.y")).digest("hex");
     expect(emailHash(" Gone@X.Y ")).toEqual({
       hash: expected,
-      keyId: erasureKeyId(K),
+      keyId: erasureKeyId(Secret.of(K)),
       scheme: "hmac-of-sha256",
     });
     expect(emailHash("gone@x.y").hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(erasureKeyId(K)).toMatch(/^[0-9a-f]{16}$/);
-    expect(erasureKeyId(P)).not.toBe(erasureKeyId(K));
+    expect(erasureKeyId(Secret.of(K))).toMatch(/^[0-9a-f]{16}$/);
+    expect(erasureKeyId(Secret.of(P))).not.toBe(erasureKeyId(Secret.of(K)));
   });
 
   it("is not the unsalted SHA-256 a list of addresses reverses", () => {
@@ -70,8 +71,8 @@ describe("the erased-ban address hash (review 7 L4, review 8 L6)", () => {
     env.ERASURE_HASH_KEY_PREVIOUS = P;
     const forms = erasureHashCandidates("Gone@x.y");
     expect(forms.map((f) => [f.keyId, f.scheme])).toEqual([
-      [erasureKeyId(K), "hmac-of-sha256"],
-      [erasureKeyId(P), "hmac-of-sha256"],
+      [erasureKeyId(Secret.of(K)), "hmac-of-sha256"],
+      [erasureKeyId(Secret.of(P)), "hmac-of-sha256"],
       [null, "sha256"],
       [null, "hmac"],
       [null, "hmac"],

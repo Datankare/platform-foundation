@@ -24,6 +24,7 @@ import {
   readFailureText,
 } from "@/platform/observability/external-failure";
 import { getGoogleApiKey } from "@/shared/config/apiKeys";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const STT_URL = "https://speech.googleapis.com/v1/speech:recognize";
 
@@ -67,18 +68,20 @@ export class GoogleSTTProvider implements STTProvider {
       config.alternativeLanguageCodes = AUTO_DETECT_POOL.filter((l) => l !== "en-US");
     }
 
-    const res = await fetchWithTimeout(STT_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": getGoogleApiKey(),
-      },
-      body: JSON.stringify({
-        config,
-        audio: { content: audio.toBase64() },
-      }),
-      ...(request.signal ? { signal: request.signal } : {}),
-    });
+    const send = () =>
+      fetchWithTimeout(STT_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": revealSecret(getGoogleApiKey(), "google.stt.x-goog-api-key"),
+        },
+        body: JSON.stringify({
+          config,
+          audio: { content: audio.toBase64() },
+        }),
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+    const res = await send();
 
     const latencyMs = Date.now() - start;
 

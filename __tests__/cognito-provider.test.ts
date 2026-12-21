@@ -18,6 +18,9 @@ import {
 } from "@/platform/auth/cognito-provider";
 import type { CognitoConfig } from "@/platform/auth/cognito-provider";
 import { TEST_JWKS, signJwt } from "./helpers/test-jwt";
+import { Secret, isSecret } from "@/platform/kernel/secret";
+import { secretWith } from "@/__tests__/helpers/secret-match";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const TEST_CONFIG: CognitoConfig = {
   region: "us-east-1",
@@ -93,8 +96,13 @@ describe("CognitoAuthProvider — signIn", () => {
 
     expect(result.success).toBe(true);
     expect(result.userId).toBe("user-123");
-    expect(result.accessToken).toBe(accessToken);
-    expect(result.refreshToken).toBe("refresh-tok");
+    // TASK-241 round 2: the provider's tokens are Secrets from Cognito's answer on.
+    expect(result.accessToken).toEqual(secretWith(accessToken, "cognito.access-token"));
+    expect(result.refreshToken).toEqual(
+      secretWith("refresh-tok", "cognito.refresh-token")
+    );
+    expect(JSON.stringify(result)).not.toContain(accessToken);
+    expect(JSON.stringify(result)).not.toContain("refresh-tok");
     expect(result.expiresIn).toBe(3600);
   });
 
@@ -211,7 +219,7 @@ describe("CognitoAuthProvider — verifyToken", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const payload = await provider.verifyToken(accessToken);
+    const payload = await provider.verifyToken(Secret.of(accessToken));
 
     expect(payload).not.toBeNull();
     expect(payload!.sub).toBe("user-123");
@@ -238,7 +246,9 @@ describe("CognitoAuthProvider — verifyToken", () => {
         ],
       })
     );
-    const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(accessToken);
+    const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
+      Secret.of(accessToken)
+    );
     expect(payload?.sessionId).toBe(expected);
   });
 
@@ -254,7 +264,7 @@ describe("CognitoAuthProvider — verifyToken", () => {
           UserAttributes: [{ Name: "sub", Value: "user-123" }],
         })
       );
-      await new CognitoAuthProvider(TEST_CONFIG).verifyToken(accessJwt());
+      await new CognitoAuthProvider(TEST_CONFIG).verifyToken(Secret.of(accessJwt()));
     }
     const after = (logger.warn as jest.Mock).mock.calls.filter(([m]: [string]) =>
       m.includes("origin_jti")
@@ -269,7 +279,7 @@ describe("CognitoAuthProvider — verifyToken", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const payload = await provider.verifyToken("bad-token");
+    const payload = await provider.verifyToken(Secret.of("bad-token"));
 
     expect(payload).toBeNull();
   });
@@ -289,11 +299,13 @@ describe("CognitoAuthProvider — refreshToken", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const session = await provider.refreshToken("valid-refresh-token");
+    const session = await provider.refreshToken(Secret.of("valid-refresh-token"));
 
     expect(session).not.toBeNull();
-    expect(session!.accessToken).toBe(newAccess);
-    expect(session!.refreshToken).toBe("valid-refresh-token");
+    expect(session!.accessToken).toEqual(secretWith(newAccess, "cognito.access-token"));
+    expect(session!.refreshToken).toEqual(
+      secretWith("valid-refresh-token", "cognito.refresh-token")
+    );
     expect(session!.expiresAt).toBeGreaterThan(0);
   });
 
@@ -303,7 +315,7 @@ describe("CognitoAuthProvider — refreshToken", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const session = await provider.refreshToken("expired-token");
+    const session = await provider.refreshToken(Secret.of("expired-token"));
 
     expect(session).toBeNull();
   });
@@ -337,7 +349,7 @@ describe("CognitoAuthProvider — password flows", () => {
     mockFetch.mockResolvedValueOnce(cognitoOk({}));
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.changePassword("token", "old", "new");
+    const result = await provider.changePassword(Secret.of("token"), "old", "new");
 
     expect(result.success).toBe(true);
   });
@@ -384,7 +396,8 @@ describe("CognitoAuthProvider — guest mode", () => {
 
     expect(result.success).toBe(true);
     expect(result.guestId).toMatch(/^guest_/);
-    expect(result.token).toMatch(/^guest\./);
+    expect(isSecret(result.token)).toBe(true);
+    expect(revealSecret(result.token, "guest-token.verify")).toMatch(/^guest\./);
     expect(result.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 
@@ -399,7 +412,7 @@ describe("CognitoAuthProvider — guest mode", () => {
 
   it("rejects invalid guest token", async () => {
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.verifyGuestToken("not-a-guest-token");
+    const result = await provider.verifyGuestToken(Secret.of("not-a-guest-token"));
 
     expect(result.valid).toBe(false);
   });
@@ -410,7 +423,7 @@ describe("CognitoAuthProvider — guest mode", () => {
       JSON.stringify({ sub: "guest_old", type: "guest", iat: 0, exp: 1 })
     ).toString("base64url");
 
-    const result = await provider.verifyGuestToken(`guest.${expiredPayload}`);
+    const result = await provider.verifyGuestToken(Secret.of(`guest.${expiredPayload}`));
     expect(result.valid).toBe(false);
   });
 
@@ -425,7 +438,7 @@ describe("CognitoAuthProvider — guest mode", () => {
       })
     ).toString("base64url");
 
-    const result = await provider.verifyGuestToken(`guest.${forged}`);
+    const result = await provider.verifyGuestToken(Secret.of(`guest.${forged}`));
     expect(result.valid).toBe(false);
   });
 });
@@ -436,7 +449,9 @@ describe("CognitoAuthProvider — resilience", () => {
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
     // R-77: the network's own text is logged, not carried by the error.
-    const err = await provider.signOut("", "some-refresh-token").catch((e: unknown) => e);
+    const err = await provider
+      .signOut(undefined, Secret.of("some-refresh-token"))
+      .catch((e: unknown) => e);
     expect(err).toMatchObject({
       cognitoType: "NetworkError",
       message: "Cognito could not be reached",
@@ -448,7 +463,7 @@ describe("CognitoAuthProvider — resilience", () => {
     mockFetch.mockRejectedValueOnce(new Error("Network down"));
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.verifyToken("some-token");
+    const result = await provider.verifyToken(Secret.of("some-token"));
 
     expect(result).toBeNull();
   });
@@ -457,7 +472,7 @@ describe("CognitoAuthProvider — resilience", () => {
     mockFetch.mockRejectedValueOnce(new Error("Network down"));
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.listDevices("some-token");
+    const result = await provider.listDevices(Secret.of("some-token"));
 
     expect(result).toEqual([]);
   });
@@ -552,19 +567,23 @@ describe("CognitoAuthProvider — whose token it is (audit A-3)", () => {
   ])("refuses %s even though GetUser accepted it", async (_label, extra) => {
     getUserOk();
     const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
-      accessJwt(extra)
+      Secret.of(accessJwt(extra))
     );
     expect(payload).toBeNull();
   });
 
   it("refuses an undecodable token", async () => {
     getUserOk();
-    expect(await new CognitoAuthProvider(TEST_CONFIG).verifyToken("opaque")).toBeNull();
+    expect(
+      await new CognitoAuthProvider(TEST_CONFIG).verifyToken(Secret.of("opaque"))
+    ).toBeNull();
   });
 
   it("accepts this client's access token and reports its second factor (A-9)", async () => {
     getUserOk();
-    const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(accessJwt());
+    const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
+      Secret.of(accessJwt())
+    );
     expect(payload).toMatchObject({ sub: "user-123", mfaEnabled: true });
   });
 
@@ -584,7 +603,7 @@ describe("CognitoAuthProvider — whose token it is (audit A-3)", () => {
     };
     mockFetch.mockResolvedValueOnce(cognitoOk(getUser));
     const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
-      accessJwt({ sub: SUB, username: "Google_109320000000000000001" })
+      Secret.of(accessJwt({ sub: SUB, username: "Google_109320000000000000001" }))
     );
     expect(payload).toMatchObject({
       sub: SUB,
@@ -594,7 +613,7 @@ describe("CognitoAuthProvider — whose token it is (audit A-3)", () => {
     // getUserInfo names the same subject.
     mockFetch.mockResolvedValueOnce(cognitoOk(getUser));
     await expect(
-      new CognitoAuthProvider(TEST_CONFIG).getUserInfo(accessJwt({ sub: SUB }))
+      new CognitoAuthProvider(TEST_CONFIG).getUserInfo(Secret.of(accessJwt({ sub: SUB })))
     ).resolves.toEqual({ userId: SUB, email: "staff@example.com", emailVerified: true });
   });
 
@@ -607,7 +626,9 @@ describe("CognitoAuthProvider — whose token it is (audit A-3)", () => {
     );
     expect(
       await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
-        accessJwt({ sub: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", username: "Google_1" })
+        Secret.of(
+          accessJwt({ sub: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", username: "Google_1" })
+        )
       )
     ).toBeNull();
   });
@@ -621,7 +642,9 @@ describe("CognitoAuthProvider — whose token it is (audit A-3)", () => {
       iat: 1000,
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
-    expect(await new CognitoAuthProvider(TEST_CONFIG).verifyToken(token)).toBeNull();
+    expect(
+      await new CognitoAuthProvider(TEST_CONFIG).verifyToken(Secret.of(token))
+    ).toBeNull();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
@@ -632,14 +655,16 @@ describe("CognitoAuthProvider — whose token it is (audit A-3)", () => {
         UserAttributes: [{ Name: "sub", Value: "user-123" }],
       })
     );
-    const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(accessJwt());
+    const payload = await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
+      Secret.of(accessJwt())
+    );
     expect(payload?.mfaEnabled).toBe(false);
   });
 });
 
 describe("CognitoAuthProvider — a confidential app client (audit A-7)", () => {
   const SECRET = "s3cr3t".repeat(8);
-  const CONFIDENTIAL: CognitoConfig = { ...TEST_CONFIG, clientSecret: SECRET };
+  const CONFIDENTIAL: CognitoConfig = { ...TEST_CONFIG, clientSecret: Secret.of(SECRET) };
   const expected = (username: string) =>
     createHmac("sha256", SECRET)
       .update(username + TEST_CONFIG.clientId)
@@ -691,13 +716,13 @@ describe("CognitoAuthProvider — a confidential app client (audit A-7)", () => 
     });
     await provider.respondToNewPasswordChallenge("sess", "pw", "a@b.c");
     expect(sent(2).ChallengeResponses.SECRET_HASH).toBe(expected("a@b.c"));
-    await provider.refreshToken("refresh", "user-123");
+    await provider.refreshToken(Secret.of("refresh"), "user-123");
     expect(sent(3).AuthParameters.SECRET_HASH).toBe(expected("user-123"));
   });
 
   it("does not try a refresh it cannot hash (no user id)", async () => {
     expect(
-      await new CognitoAuthProvider(CONFIDENTIAL).refreshToken("refresh")
+      await new CognitoAuthProvider(CONFIDENTIAL).refreshToken(Secret.of("refresh"))
     ).toBeNull();
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -712,12 +737,18 @@ describe("CognitoAuthProvider — a confidential app client (audit A-7)", () => 
       })
     );
     expect(
-      await new CognitoAuthProvider(CONFIDENTIAL).refreshToken("refresh", "user-123")
+      await new CognitoAuthProvider(CONFIDENTIAL).refreshToken(
+        Secret.of("refresh"),
+        "user-123"
+      )
     ).toBeNull();
   });
 
   it("signOut revokes the refresh token with the client secret, and never sends the access token (ADR-057 D6)", async () => {
-    await new CognitoAuthProvider(CONFIDENTIAL).signOut("access-token-value", "refresh");
+    await new CognitoAuthProvider(CONFIDENTIAL).signOut(
+      Secret.of("access-token-value"),
+      Secret.of("refresh")
+    );
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0][1].headers["X-Amz-Target"]).toMatch(/RevokeToken$/);
     expect(sent(0)).toEqual({
@@ -733,7 +764,7 @@ describe("CognitoAuthProvider — a confidential app client (audit A-7)", () => 
 
   it("signOut with no refresh token calls nothing: there is nothing of this sign-in to revoke", async () => {
     await expect(
-      new CognitoAuthProvider(CONFIDENTIAL).signOut("access-token-value")
+      new CognitoAuthProvider(CONFIDENTIAL).signOut(Secret.of("access-token-value"))
     ).resolves.toBeUndefined();
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -743,17 +774,17 @@ describe("CognitoAuthProvider — a confidential app client (audit A-7)", () => 
       cognitoError("NotAuthorizedException", "Token revoked")
     );
     await expect(
-      new CognitoAuthProvider(CONFIDENTIAL).signOut("", "refresh")
+      new CognitoAuthProvider(CONFIDENTIAL).signOut(undefined, Secret.of("refresh"))
     ).resolves.toBeUndefined();
     mockFetch.mockResolvedValueOnce(cognitoError("InternalErrorException", "down", 500));
     await expect(
-      new CognitoAuthProvider(CONFIDENTIAL).signOut("", "refresh")
+      new CognitoAuthProvider(CONFIDENTIAL).signOut(undefined, Secret.of("refresh"))
     ).rejects.toThrow();
     mockFetch.mockResolvedValueOnce(
       cognitoError("TooManyRequestsException", "slow", 429)
     );
     await expect(
-      new CognitoAuthProvider(CONFIDENTIAL).signOut("", "refresh")
+      new CognitoAuthProvider(CONFIDENTIAL).signOut(undefined, Secret.of("refresh"))
     ).rejects.toThrow();
   });
 
@@ -765,7 +796,7 @@ describe("CognitoAuthProvider — a confidential app client (audit A-7)", () => 
       )
     );
     await expect(
-      new CognitoAuthProvider(CONFIDENTIAL).signOut("", "refresh")
+      new CognitoAuthProvider(CONFIDENTIAL).signOut(undefined, Secret.of("refresh"))
     ).rejects.toThrow();
   });
 
@@ -820,9 +851,11 @@ describe("CognitoAuthProvider.verifyToken against the GetUser quota", () => {
 
   it("refuses a foreign or expired token before any call to Cognito", async () => {
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    expect(await provider.verifyToken(accessJwt({ exp: 1 }))).toBeNull();
-    expect(await provider.verifyToken(accessJwt({ client_id: "other" }))).toBeNull();
-    expect(await provider.verifyToken("not-a-jwt")).toBeNull();
+    expect(await provider.verifyToken(Secret.of(accessJwt({ exp: 1 })))).toBeNull();
+    expect(
+      await provider.verifyToken(Secret.of(accessJwt({ client_id: "other" })))
+    ).toBeNull();
+    expect(await provider.verifyToken(Secret.of("not-a-jwt"))).toBeNull();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
@@ -830,8 +863,12 @@ describe("CognitoAuthProvider.verifyToken against the GetUser quota", () => {
     mockFetch.mockResolvedValue(getUserOk());
     const provider = new CognitoAuthProvider(TEST_CONFIG);
     const token = accessJwt({ jti: "once" });
-    expect(await provider.verifyToken(token)).toMatchObject({ sub: "user-123" });
-    expect(await provider.verifyToken(token)).toMatchObject({ sub: "user-123" });
+    expect(await provider.verifyToken(Secret.of(token))).toMatchObject({
+      sub: "user-123",
+    });
+    expect(await provider.verifyToken(Secret.of(token))).toMatchObject({
+      sub: "user-123",
+    });
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -841,11 +878,13 @@ describe("CognitoAuthProvider.verifyToken against the GetUser quota", () => {
     );
     const provider = new CognitoAuthProvider(TEST_CONFIG);
     await expect(
-      provider.verifyToken(accessJwt({ jti: "throttled" }), { privileged: true })
+      provider.verifyToken(Secret.of(accessJwt({ jti: "throttled" })), {
+        privileged: true,
+      })
     ).rejects.toThrow(/token verification unavailable: TooManyRequestsException/);
-    await expect(provider.verifyToken(accessJwt({ jti: "throttled-2" }))).rejects.toThrow(
-      /unavailable/
-    );
+    await expect(
+      provider.verifyToken(Secret.of(accessJwt({ jti: "throttled-2" })))
+    ).rejects.toThrow(/unavailable/);
   });
 
   it("a revoked token (NotAuthorizedException) is invalid", async () => {
@@ -854,8 +893,32 @@ describe("CognitoAuthProvider.verifyToken against the GetUser quota", () => {
     );
     expect(
       await new CognitoAuthProvider(TEST_CONFIG).verifyToken(
-        accessJwt({ jti: "revoked" })
+        Secret.of(accessJwt({ jti: "revoked" }))
       )
     ).toBeNull();
+  });
+});
+
+describe("[hostile] a token that is not a genuine Secret is refused before any call (TASK-241 round 2)", () => {
+  const notSecrets: Array<[string, unknown]> = [
+    ["the token's text as a string", accessJwt()],
+    ["an object with its own reveal()", { reveal: () => accessJwt() }],
+    ["undefined", undefined],
+  ];
+
+  it.each(notSecrets)("verifyToken: %s", async (_name, token) => {
+    const p = new CognitoAuthProvider(TEST_CONFIG);
+    expect(await p.verifyToken(token as Secret)).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(notSecrets)("tokenSubject: %s names no subject", async (_name, token) => {
+    const { tokenSubject } = await import("@/platform/auth/token-verification");
+    expect(tokenSubject(token as Secret)).toBeUndefined();
+  });
+
+  it("the same token as a genuine Secret is read (the control)", async () => {
+    const { tokenSubject } = await import("@/platform/auth/token-verification");
+    expect(tokenSubject(Secret.of(accessJwt()))).toBe("user-123");
   });
 });

@@ -81,6 +81,10 @@ import {
   startTestSession,
   type TestSession,
 } from "./helpers/session";
+import { secretWith } from "@/__tests__/helpers/secret-match";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "./helpers/reveal";
 
 const USER = "6f1c2d3e-4a5b-4c6d-8e7f-901234567890";
 const OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-8e9f01234567";
@@ -114,9 +118,9 @@ function req(
 const signedIn = {
   success: true,
   userId: USER,
-  accessToken: "access-1",
-  refreshToken: "refresh.with.dots",
-  idToken: "id-token",
+  accessToken: Secret.of("access-1"),
+  refreshToken: Secret.of("refresh.with.dots"),
+  idToken: Secret.of("id-token"),
   expiresIn: 3600,
 };
 
@@ -185,14 +189,19 @@ describe("sign-in starts a server-side session (ADR-057; X-17, A-12, A-17)", () 
 
     const record = await sessionOf(res);
     expect(record).toMatchObject({ kind: "user", subject: USER, method: "password" });
-    expect(record.sealedTokens).not.toMatch(/access-1|refresh\.with\.dots/);
+    expect(revealSecret(record.sealedTokens, "session-vault.sealed.open")).not.toMatch(
+      /access-1|refresh\.with\.dots/
+    );
     expect(openIdentity(record.sealedTokens, record.idHash)).toMatchObject({
-      token: "access-1",
+      token: secretWith("access-1", "session-vault.seal"),
       renewable: true,
     });
-    expect(openForProvider(record.sealedTokens, record.idHash, "renewal")).toBe(
-      "refresh.with.dots"
-    );
+    expect(
+      revealMaybe(
+        openForProvider(record.sealedTokens, record.idHash, "renewal"),
+        "session-vault.sealed.open"
+      )
+    ).toBe("refresh.with.dots");
     // The ID token is not kept anywhere.
     expect(JSON.stringify(record)).not.toContain("id-token");
   });
@@ -241,7 +250,10 @@ describe("sign-in starts a server-side session (ADR-057; X-17, A-12, A-17)", () 
     expect(sessionCookieOf(res)).toBeNull();
     await expect(inTenant(() => getSessionStore().countLive(USER))).resolves.toBe(0);
     // The refresh token is revoked; the access token is not sent anywhere.
-    expect(provider.signOut).toHaveBeenCalledWith("", "refresh.with.dots");
+    expect(provider.signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("refresh.with.dots", "cognito.refresh-token")
+    );
   });
 
   it("[hostile:store-down] starts no session, and revokes the tokens, when the session cannot be recorded", async () => {
@@ -257,13 +269,16 @@ describe("sign-in starts a server-side session (ADR-057; X-17, A-12, A-17)", () 
     expect(res.status).toBe(500);
     expect(sessionCookieOf(res)).toBeNull();
     expect(await readable(res)).not.toMatch(/access-1|refresh\.with\.dots/);
-    expect(provider.signOut).toHaveBeenCalledWith("", "refresh.with.dots");
+    expect(provider.signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("refresh.with.dots", "cognito.refresh-token")
+    );
   });
 
   it("a provider 'success' without a token or a user is no session", async () => {
     for (const result of [
       { success: true, userId: USER },
-      { success: true, accessToken: "access-1" },
+      { success: true, accessToken: Secret.of("access-1") },
     ]) {
       provider.signIn.mockResolvedValue(result);
       const res = await signIn(
@@ -300,9 +315,9 @@ describe("sign-in starts a server-side session (ADR-057; X-17, A-12, A-17)", () 
       mfaRequired: true,
       mfaSession: "s",
       // A provider that (wrongly) attaches tokens to a challenge: they do not pass through.
-      accessToken: "leaked-access",
-      refreshToken: "leaked-refresh",
-      idToken: "leaked-id",
+      accessToken: Secret.of("leaked-access"),
+      refreshToken: Secret.of("leaked-refresh"),
+      idToken: Secret.of("leaked-id"),
     });
     const res = await signIn(
       req("/api/auth/sign-in", { body: { email: "a@b.c", password: "p" } })
@@ -350,8 +365,8 @@ describe("POST /api/auth/session/migrate — a browser signed in before ADR-057 
       kind: "renewed",
       session: {
         userId,
-        accessToken: "access-2",
-        refreshToken: "refresh-1",
+        accessToken: Secret.of("access-2"),
+        refreshToken: Secret.of("refresh-1"),
         expiresAt: Math.floor(Date.now() / 1000) + 3600,
       },
     });
@@ -367,7 +382,10 @@ describe("POST /api/auth/session/migrate — a browser signed in before ADR-057 
       userId: USER,
       migrated: true,
     });
-    expect(provider.renewSession).toHaveBeenCalledWith("refresh-1", USER);
+    expect(provider.renewSession).toHaveBeenCalledWith(
+      secretWith("refresh-1", "cognito.refresh-token"),
+      USER
+    );
     expect(await readable(res)).not.toMatch(/access-2|refresh-1/);
     const record = await sessionOf(res);
     expect(record).toMatchObject({ subject: USER, method: "migrated" });
@@ -506,12 +524,12 @@ describe("POST /api/auth/sign-out (ADR-057 D6; X-17, A-12)", () => {
     const s = await startTestSession({
       subject: USER,
       token: "access-1",
-      refreshToken: "r-1",
+      refreshToken: Secret.of("r-1"),
     });
     const other = await startTestSession({
       subject: USER,
       token: "access-1",
-      refreshToken: "r-2",
+      refreshToken: Secret.of("r-2"),
     });
     const res = await signOut(req("/api/auth/sign-out", { headers: s.headers }));
     expect(res.status).toBe(200);
@@ -520,7 +538,10 @@ describe("POST /api/auth/sign-out (ADR-057 D6; X-17, A-12)", () => {
     // This sign-in only: the user's other session is untouched.
     expect((await recordOf(other.idHash))?.revokedAt).toBeUndefined();
     expect(provider.signOut).toHaveBeenCalledTimes(1);
-    expect(provider.signOut).toHaveBeenCalledWith("", "r-1");
+    expect(provider.signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("r-1", "cognito.refresh-token")
+    );
     expect(provider.signOutEverywhere).not.toHaveBeenCalled();
     const lines = res.headers.getSetCookie().join("\n");
     expect(lines).toMatch(/pf_session=;[^\n]*Max-Age=0/i);
@@ -535,7 +556,7 @@ describe("POST /api/auth/sign-out (ADR-057 D6; X-17, A-12)", () => {
     const s = await startTestSession({
       subject: USER,
       token: "access-1",
-      refreshToken: "r-1",
+      refreshToken: Secret.of("r-1"),
     });
     const res = await signOut(req("/api/auth/sign-out", { headers: s.headers }));
     expect(res.status).toBe(200);
@@ -584,7 +605,10 @@ describe("POST /api/auth/sign-out (ADR-057 D6; X-17, A-12)", () => {
       req("/api/auth/sign-out", { cookie: legacyCookie(USER, "legacy-refresh") })
     );
     expect(res.status).toBe(200);
-    expect(provider.signOut).toHaveBeenCalledWith("", "legacy-refresh");
+    expect(provider.signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("legacy-refresh", "cognito.refresh-token")
+    );
     provider.signOut.mockClear();
     await signOut(
       req("/api/auth/sign-out", { cookie: `pf_refresh=${USER}.${"A".repeat(43)}.forged` })
@@ -619,7 +643,7 @@ describe("MFA enrolment (A-9; ADR-057 D7)", () => {
     session = await startTestSession({
       subject: USER,
       token: "access-1",
-      refreshToken: "r-1",
+      refreshToken: Secret.of("r-1"),
     });
   });
 
@@ -684,7 +708,7 @@ describe("MFA enrolment (A-9; ADR-057 D7)", () => {
       const sso = await startTestSession({
         subject: USER,
         token: "access-sso",
-        refreshToken: "r-sso",
+        refreshToken: Secret.of("r-sso"),
         method: "sso",
       });
       provider.verifyToken.mockResolvedValue({
@@ -725,8 +749,8 @@ describe("MFA enrolment (A-9; ADR-057 D7)", () => {
     });
     provider.setupMfa.mockResolvedValue({
       success: true,
-      secretCode: "SECRET",
-      qrCodeUri: "otpauth://totp/x",
+      secretCode: Secret.of("SECRET"),
+      qrCodeUri: Secret.of("otpauth://totp/x"),
     });
     const res = await mfaSetup(asUser("/api/auth/mfa/setup"));
     expect(res.status).toBe(200);
@@ -736,7 +760,9 @@ describe("MFA enrolment (A-9; ADR-057 D7)", () => {
       qrCodeUri: "otpauth://totp/x",
     });
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(provider.setupMfa).toHaveBeenCalledWith("access-1");
+    expect(provider.setupMfa).toHaveBeenCalledWith(
+      secretWith("access-1", "cognito.access-token")
+    );
   });
 
   it.each(["12345", "1234567", "abcdef", "", 123456, null])(
@@ -753,14 +779,17 @@ describe("MFA enrolment (A-9; ADR-057 D7)", () => {
     const elsewhere = await startTestSession({
       subject: USER,
       token: "access-1",
-      refreshToken: "r-elsewhere",
+      refreshToken: Secret.of("r-elsewhere"),
     });
     const someoneElse = await startTestSession({ subject: OTHER, token: "t" });
     const res = await mfaVerify(
       asUser("/api/auth/mfa/verify", { body: { code: "123456" } })
     );
     expect(res.status).toBe(200);
-    expect(provider.verifyMfaSetup).toHaveBeenCalledWith("access-1", "123456");
+    expect(provider.verifyMfaSetup).toHaveBeenCalledWith(
+      secretWith("access-1", "cognito.access-token"),
+      "123456"
+    );
     const body = await res.json();
     expect(body).toMatchObject({ success: true, mfaEnabled: true });
     expect(mockRecordAudit).toHaveBeenCalledWith(
@@ -771,15 +800,29 @@ describe("MFA enrolment (A-9; ADR-057 D7)", () => {
     const cookie = sessionCookieOf(res)!;
     expect(cookie).not.toBe(session.cookie);
     const moved = await sessionOf(res);
-    expect(moved).toMatchObject({ subject: USER, csrfToken: body.csrfToken });
+    expect(moved).toMatchObject({
+      subject: USER,
+      csrfToken: secretWith(body.csrfToken, "session.csrf.compare"),
+    });
     expect(body.csrfToken).not.toBe(session.csrfToken);
     expect((await recordOf(session.idHash))?.revokedReason).toBe("rotated");
     // The same tokens, bound to the new id; the old sign-in's refresh token is not revoked.
-    expect(openForProvider(moved.sealedTokens, moved.idHash, "renewal")).toBe("r-1");
-    expect(provider.signOut).not.toHaveBeenCalledWith("", "r-1");
+    expect(
+      revealMaybe(
+        openForProvider(moved.sealedTokens, moved.idHash, "renewal"),
+        "session-vault.sealed.open"
+      )
+    ).toBe("r-1");
+    expect(provider.signOut).not.toHaveBeenCalledWith(
+      undefined,
+      secretWith("r-1", "cognito.refresh-token")
+    );
     // A session opened before the factor existed does not outlive it.
     expect((await recordOf(elsewhere.idHash))?.revokedReason).toBe("factor_changed");
-    expect(provider.signOut).toHaveBeenCalledWith("", "r-elsewhere");
+    expect(provider.signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("r-elsewhere", "cognito.refresh-token")
+    );
     expect((await recordOf(someoneElse.idHash))?.revokedAt).toBeUndefined();
   });
 

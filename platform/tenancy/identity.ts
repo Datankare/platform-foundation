@@ -35,6 +35,7 @@ import {
 import { peekTenant } from "./context";
 import type { ErrorCode } from "@/platform/errors/registry";
 import { sameId } from "@/platform/auth/same-id";
+import type { Secret } from "@/platform/kernel/secret";
 
 export type IdentityTenantRefusal =
   "tenant.mismatch" | "auth.signups_closed" | "service.unavailable";
@@ -111,7 +112,7 @@ export async function assignCurrentTenant(userId: string): Promise<boolean> {
  * request's tenant, or is made to (a new identity, where sign-ups are open), or is refused.
  */
 export async function ensureIdentityTenant(
-  accessToken: string
+  accessToken: Secret
 ): Promise<IdentityTenantOutcome> {
   const tenant = peekTenant();
   if (tenant?.mode !== "shared") return { ok: true };
@@ -162,9 +163,10 @@ export async function ensureIdentityTenant(
 export async function sessionTenantRefusal(
   result: {
     readonly success: boolean;
-    readonly accessToken?: string;
-    readonly refreshToken?: string;
-    readonly idToken?: string;
+    /** The provider's tokens: Secrets across the AuthProvider seam (TASK-241). */
+    readonly accessToken?: Secret;
+    readonly refreshToken?: Secret;
+    readonly idToken?: Secret;
   },
   request: { readonly headers: Headers }
 ): Promise<NextResponse | null> {

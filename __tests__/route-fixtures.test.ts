@@ -391,6 +391,9 @@ import {
 import { getAuthProvider, registerAuthProvider } from "@/platform/auth/config";
 import { initAuth } from "@/platform/auth/auth-init";
 import type { AuthProvider } from "@/platform/auth/provider";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "./helpers/reveal";
 
 const FILE = join(__dirname, "fixtures", "route-responses.json");
 const TENANT = "aaaaaaaa-0000-4000-8000-00000000000a";
@@ -1533,8 +1536,11 @@ async function sessionAs(who: "user" | "guest", method: "GET" | "POST" = "GET") 
   registerAuthProvider(identities);
   const token =
     who === "guest"
-      ? (await mintGuestToken()).token
-      : ((await identities.signIn("member@example.test", "x")).accessToken ?? "");
+      ? revealSecret((await mintGuestToken()).token, "guest-token.verify")
+      : (revealMaybe(
+          (await identities.signIn("member@example.test", "x")).accessToken,
+          "mock-provider.token"
+        ) ?? "");
   const headers = await sessionHeadersFor(token);
   return (method === "GET" ? authSessionGET : authSessionPOST)(
     rawReq("/api/auth/session", method, headers)
@@ -1571,10 +1577,14 @@ async function ask(
     accountStatus: "active",
     feature: "stream",
   }));
-  let token = (await identities.signIn("member@example.test", "x")).accessToken ?? "";
+  let token =
+    revealMaybe(
+      (await identities.signIn("member@example.test", "x")).accessToken,
+      "mock-provider.token"
+    ) ?? "";
   if (who === "guest") {
     // A guest's token is the platform's own (the guest route keeps it in the guest's session).
-    token = (await mintGuestToken()).token;
+    token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
   }
   return streamPOST(
     rawReq("/api/stream", "POST", await sessionHeadersFor(token), { prompt })
@@ -1709,15 +1719,17 @@ const SESSION: Readonly<Record<string, () => Promise<RouteFixture>>> = {
             userId: createdUser.userId,
             accessToken: createdUser.accessToken,
             refreshToken: createdUser.refreshToken,
-            idToken: `h.${Buffer.from(JSON.stringify({ email: "member@example.test", email_verified: true })).toString("base64url")}.s`,
+            idToken: Secret.of(
+              `h.${Buffer.from(JSON.stringify({ email: "member@example.test", email_verified: true })).toString("base64url")}.s`
+            ),
             expiresIn: 3600,
           }),
         } as Partial<AuthProvider>);
         const state = "s".repeat(43);
         const cookie = encodeSsoAttempt({
           provider: "google",
-          state,
-          verifier: "v".repeat(43),
+          state: Secret.of(state),
+          verifier: Secret.of("v".repeat(43)),
           returnTo: "/admin?section=users",
         });
         return record(
@@ -2244,15 +2256,18 @@ const MFA: Readonly<Record<string, () => Promise<RouteFixture>>> = {
     provider({
       setupMfa: async () => ({
         success: true,
-        secretCode: "JBSWY3DPEHPK3PXP",
-        qrCodeUri: MFA_URI,
+        secretCode: Secret.of("JBSWY3DPEHPK3PXP"),
+        qrCodeUri: Secret.of(MFA_URI),
       }),
     } as Partial<AuthProvider>);
     return record(await mfaSetup());
   },
   "POST /api/auth/mfa/setup — the secret, no URI": async () => {
     provider({
-      setupMfa: async () => ({ success: true, secretCode: "JBSWY3DPEHPK3PXP" }),
+      setupMfa: async () => ({
+        success: true,
+        secretCode: Secret.of("JBSWY3DPEHPK3PXP"),
+      }),
     } as Partial<AuthProvider>);
     return record(await mfaSetup());
   },

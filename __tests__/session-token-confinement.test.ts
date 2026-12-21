@@ -39,6 +39,8 @@ export const KEY_READERS: Readonly<Record<string, string>> = {
   [VAULT]: "derives the sealing key",
   "platform/providers/environment-contract.ts":
     "declares the settings and checks them at boot",
+  "platform/providers/secrets.ts":
+    "the one reader of every secret setting (TASK-241): hands the key to the vault as a Secret",
 };
 /** Who may read a live session's identity token. */
 export const IDENTITY_TOKEN_READERS: Readonly<Record<string, string>> = {

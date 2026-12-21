@@ -18,7 +18,7 @@ import {
 
 // Initialize once at app startup
 initObservability({
-  sentryDsn: process.env.SENTRY_DSN, // optional — no-op when absent
+  sentryDsn: getSentryDsn(), // a Secret from platform/providers/secrets; no-op when absent
   environment: process.env.NODE_ENV ?? "development",
   version: "1.1.1",
   healthProbes: [new PostgresHealthProbe(), new LLMProviderHealthProbe(anthropicKey)],

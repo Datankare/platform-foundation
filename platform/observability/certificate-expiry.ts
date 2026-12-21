@@ -19,7 +19,9 @@
 
 import { X509Certificate } from "node:crypto";
 import { raiseAlert } from "./alert";
+import { publicSetting } from "@/platform/providers/secrets";
 import type { HealthCheckResult, HealthProbe } from "./types";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 /** The settings that hold a CA bundle (PEM; newlines may be written as \n). */
 export const CERTIFICATE_SETTINGS = ["DATABASE_SSL_CA", "VALKEY_CA_CERT"] as const;
@@ -39,12 +41,12 @@ export interface CertificateExpiry {
 
 /** Every certificate in each setting's bundle, with its expiry. An unreadable one is skipped. */
 export function certificateExpiries(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings(),
   now: number = Date.now()
 ): CertificateExpiry[] {
   const out: CertificateExpiry[] = [];
   for (const setting of CERTIFICATE_SETTINGS) {
-    const raw = env[setting];
+    const raw = publicSetting(setting, env);
     if (!raw || !raw.trim()) continue;
     const pem = raw.replace(/\\n/g, "\n");
     const blocks = pem.match(
@@ -70,7 +72,7 @@ export function certificateExpiries(
 
 /** The certificates past their date or within the lead time. */
 export function expiringCertificates(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings(),
   now: number = Date.now(),
   leadDays: number = CERT_LEAD_DAYS
 ): CertificateExpiry[] {
@@ -79,7 +81,7 @@ export function expiringCertificates(
 
 /** The boot check: an alert for each certificate past its date or within the lead time. */
 export function checkCertificatesAtBoot(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings(),
   now: number = Date.now()
 ): CertificateExpiry[] {
   const expiring = expiringCertificates(env, now);
@@ -98,7 +100,7 @@ export function checkCertificatesAtBoot(
 
 /** Readiness: unhealthy when a certificate has expired, degraded within the lead time. */
 export function createCertificateExpiryProbe(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings(),
   now: () => number = Date.now
 ): HealthProbe {
   return {

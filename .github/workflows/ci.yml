@@ -295,11 +295,15 @@ jobs:
       - name: Layer 1b — Coverage ratchet (TASK-080)
         run: npm run coverage:ratchet
 
+      # TASK-241 (ADR-063): this build is the E2E layer's, never deployed, so it compiles the
+      # self-plant (E2E_SECRET_PLANT=1, next.config.ts): e2e/secret-plant.spec.ts sends a Secret
+      # down every path to the browser and finds only "[redacted]" or a refusal.
       - name: Layer 2 — Build
         run: npm run build
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          E2E_SECRET_PLANT: "1"
 
       # Platform TASK-235 R7B (review R6-B M2): the canary build, once per pipeline, in its own step
       # on every push. A `next build` of a scratch copy with a canary in every secret-bearing

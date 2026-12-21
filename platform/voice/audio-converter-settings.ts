@@ -43,8 +43,9 @@ export function checkAudioConverterSettings(env: EnvSource): string[] {
     ];
   }
   const problems: string[] = [];
-  const names = Object.keys(env)
-    .filter((n) => n.startsWith(PREFIX) && env[n] !== undefined)
+  const names = Object.entries(env)
+    .filter(([n, v]) => n.startsWith(PREFIX) && v !== undefined)
+    .map(([n]) => n)
     .sort();
   for (const name of names) {
     if (!selected.settings.includes(name)) {

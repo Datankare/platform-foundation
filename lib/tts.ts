@@ -7,6 +7,7 @@ import {
   readFailureText,
 } from "@/platform/observability/external-failure";
 import { getGoogleApiKey } from "@/shared/config/apiKeys";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize";
 
@@ -23,19 +24,24 @@ export async function textToSpeech(text: string, languageCode: string): Promise<
 
   logger.debug("textToSpeech called", { requestId, route: "lib/tts" });
 
-  const res = await fetchWithTimeout(TTS_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // OWASP A02: API key in header, never in URL query parameter
-      "X-Goog-Api-Key": getGoogleApiKey(),
-    },
-    body: JSON.stringify({
-      input: { text },
-      voice: { languageCode: voice.languageCode, name: voice.name },
-      audioConfig: { audioEncoding: "MP3", speakingRate: 0.95, pitch: 0 },
-    }),
-  });
+  const send = () =>
+    fetchWithTimeout(TTS_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // OWASP A02: API key in header, never in URL query parameter
+        "X-Goog-Api-Key": revealSecret(
+          getGoogleApiKey(),
+          "google.lib-tts.x-goog-api-key"
+        ),
+      },
+      body: JSON.stringify({
+        input: { text },
+        voice: { languageCode: voice.languageCode, name: voice.name },
+        audioConfig: { audioEncoding: "MP3", speakingRate: 0.95, pitch: 0 },
+      }),
+    });
+  const res = await send();
 
   if (!res.ok) {
     logger.error("Google TTS API failed", {

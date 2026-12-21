@@ -10,6 +10,7 @@
  */
 
 import { amzDate, signAwsJsonPost } from "../aws-sigv4";
+import { Secret } from "@/platform/kernel/secret";
 
 const body =
   '{"UserPoolId":"us-east-1_AbC123","Username":"u","UserAttributes":[{"Name":"custom:tenant_id","Value":"t"}]}';
@@ -24,9 +25,10 @@ const base = {
   body,
   now: new Date(Date.UTC(2026, 9, 23, 12, 34, 56)),
 };
+const SECRET_KEY = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
 const keys = {
-  accessKeyId: "AKIDEXAMPLE",
-  secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+  accessKeyId: Secret.of("AKIDEXAMPLE"),
+  secretAccessKey: Secret.of(SECRET_KEY),
 };
 
 describe("signAwsJsonPost", () => {
@@ -45,7 +47,7 @@ describe("signAwsJsonPost", () => {
   it("matches botocore with a session token, which it signs and sends", async () => {
     const h = await signAwsJsonPost({
       ...base,
-      credentials: { ...keys, sessionToken: "SESSIONTOKEN" },
+      credentials: { ...keys, sessionToken: Secret.of("SESSIONTOKEN") },
     });
     expect(h["authorization"]).toContain(
       "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target"
@@ -64,7 +66,7 @@ describe("signAwsJsonPost", () => {
 
   it("never puts the secret key in a header", async () => {
     const h = await signAwsJsonPost({ ...base, credentials: keys });
-    expect(JSON.stringify(h)).not.toContain(keys.secretAccessKey);
+    expect(JSON.stringify(h)).not.toContain(SECRET_KEY);
   });
 
   it("formats the amz date in UTC", () => {

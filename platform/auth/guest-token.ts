@@ -27,13 +27,16 @@
  * @module platform/auth
  */
 
+import { Secret, isSecret } from "@/platform/kernel/secret";
 import {
-  getGuestTokenSecret,
   getTenancySettings,
   isProductionContext,
   isTenantId,
 } from "@/platform/providers/environment-contract";
+import { getGuestTokenSecret } from "@/platform/providers/secrets";
 import { peekTenant } from "@/platform/tenancy/context";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { globalSlot } from "@/platform/kernel/identity";
 
 export const GUEST_TOKEN_PREFIX = "guest.";
 export const GUEST_ID_PREFIX = "guest_";
@@ -48,7 +51,7 @@ const GUEST_ID_SHAPE = /^guest_[a-z0-9]{32}$/;
 
 export interface MintedGuestToken {
   guestId: string;
-  token: string;
+  token: Secret;
   expiresAt: number;
 }
 
@@ -100,7 +103,7 @@ const dec = new TextDecoder();
 
 const EPHEMERAL_KEY = Symbol.for("datankare.platform.guestToken.ephemeralSecret.v1");
 
-function secret(): string {
+function secret(): Secret {
   const configured = getGuestTokenSecret();
   if (configured) return configured;
   // The environment contract refuses to boot production without it; this is the belt to
@@ -110,17 +113,16 @@ function secret(): string {
       "GUEST_TOKEN_SECRET is not set — refusing to sign or verify guest tokens"
     );
   }
-  const g = globalThis as unknown as Record<symbol, string | undefined>;
-  if (!g[EPHEMERAL_KEY]) {
-    g[EPHEMERAL_KEY] = bytesToB64url(crypto.getRandomValues(new Uint8Array(32)));
-  }
-  return g[EPHEMERAL_KEY] as string;
+  // Outside production, a key made for this process — a Secret too (TASK-241, ADR-063 §9).
+  return globalSlot(EPHEMERAL_KEY, () =>
+    Secret.of(bytesToB64url(crypto.getRandomValues(new Uint8Array(32))))
+  );
 }
 
 async function hmacKey(): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     "raw",
-    enc.encode(secret()),
+    enc.encode(revealSecret(secret(), "guest-token.hmac-key")),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"]
@@ -192,7 +194,8 @@ export async function mintGuestToken(
   );
   return {
     guestId: payload.sub,
-    token: `${body}.${bytesToB64url(mac)}`,
+    // TASK-241: a Secret from mint — sealed into the guest's session, never sent to the browser.
+    token: Secret.of(`${body}.${bytesToB64url(mac)}`),
     expiresAt: payload.exp,
   };
 }
@@ -203,10 +206,20 @@ export async function mintGuestToken(
  */
 export async function verifyGuestToken(token: unknown): Promise<GuestTokenVerification> {
   try {
-    if (typeof token !== "string" || !token.startsWith(GUEST_TOKEN_PREFIX)) {
-      return { valid: false };
-    }
+    // TASK-241: a guest token is a Secret wherever it travels; anything else (a bare string, a
+    // forged object) is not one. Revealed only into the split that reads it.
+    if (!isSecret(token)) return { valid: false };
+    return await verifyGuestTokenText(revealSecret(token, "guest-token.verify"));
+  } catch {
+    return { valid: false };
+  }
+}
+
+/** The checks of verifyGuestToken, on the token's text. Any failure is `{ valid: false }`. */
+async function verifyGuestTokenText(token: string): Promise<GuestTokenVerification> {
+  try {
     const parts = token.split(".");
+    if (`${parts[0]}.` !== GUEST_TOKEN_PREFIX) return { valid: false };
     if (parts.length !== 3) return { valid: false };
     const [, payloadPart, sigPart] = parts;
     const body = `${GUEST_TOKEN_PREFIX}${payloadPart}`;

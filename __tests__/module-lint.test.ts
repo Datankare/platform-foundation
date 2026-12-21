@@ -117,6 +117,25 @@ const OTHERS: readonly Fixture[] = [
   },
 ];
 
+/** TASK-241 round 4 (R3-L1): text run as code, in app code and in a test, each refused. */
+const EVAL_PLANTS = [
+  {
+    name: "eval plant (app code)",
+    filePath: "lib/zz-eval-plant.ts",
+    code: [
+      'export const a = eval("process.env");',
+      'export const b = new Function("return process.env");',
+      'setTimeout("leak()", 1);',
+      'export const c = Function("return process")();',
+    ].join("\n"),
+  },
+  {
+    name: "eval plant (a test)",
+    filePath: "__tests__/zz-eval-plant.test.ts",
+    code: 'export const a = eval("process.env");',
+  },
+];
+
 interface LintOutput {
   readonly results: {
     filePath: string;
@@ -138,7 +157,7 @@ function ruleMessages(name: string): string[] {
 }
 
 beforeAll(() => {
-  fixtures = [...CORE_BREACHES, ...OTHERS];
+  fixtures = [...CORE_BREACHES, ...OTHERS, ...EVAL_PLANTS];
   const stdout = execFileSync(
     process.execPath,
     [join(process.cwd(), "__tests__/helpers/eslint-fixtures.cjs")],
@@ -209,5 +228,23 @@ describe("import/no-restricted-paths (ADR-054 D3)", () => {
     ["social test → social"],
   ])("allows %s", (name) => {
     expect(ruleMessages(name)).toEqual([]);
+  });
+});
+
+describe("no text run as code: no-eval, no-new-func, no-implied-eval (TASK-241 round 4, R3-L1)", () => {
+  const rules = (name: string): string[] => {
+    const i = fixtures.findIndex((f) => f.name === name);
+    return output.results[i].messages.map((m) => m.ruleId).sort();
+  };
+  it("refuses eval, new Function, Function() and a string timer in app code", () => {
+    expect(rules("eval plant (app code)")).toEqual([
+      "no-eval",
+      "no-implied-eval",
+      "no-new-func",
+      "no-new-func",
+    ]);
+  });
+  it("refuses eval in a test too", () => {
+    expect(rules("eval plant (a test)")).toEqual(["no-eval"]);
   });
 });

@@ -243,7 +243,10 @@ describe("GoogleTTSProvider", () => {
     });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -273,7 +276,10 @@ describe("GoogleTTSProvider", () => {
     });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -297,7 +303,10 @@ describe("GoogleTTSProvider", () => {
     const mockFetch = jest.fn().mockResolvedValue({ ok: false, status: 403 });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -335,7 +344,10 @@ describe("GoogleSTTProvider", () => {
     });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -368,7 +380,10 @@ describe("GoogleSTTProvider", () => {
     });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -390,7 +405,10 @@ describe("GoogleSTTProvider", () => {
     });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -421,7 +439,10 @@ describe("GoogleSTTProvider", () => {
     });
 
     jest.doMock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: mockFetch }));
-    jest.doMock("@/shared/config/apiKeys", () => ({ getGoogleApiKey: () => "key" }));
+    jest.doMock("@/shared/config/apiKeys", () => ({
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("key"),
+    }));
     jest.doMock("@/lib/sanitize", () => ({ sanitizeLanguageCode: (c: string) => c }));
     jest.doMock("@/lib/logger", () => ({
       logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },

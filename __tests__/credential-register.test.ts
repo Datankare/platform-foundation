@@ -31,6 +31,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { raiseAlert } from "@/platform/observability/alert";
+import { ENVIRONMENT_CONTRACT } from "@/platform/providers/environment-contract";
 import {
   certificateExpiries,
   checkCertificatesAtBoot,
@@ -47,6 +48,8 @@ interface Row {
   where: string;
   expires: string;
   note?: string;
+  /** TASK-241: the app's code reads it as a secret (ENVIRONMENT_CONTRACT `secret: true`). */
+  appSecret?: boolean;
 }
 
 const register = (): { leadDays?: number; credentials: Row[] } =>
@@ -80,8 +83,6 @@ const NOT_A_HELD_SECRET: Readonly<Record<string, string>> = {
     "read only to refuse it at boot (G-13): a NEXT_PUBLIC_ value is shipped to browsers, so it is never set",
   SUPABASE_SERVICE_ROLE_KEY:
     "read only to name it in a boot refusal (TASK-201): its value is never used, and it is being removed",
-  SENTRY_DSN:
-    'not a secret: a DSN only lets events be sent (Sentry, "Data Source Name (DSN)": safe to keep public)',
 };
 
 /**
@@ -169,6 +170,32 @@ describe("the credential register (TASK-197, audit D-6)", () => {
     expect(secrets.filter((s) => !recorded.has(s))).toEqual([]);
   });
 
+  it("its app-secret rows are exactly the environment contract's secret settings (TASK-241, ADR-063 C1)", () => {
+    // By name: an app's register may hold one row per deployment for a name (TASK-241 round 2).
+    const appSecrets = [
+      ...new Set(
+        register()
+          .credentials.filter((r) => r.appSecret === true)
+          .map((r) => r.name)
+      ),
+    ].sort();
+    const declared = ENVIRONMENT_CONTRACT.filter((d) => d.secret === true)
+      .map((d) => d.name)
+      .sort();
+    expect(declared.length).toBeGreaterThanOrEqual(28);
+    expect(appSecrets).toEqual(declared);
+    // …and every row of a declared secret says so: none of a name's rows is left unmarked.
+    expect(
+      register()
+        .credentials.filter((r) => declared.includes(r.name) && r.appSecret !== true)
+        .map((r) => r.name)
+    ).toEqual([]);
+    // The flag is true or absent: a row cannot say "false" and so drop out unnoticed.
+    expect(
+      register().credentials.filter((r) => "appSecret" in r && r.appSecret !== true)
+    ).toEqual([]);
+  });
+
   it("[self-test] the scan finds a secret however it is read, and only a secret", () => {
     const root = mkdtempSync(join(tmpdir(), "secrets-"));
     mkdirSync(join(root, "lib", "__tests__"), { recursive: true });
@@ -184,8 +211,10 @@ describe("the credential register (TASK-197, audit D-6)", () => {
         'const f = { name: "SIX_PRIVATE_KEY" };',
         "const g = process.env.VALKEY_URL;",
         "const h = process.env.PLAIN_SETTING;",
+        // TASK-241: SENTRY_DSN is a secret (DESIGN 56g v2 §7); a named exception is not found.
         "const i = process.env.SENTRY_DSN;",
         "const j = env.SERVICE_URL;",
+        "const l = process.env.SUPABASE_SERVICE_ROLE_KEY;",
       ].join("\n")
     );
     writeFileSync(join(root, "lib", "a.test.ts"), "process.env.IN_A_TEST_SECRET;");
@@ -195,6 +224,7 @@ describe("the credential register (TASK-197, audit D-6)", () => {
       "FIVE_PASSWORD",
       "FOUR_KEY_ID",
       "ONE_SECRET",
+      "SENTRY_DSN",
       "SEVEN_SECRET",
       "SIX_PRIVATE_KEY",
       "THREE_API_KEY",

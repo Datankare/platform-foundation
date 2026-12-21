@@ -53,6 +53,16 @@ const eslintConfig = [
     },
   },
   {
+    // TASK-241 round 4 (R3-L1): no text is run as code — `eval("process.env")` or
+    // `new Function("return process")` would reach the whole environment past the one-reader guard,
+    // which refuses the names `eval` and `Function` too (__tests__/helpers/secret-scan.ts).
+    rules: {
+      "no-eval": "error",
+      "no-new-func": "error",
+      "no-implied-eval": "error",
+    },
+  },
+  {
     // CommonJS scripts (scripts/*.cjs) load modules with require by definition.
     files: ["**/*.cjs"],
     rules: { "@typescript-eslint/no-require-imports": "off" },

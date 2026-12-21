@@ -56,15 +56,16 @@
 import { hostname, userInfo } from "node:os";
 import {
   COGNITO_POOL_ID,
-  databaseConnectionViolations,
   getCacheProviderSetting,
-  getCognitoAdminCredentials,
   getCognitoSettings,
-  getDatabaseSettings,
   getTrustedEmailIdps,
   trustedEmailIdpsViolation,
   type EnvSource,
 } from "@/platform/providers/environment-contract";
+import {
+  getCognitoAdminCredentials,
+  ownerConnectionViolations,
+} from "@/platform/providers/secrets";
 import {
   CognitoIdentityDirectory,
   type IdentityDirectory,
@@ -256,11 +257,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
  */
 export function missingSettings(env: EnvSource): string[] {
   const missing: string[] = [];
-  if (!getDatabaseSettings(env).ownerUrl) missing.push("DATABASE_OWNER_URL");
-  else
-    missing.push(
-      ...databaseConnectionViolations(env, "DATABASE_OWNER_URL", { requireCa: true })
-    );
+  missing.push(...ownerConnectionViolations(env));
   const poolId = getCognitoSettings(env).userPoolId;
   if (!poolId) missing.push("NEXT_PUBLIC_COGNITO_USER_POOL_ID (or COGNITO_USER_POOL_ID)");
   else if (!COGNITO_POOL_ID.test(poolId))

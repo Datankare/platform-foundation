@@ -15,7 +15,8 @@
  *      canary in every canaried setting.
  *   3. Everything the build writes for a browser: `.next/static`, and the prerendered output under
  *      `.next/server/app` and `.next/server/pages` (`.html`, `.rsc`, segment `.rsc`, `.body`,
- *      `.meta`) — what Next serves verbatim for a static page or route.
+ *      `.meta`) — what Next serves verbatim for a static page or route; and `public/`, served as
+ *      it is (TASK-241).
  *   4. The standalone server production runs (`.next/standalone/server.js`, as the container
  *      image does), in each tenancy mode, with a canary in every setting the harness boots with:
  *      the HTML and the RSC (flight) payload of `/`, of every page with a registered server read,
@@ -283,7 +284,7 @@ const READ_FORMS = [
   new RegExp(`\\benv\\.(${NAME})\\b`, "g"),
   new RegExp(`\\benv\\[\\s*["'\`](${NAME})["'\`]\\s*\\]`, "g"),
   new RegExp(
-    `\\b(?:resolveSetting|requireDurableStoreInProduction|requireDatabase|getEnv|wellShapedSeconds)\\(\\s*(?:[A-Za-z_.]+,\\s*)?["'](${NAME})["']`,
+    `\\b(?:resolveSetting|requireDurableStoreInProduction|requireDatabase|getEnv|publicSetting|wellShapedSeconds)\\(\\s*(?:[A-Za-z_.]+,\\s*)?["'](${NAME})["']`,
     "g"
   ),
   new RegExp(`\\benvVar:\\s*["'](${NAME})["']`, "g"),
@@ -295,11 +296,10 @@ const READ_FORMS = [
 const DYNAMIC_READS = {
   "lib/delegation-keys.ts":
     "reads DELEGATION_JWT_PRIVATE_KEY / DELEGATION_JWT_PUBLIC_KEY through named constants (both canaried)",
-  "platform/cache/index.ts": 'getEnv("CACHE_…"): its callers name each setting literally',
-  "platform/observability/certificate-expiry.ts":
-    "reads the settings the environment contract declares (canaried by name)",
   "platform/providers/environment-contract.ts":
     "reads the settings it declares (`name:` entries, canaried by name)",
+  "platform/providers/secrets.ts":
+    "the one reader of the secret settings (TASK-241): reads each `secret: true` declaration of the contract by name (canaried by name), and publicSetting(name) for the rest",
   "platform/providers/registry.ts":
     "reads each provider slot's envVar (canaried by name)",
   "platform/voice/audio-converter-settings.ts":
@@ -904,13 +904,15 @@ async function main() {
     const prerendered = ["app", "pages"].flatMap((d) =>
       files(join(dir, ".next", "server", d)).filter((f) => PRERENDERED.test(f))
     );
-    for (const f of [...statics, ...prerendered]) {
+    // TASK-241 (ADR-063, DESIGN 56g v2 §2): and public/, which the server serves as it is.
+    const served = files(join(dir, "public"));
+    for (const f of [...statics, ...prerendered, ...served]) {
       const text = readFileSync(f, "latin1");
       for (const name of found(text, tokens))
         leaks.push(`${name} canary in ${f.slice(dir.length + 1)}`);
     }
     log(
-      `${statics.length} files under .next/static and ${prerendered.length} prerendered files scanned`
+      `${statics.length} files under .next/static, ${prerendered.length} prerendered files and ${served.length} under public/ scanned`
     );
     const cookieName = sessionCookieName(dir);
     for (const mode of ["single", "shared"])

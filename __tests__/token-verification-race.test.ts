@@ -25,6 +25,7 @@ import {
   type ProviderOutcome,
 } from "@/platform/auth/token-verification";
 import type { TokenPayload } from "@/platform/auth/types";
+import { Secret } from "@/platform/kernel/secret";
 
 const T0 = 1_800_000_000_000;
 const SUB = "user-1";
@@ -74,12 +75,12 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
     const v = verifier();
     const provider = slowProvider();
     // A: GetUser in flight, started before the sign-out.
-    const a = v.verify("tok", claims, provider.ask);
+    const a = v.verify(Secret.of("tok"), claims, provider.ask);
     await tick();
     // The sign-out: GlobalSignOut done, the stamp published.
     await revokeTokenVerification(SUB, shared);
     // B arrives after it, reads the new stamp: it does not join A's call.
-    const b = v.verify("tok", claims, provider.ask);
+    const b = v.verify(Secret.of("tok"), claims, provider.ask);
     await tick();
     expect(provider.asked()).toBe(2);
     provider.release(0, { kind: "valid", payload: p() }); // answered before GlobalSignOut
@@ -89,14 +90,14 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
     provider.release(1, { kind: "invalid" }); // asked after GlobalSignOut
     expect(await a).toBeNull();
     expect(await b).toBeNull();
-    expect(await shared.get(tokenKey("tok"))).toBeNull();
+    expect(await shared.get(tokenKey(Secret.of("tok")))).toBeNull();
 
     // C, later: nothing was saved, so the provider is asked — and says signed out.
     clock += 10_000;
     const revokedNow = jest.fn(async (): Promise<ProviderOutcome> => ({
       kind: "invalid",
     }));
-    const c = await v.verify("tok", claims, revokedNow);
+    const c = await v.verify(Secret.of("tok"), claims, revokedNow);
     expect({ c, askedAgain: revokedNow.mock.calls.length }).toEqual({
       c: null,
       askedAgain: 1,
@@ -106,10 +107,10 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
   it("MFA change: a request after it gets the provider's new MFA setting, now and from the cache", async () => {
     const v = verifier();
     const provider = slowProvider();
-    const a = v.verify("tok", claims, provider.ask);
+    const a = v.verify(Secret.of("tok"), claims, provider.ask);
     await tick();
     await revokeTokenVerification(SUB, shared); // MFA disabled (mfa-routes revokes)
-    const b = v.verify("tok", claims, provider.ask);
+    const b = v.verify(Secret.of("tok"), claims, provider.ask);
     await tick();
     provider.release(0, { kind: "valid", payload: p({ mfaEnabled: true }) });
     await tick();
@@ -118,24 +119,25 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
     expect((await a)?.mfaEnabled).toBe(false); // A asked again under the new stamp
     clock += 5_000;
     const ask = jest.fn();
-    expect((await v.verify("tok", claims, ask))?.mfaEnabled).toBe(false);
+    expect((await v.verify(Secret.of("tok"), claims, ask))?.mfaEnabled).toBe(false);
     expect(ask).not.toHaveBeenCalled();
   });
 
   it("role change: the remembered answer is the one asked after the change", async () => {
     const v = verifier();
     const provider = slowProvider();
-    const a = v.verify("tok", claims, provider.ask);
+    const a = v.verify(Secret.of("tok"), claims, provider.ask);
     await tick();
     await revokeTokenVerification(SUB, shared); // a role change (permissions-cache revokes)
-    const b = v.verify("tok", claims, provider.ask);
+    const b = v.verify(Secret.of("tok"), claims, provider.ask);
     await tick();
     provider.release(0, { kind: "valid", payload: p({ email: "before@x.y" }) });
     await tick();
     provider.release(1, { kind: "valid", payload: p({ email: "after@x.y" }) });
     await Promise.all([a, b]);
     expect(
-      (await shared.get<{ payload: TokenPayload }>(tokenKey("tok")))?.payload.email
+      (await shared.get<{ payload: TokenPayload }>(tokenKey(Secret.of("tok"))))?.payload
+        .email
     ).toBe("after@x.y");
   });
 
@@ -150,14 +152,16 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
       }
       return { kind: "invalid" };
     });
-    expect(await v.verify("tok", claims, ask)).toBeNull();
+    expect(await v.verify(Secret.of("tok"), claims, ask)).toBeNull();
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
   it("requests under one stamp still share one call (single flight is kept)", async () => {
     const v = verifier();
     const provider = slowProvider();
-    const all = Promise.all([1, 2, 3].map(() => v.verify("tok", claims, provider.ask)));
+    const all = Promise.all(
+      [1, 2, 3].map(() => v.verify(Secret.of("tok"), claims, provider.ask))
+    );
     await tick();
     expect(provider.asked()).toBe(1);
     provider.release(0, { kind: "valid", payload: p() });
@@ -168,7 +172,10 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
 
   it("an outage on the re-ask never falls back to the entry the revocation voided", async () => {
     const v = verifier();
-    await v.verify("tok", claims, async () => ({ kind: "valid", payload: p() }));
+    await v.verify(Secret.of("tok"), claims, async () => ({
+      kind: "valid",
+      payload: p(),
+    }));
     clock += 31_000; // past fresh, within grace
     let n = 0;
     const ask = jest.fn(async (): Promise<ProviderOutcome> => {
@@ -179,7 +186,7 @@ describe("a request after a revocation never takes a pre-revocation answer (H-A)
       }
       return { kind: "unavailable", reason: "TooManyRequestsException" };
     });
-    await expect(v.verify("tok", claims, ask)).rejects.toBeInstanceOf(
+    await expect(v.verify(Secret.of("tok"), claims, ask)).rejects.toBeInstanceOf(
       TokenVerificationUnavailableError
     );
   });

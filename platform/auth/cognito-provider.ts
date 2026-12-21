@@ -52,10 +52,14 @@ import {
 } from "@/platform/errors/external-service";
 import {
   COGNITO_ADMIN_POLICY,
-  getCognitoAdminCredentials,
   getCognitoSettings,
   isTenantId,
 } from "@/platform/providers/environment-contract";
+import {
+  getCognitoAdminCredentials,
+  getCognitoClientSecret,
+} from "@/platform/providers/secrets";
+import { Secret, isSecret } from "@/platform/kernel/secret";
 import { signAwsJsonPost, type AwsCredentials } from "@/platform/auth/aws-sigv4";
 import {
   ERASURE_PROBE_USERNAME,
@@ -128,6 +132,7 @@ import {
 } from "@/platform/auth/guest-token";
 import { sameId } from "@/platform/auth/same-id";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -145,8 +150,10 @@ export interface CognitoConfig {
    * The app client's secret (COGNITO_CLIENT_SECRET, audit A-7). With it the client is
    * confidential: every unauthenticated pool call carries a SECRET_HASH only the server can
    * compute, so nobody can sign up, sign in or reset a password around the platform's routes.
+   * A Secret (TASK-241): revealed only into the SECRET_HASH, RevokeToken, the token endpoint's
+   * Basic authorization and the readiness comparison.
    */
-  clientSecret?: string;
+  clientSecret?: Secret;
   timeoutMs?: number;
   /**
    * The pool's signing keys, fixed (tests; a deployment that pins them). Unset: fetched from the
@@ -158,8 +165,8 @@ export interface CognitoConfig {
 export function getCognitoConfigFromEnv(): CognitoConfig {
   // ADR-050 D2: the contract resolver is the one reader (no AWS_REGION — that is the host's
   // function region, not the pool's).
-  const { region, userPoolId, clientId, hostedUiDomain, clientSecret } =
-    getCognitoSettings();
+  const { region, userPoolId, clientId, hostedUiDomain } = getCognitoSettings();
+  const clientSecret = getCognitoClientSecret();
   const adminCredentials = getCognitoAdminCredentials();
 
   if (!userPoolId || !clientId) {
@@ -189,7 +196,10 @@ export function getCognitoConfigFromEnv(): CognitoConfig {
  */
 export function secretHash(config: CognitoConfig, username: string): string | undefined {
   if (!config.clientSecret) return undefined;
-  return createHmac("sha256", config.clientSecret)
+  return createHmac(
+    "sha256",
+    revealSecret(config.clientSecret, "cognito.secret-hash.hmac")
+  )
     .update(username + config.clientId)
     .digest("base64");
 }
@@ -404,7 +414,19 @@ function warnOnceWithoutSession(decoded: Record<string, unknown> | null): void {
   );
 }
 
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
+/**
+ * A token's claims, read without verifying them. The token is a Secret (TASK-241), revealed only
+ * into the split that reads its payload.
+ */
+function decodeJwtPayload(token: Secret | undefined): Record<string, unknown> | null {
+  // Only a genuine Secret is read (TASK-241 round 2): a string or a look-alike with its own
+  // reveal() is undecodable, so verifyToken refuses it before any call.
+  if (!isSecret(token)) return null;
+  return payloadOf(revealSecret(token, "jwt.claims.decode"));
+}
+
+/** A JWT text's payload, unverified; null when it is not three parts or not JSON. */
+function payloadOf(token: string): Record<string, unknown> | null {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
@@ -412,6 +434,14 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A token from Cognito's answer, a Secret from here on (TASK-241, ADR-063 "The AuthProvider seam"):
+ * undefined when the answer carries none.
+ */
+function issued(value: unknown): Secret | undefined {
+  return typeof value === "string" ? Secret.maybe(value) : undefined;
 }
 
 /** The Cognito attribute holding a user's tenant (ADR-053 D2). Read-only for every app client. */
@@ -582,16 +612,17 @@ export class CognitoAuthProvider implements AuthProvider {
         };
       }
 
-      const decoded = decodeJwtPayload(auth.AccessToken as string);
+      const accessToken = issued(auth.AccessToken);
+      const decoded = decodeJwtPayload(accessToken);
 
       logger.info("User signed in", { route: "platform/auth/cognito-provider" });
 
       return {
         success: true,
         userId: decoded?.sub as string,
-        accessToken: auth.AccessToken as string,
-        refreshToken: auth.RefreshToken as string,
-        idToken: auth.IdToken as string,
+        accessToken,
+        refreshToken: issued(auth.RefreshToken),
+        idToken: issued(auth.IdToken),
         expiresIn: auth.ExpiresIn as number,
       };
     } catch (error) {
@@ -607,13 +638,23 @@ export class CognitoAuthProvider implements AuthProvider {
    * scope), is no longer called. A failure is thrown — a sign-out that did not revoke must not be
    * reported as one — except a refresh token Cognito says is already void.
    */
-  async signOut(accessToken: AuthToken, refreshToken?: AuthToken): Promise<void> {
+  async signOut(
+    accessToken: AuthToken | undefined,
+    refreshToken?: Secret
+  ): Promise<void> {
     if (refreshToken) {
       try {
         await callCognito(this.config, "RevokeToken", {
           ClientId: this.config.clientId,
-          Token: refreshToken,
-          ...(this.config.clientSecret ? { ClientSecret: this.config.clientSecret } : {}),
+          Token: revealSecret(refreshToken, "cognito.refresh-token"),
+          ...(this.config.clientSecret
+            ? {
+                ClientSecret: revealSecret(
+                  this.config.clientSecret,
+                  "cognito.revoke-token.client-secret"
+                ),
+              }
+            : {}),
         });
       } catch (error) {
         // A refresh token Cognito says is already void is revoked; the platform's own
@@ -795,12 +836,18 @@ export class CognitoAuthProvider implements AuthProvider {
           if (!(error instanceof CognitoError && isKeyRefusal(error.cognitoType)))
             throw error;
           warnOnceKeyRefused();
-          result = await callCognito(this.config, "GetUser", {
-            AccessToken: accessToken,
-          });
+          const askCognito = () =>
+            callCognito(this.config, "GetUser", {
+              AccessToken: revealSecret(accessToken, "cognito.access-token"),
+            });
+          result = await askCognito();
         }
       } else {
-        result = await callCognito(this.config, "GetUser", { AccessToken: accessToken });
+        const askCognito = () =>
+          callCognito(this.config, "GetUser", {
+            AccessToken: revealSecret(accessToken, "cognito.access-token"),
+          });
+        result = await askCognito();
       }
     } catch (error) {
       return cognitoUnavailable(error)
@@ -851,28 +898,32 @@ export class CognitoAuthProvider implements AuthProvider {
     try {
       // A confidential client's refresh is hashed with the user's id (the token's subject).
       if (this.config.clientSecret && !subject) return null;
-      const result = await callCognito(this.config, "InitiateAuth", {
-        ClientId: this.config.clientId,
-        AuthFlow: "REFRESH_TOKEN_AUTH",
-        AuthParameters: {
-          REFRESH_TOKEN: refreshToken,
-          ...(subject ? withSecretParam(this.config, subject) : {}),
-        },
-      });
+      const askCognito = () =>
+        callCognito(this.config, "InitiateAuth", {
+          ClientId: this.config.clientId,
+          AuthFlow: "REFRESH_TOKEN_AUTH",
+          AuthParameters: {
+            REFRESH_TOKEN: revealSecret(refreshToken, "cognito.refresh-token"),
+            ...(subject ? withSecretParam(this.config, subject) : {}),
+          },
+        });
+      const result = await askCognito();
 
       const auth = result.AuthenticationResult as Record<string, unknown>;
       if (!auth) return null;
 
-      const decoded = decodeJwtPayload(auth.AccessToken as string);
+      const accessToken = issued(auth.AccessToken);
+      const decoded = decodeJwtPayload(accessToken);
       const expiresIn = (auth.ExpiresIn as number) ?? 3600;
       // The refreshed session is the same user's, or it is not used.
       if (subject && !sameId(decoded?.sub, subject)) return null;
 
+      if (!accessToken) return null;
       return {
         userId: (decoded?.sub as string) ?? "",
-        accessToken: auth.AccessToken as string,
+        accessToken,
         refreshToken: refreshToken,
-        idToken: auth.IdToken as string,
+        idToken: issued(auth.IdToken),
         expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
       };
     } catch {
@@ -885,36 +936,35 @@ export class CognitoAuthProvider implements AuthProvider {
    * (a revoked or expired refresh token, a deleted or disabled user, another user's token — the
    * session ends) from Cognito not answering (the session is kept).
    */
-  async renewSession(
-    refreshToken: AuthToken,
-    subject: AuthUserId
-  ): Promise<RenewalOutcome> {
-    if (!refreshToken || !subject) return { kind: "refused" };
+  async renewSession(refreshToken: Secret, subject: AuthUserId): Promise<RenewalOutcome> {
+    if (!isSecret(refreshToken) || !subject) return { kind: "refused" };
     try {
-      const result = await callCognito(this.config, "InitiateAuth", {
-        ClientId: this.config.clientId,
-        AuthFlow: "REFRESH_TOKEN_AUTH",
-        AuthParameters: {
-          REFRESH_TOKEN: refreshToken,
-          ...withSecretParam(this.config, subject),
-        },
-      });
+      const askCognito = () =>
+        callCognito(this.config, "InitiateAuth", {
+          ClientId: this.config.clientId,
+          AuthFlow: "REFRESH_TOKEN_AUTH",
+          AuthParameters: {
+            REFRESH_TOKEN: revealSecret(refreshToken, "cognito.refresh-token"),
+            ...withSecretParam(this.config, subject),
+          },
+        });
+      const result = await askCognito();
       const auth = result.AuthenticationResult as Record<string, unknown> | undefined;
-      if (!auth || typeof auth.AccessToken !== "string") return { kind: "refused" };
-      const decoded = decodeJwtPayload(auth.AccessToken);
+      const accessToken = auth ? issued(auth.AccessToken) : undefined;
+      if (!auth || !accessToken) return { kind: "refused" };
+      const decoded = decodeJwtPayload(accessToken);
       if (!sameId(decoded?.sub, subject)) return { kind: "refused" };
       const expiresIn = typeof auth.ExpiresIn === "number" ? auth.ExpiresIn : 3600;
       return {
         kind: "renewed",
         session: {
           userId: subject,
-          accessToken: auth.AccessToken,
+          accessToken,
           // With refresh-token rotation on, Cognito returns a new one; otherwise the same stands.
-          refreshToken:
-            typeof auth.RefreshToken === "string" && auth.RefreshToken
-              ? auth.RefreshToken
-              : refreshToken,
-          idToken: auth.IdToken as string,
+          // Absent when none was returned: the caller keeps the one it holds (TASK-241: the held
+          // one is a Secret and is not copied back out).
+          refreshToken: issued(auth.RefreshToken),
+          idToken: issued(auth.IdToken),
           expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
         },
       };
@@ -971,7 +1021,7 @@ export class CognitoAuthProvider implements AuthProvider {
   ): Promise<ChangePasswordResult> {
     try {
       await callCognito(this.config, "ChangePassword", {
-        AccessToken: accessToken,
+        AccessToken: revealSecret(accessToken, "cognito.access-token"),
         PreviousPassword: oldPassword,
         ProposedPassword: newPassword,
       });
@@ -1016,33 +1066,36 @@ export class CognitoAuthProvider implements AuthProvider {
 
   // ── MFA ──
 
-  async setupMfa(accessToken: AuthToken): Promise<MfaSetupResult> {
+  async setupMfa(accessToken: Secret): Promise<MfaSetupResult> {
     try {
-      const result = await callCognito(this.config, "AssociateSoftwareToken", {
-        AccessToken: accessToken,
-      });
-      const secret = result.SecretCode as string;
+      const askCognito = () =>
+        callCognito(this.config, "AssociateSoftwareToken", {
+          AccessToken: revealSecret(accessToken, "cognito.access-token"),
+        });
+      const result = await askCognito();
+      // TASK-241: the authenticator's secret is a Secret from the moment Cognito returns it; the
+      // setup route reveals it once, to the user who asked (totp.show-once).
+      const secret = Secret.of(result.SecretCode as string);
       return {
         success: true,
         secretCode: secret,
-        qrCodeUri: `otpauth://totp/PlatformFoundation?secret=${secret}&issuer=PlatformFoundation`,
+        qrCodeUri: Secret.of(
+          `otpauth://totp/PlatformFoundation?secret=${revealSecret(secret, "totp.show-once")}&issuer=PlatformFoundation`
+        ),
       };
     } catch (error) {
       return this.codedFailure(error, "MFA setup failed");
     }
   }
 
-  async verifyMfaSetup(
-    accessToken: AuthToken,
-    totpCode: string
-  ): Promise<MfaVerifyResult> {
+  async verifyMfaSetup(accessToken: Secret, totpCode: string): Promise<MfaVerifyResult> {
     try {
       await callCognito(this.config, "VerifySoftwareToken", {
-        AccessToken: accessToken,
+        AccessToken: revealSecret(accessToken, "cognito.access-token"),
         UserCode: totpCode,
       });
       await callCognito(this.config, "SetUserMFAPreference", {
-        AccessToken: accessToken,
+        AccessToken: revealSecret(accessToken, "cognito.access-token"),
         SoftwareTokenMfaSettings: { Enabled: true, PreferredMfa: true },
       });
       return { success: true };
@@ -1079,14 +1132,15 @@ export class CognitoAuthProvider implements AuthProvider {
         };
       }
 
-      const decoded = decodeJwtPayload(auth.AccessToken as string);
+      const accessToken = issued(auth.AccessToken);
+      const decoded = decodeJwtPayload(accessToken);
 
       return {
         success: true,
         userId: decoded?.sub as string,
-        accessToken: auth.AccessToken as string,
-        refreshToken: auth.RefreshToken as string,
-        idToken: auth.IdToken as string,
+        accessToken,
+        refreshToken: issued(auth.RefreshToken),
+        idToken: issued(auth.IdToken),
         expiresIn: auth.ExpiresIn as number,
       };
     } catch (error) {
@@ -1120,14 +1174,15 @@ export class CognitoAuthProvider implements AuthProvider {
         };
       }
 
-      const decoded = decodeJwtPayload(auth.AccessToken as string);
+      const accessToken = issued(auth.AccessToken);
+      const decoded = decodeJwtPayload(accessToken);
 
       return {
         success: true,
         userId: decoded?.sub as string,
-        accessToken: auth.AccessToken as string,
-        refreshToken: auth.RefreshToken as string,
-        idToken: auth.IdToken as string,
+        accessToken,
+        refreshToken: issued(auth.RefreshToken),
+        idToken: issued(auth.IdToken),
         expiresIn: auth.ExpiresIn as number,
       };
     } catch (error) {
@@ -1307,7 +1362,7 @@ export class CognitoAuthProvider implements AuthProvider {
       }
       await this.revokeQuietly(auth);
       if (!auth) return refused("auth.challenge_failed", "MFA challenge failed");
-      const proved = decodeJwtPayload(auth.AccessToken as string);
+      const proved = decodeJwtPayload(issued(auth.AccessToken));
       if (!sameId(proved?.sub, sub))
         return refused("auth.token_invalid", "another user's proof");
       return { success: true };
@@ -1335,13 +1390,20 @@ export class CognitoAuthProvider implements AuthProvider {
 
   /** Revoke a step-up sign-in's refresh token (and so its tokens); a failure is only logged. */
   private async revokeQuietly(auth: unknown): Promise<void> {
-    const token = (auth as { RefreshToken?: unknown } | undefined)?.RefreshToken;
-    if (typeof token !== "string" || !token) return;
+    const token = issued((auth as { RefreshToken?: unknown } | undefined)?.RefreshToken);
+    if (!token) return;
     try {
       await callCognito(this.config, "RevokeToken", {
         ClientId: this.config.clientId,
-        Token: token,
-        ...(this.config.clientSecret ? { ClientSecret: this.config.clientSecret } : {}),
+        Token: revealSecret(token, "cognito.refresh-token"),
+        ...(this.config.clientSecret
+          ? {
+              ClientSecret: revealSecret(
+                this.config.clientSecret,
+                "cognito.revoke-token.client-secret"
+              ),
+            }
+          : {}),
       });
     } catch (error) {
       logger.warn("Step-up session could not be revoked", {
@@ -1381,7 +1443,9 @@ export class CognitoAuthProvider implements AuthProvider {
     url.searchParams.set("scope", ssoScopes(Boolean(this.config.adminCredentials)));
     url.searchParams.set("redirect_uri", redirectUri);
     url.searchParams.set("identity_provider", identityProvider);
-    if (options.state) url.searchParams.set("state", options.state);
+    // TASK-241: the state is a Secret, revealed only into the identity provider's redirect.
+    if (options.state)
+      url.searchParams.set("state", revealSecret(options.state, "sso.state.redirect"));
     if (options.codeChallenge) {
       url.searchParams.set("code_challenge", options.codeChallenge);
       url.searchParams.set("code_challenge_method", "S256");
@@ -1411,28 +1475,40 @@ export class CognitoAuthProvider implements AuthProvider {
       code,
       redirect_uri: redirectUri,
     };
-    if (options.codeVerifier) form.code_verifier = options.codeVerifier;
 
     try {
-      const response = await fetchWithTimeout(`https://${domain}/oauth2/token`, {
-        timeoutMs: 10_000,
-        // An authorization code is single-use: a transport retry after a lost response would
-        // be refused and mask the first outcome.
-        maxRetries: 0,
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          // A confidential client authenticates at the token endpoint (audit A-7).
-          ...(this.config.clientSecret
-            ? {
-                Authorization: `Basic ${Buffer.from(
-                  `${this.config.clientId}:${this.config.clientSecret}`
-                ).toString("base64")}`,
-              }
-            : {}),
-        },
-        body: new URLSearchParams(form),
-      });
+      const exchangeCode = () =>
+        fetchWithTimeout(`https://${domain}/oauth2/token`, {
+          timeoutMs: 10_000,
+          // An authorization code is single-use: a transport retry after a lost response would be
+          // refused and mask the first outcome.
+          maxRetries: 0,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            // A confidential client authenticates at the token endpoint (audit A-7).
+            ...(this.config.clientSecret
+              ? {
+                  Authorization: `Basic ${Buffer.from(
+                    `${this.config.clientId}:${revealSecret(this.config.clientSecret, "cognito.oauth-token.basic-auth")}`
+                  ).toString("base64")}`,
+                }
+              : {}),
+          },
+          // TASK-241: the PKCE verifier is a Secret, revealed only into this exchange's body.
+          body: new URLSearchParams({
+            ...form,
+            ...(options.codeVerifier
+              ? {
+                  code_verifier: revealSecret(
+                    options.codeVerifier,
+                    "sso.pkce.code-exchange"
+                  ),
+                }
+              : {}),
+          }),
+        });
+      const response = await exchangeCode();
 
       if (!response.ok) {
         // TASK-197 (audit D-4): the token endpoint authenticates the app client; a wrong or
@@ -1482,14 +1558,15 @@ export class CognitoAuthProvider implements AuthProvider {
           errorCode: "auth.sso_failed",
         };
       }
-      const decoded = decodeJwtPayload(tokens.access_token);
+      const accessToken = Secret.of(tokens.access_token);
+      const decoded = decodeJwtPayload(accessToken);
 
       return {
         success: true,
         userId: decoded?.sub as string,
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token as string,
-        idToken: tokens.id_token as string,
+        accessToken,
+        refreshToken: issued(tokens.refresh_token),
+        idToken: issued(tokens.id_token),
         expiresIn: tokens.expires_in as number,
       };
     } catch (error) {
@@ -1503,6 +1580,8 @@ export class CognitoAuthProvider implements AuthProvider {
   // delegates to platform/auth/guest-token rather than minting its own (unsigned) format.
   async createGuestToken(): Promise<GuestTokenResult> {
     const { guestId, token, expiresAt } = await mintGuestToken();
+    // TASK-241: the token stays the Secret it was minted as (no route calls this; the guest route
+    // seals the token into the session instead).
     return { success: true, guestId, token, expiresAt };
   }
 
@@ -1517,10 +1596,12 @@ export class CognitoAuthProvider implements AuthProvider {
 
   async listDevices(accessToken: AuthToken): Promise<DeviceInfo[]> {
     try {
-      const result = await callCognito(this.config, "ListDevices", {
-        AccessToken: accessToken,
-        Limit: 20,
-      });
+      const askCognito = () =>
+        callCognito(this.config, "ListDevices", {
+          AccessToken: revealSecret(accessToken, "cognito.access-token"),
+          Limit: 20,
+        });
+      const result = await askCognito();
       const devices = result.Devices as Array<Record<string, unknown>>;
       return (devices ?? []).map((d) => ({
         deviceId: d.DeviceKey as string,
@@ -1541,7 +1622,7 @@ export class CognitoAuthProvider implements AuthProvider {
   ): Promise<{ success: boolean; error?: string }> {
     try {
       await callCognito(this.config, "ForgetDevice", {
-        AccessToken: accessToken,
+        AccessToken: revealSecret(accessToken, "cognito.access-token"),
         DeviceKey: deviceId,
       });
       return { success: true };
@@ -1556,9 +1637,11 @@ export class CognitoAuthProvider implements AuthProvider {
     accessToken: AuthToken
   ): Promise<{ userId: AuthUserId; email: string; emailVerified: boolean } | null> {
     try {
-      const result = await callCognito(this.config, "GetUser", {
-        AccessToken: accessToken,
-      });
+      const askCognito = () =>
+        callCognito(this.config, "GetUser", {
+          AccessToken: revealSecret(accessToken, "cognito.access-token"),
+        });
+      const result = await askCognito();
       const attrs = result.UserAttributes as Array<{ Name: string; Value: string }>;
       // TASK-177: the subject is the `sub`, as verifyToken names it — never the username.
       const sub = subAttribute(attrs) ?? decodeJwtPayload(accessToken)?.sub;
@@ -1908,7 +1991,9 @@ export class CognitoAuthProvider implements AuthProvider {
     accessToken: AuthToken
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      await callCognito(this.config, "DeleteUser", { AccessToken: accessToken });
+      await callCognito(this.config, "DeleteUser", {
+        AccessToken: revealSecret(accessToken, "cognito.access-token"),
+      });
       logger.info("User account deleted from Cognito");
       return { success: true };
     } catch (error) {
@@ -2203,7 +2288,8 @@ export class CognitoAuthProvider implements AuthProvider {
       const poolSecret = (r.UserPoolClient as { ClientSecret?: unknown } | undefined)
         ?.ClientSecret;
       return compareClientSecrets(
-        typeof poolSecret === "string" && poolSecret ? poolSecret : undefined,
+        // TASK-241: the pool's copy is a Secret from the moment it is read (compared, never kept).
+        typeof poolSecret === "string" && poolSecret ? Secret.of(poolSecret) : undefined,
         this.config.clientSecret
       );
     } catch (error) {

@@ -25,6 +25,8 @@ import {
 } from "@/platform/auth/cognito-provider";
 import { ERASURE_PROBE_USERNAME } from "@/platform/auth/admin-key-readiness";
 import { TEST_JWKS, signJwt } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
+import { secretWith } from "@/__tests__/helpers/secret-match";
 
 const SUB = "11111111-2222-4333-8444-555555555555";
 const OTHER = "99999999-2222-4333-8444-555555555555";
@@ -39,8 +41,8 @@ const KEYLESS: CognitoConfig = {
 const CONFIG: CognitoConfig = {
   ...KEYLESS,
   adminCredentials: {
-    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+    secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
   },
 };
 
@@ -106,7 +108,7 @@ describe("verifyToken reads the user with the administrative key (ADR-057 D7)", 
   it("AdminGetUser, signed, by the token's username — the token itself is not sent to Cognito", async () => {
     const token = accessToken();
     fetchMock.mockResolvedValueOnce(poolUser());
-    const payload = await new CognitoAuthProvider(CONFIG).verifyToken(token);
+    const payload = await new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(token));
     expect(payload).toMatchObject({ sub: SUB, email: "a@example.com", mfaEnabled: true });
     expect(calls()).toEqual([
       {
@@ -121,18 +123,22 @@ describe("verifyToken reads the user with the administrative key (ADR-057 D7)", 
   it("a federated user is read by the pool username its signed token names, not its subject", async () => {
     const token = accessToken(SUB, { username: "Google_1093" });
     fetchMock.mockResolvedValueOnce(poolUser(SUB, { Username: "Google_1093" }));
-    await new CognitoAuthProvider(CONFIG).verifyToken(token);
+    await new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(token));
     expect(calls()[0].body.Username).toBe("Google_1093");
   });
 
   it("a user disabled in the pool mid-session is refused at once", async () => {
     fetchMock.mockResolvedValueOnce(poolUser(SUB, { Enabled: false }));
-    expect(await new CognitoAuthProvider(CONFIG).verifyToken(accessToken())).toBeNull();
+    expect(
+      await new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(accessToken()))
+    ).toBeNull();
   });
 
   it("a user deleted from the pool is refused", async () => {
     fetchMock.mockResolvedValueOnce(err("UserNotFoundException"));
-    expect(await new CognitoAuthProvider(CONFIG).verifyToken(accessToken())).toBeNull();
+    expect(
+      await new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(accessToken()))
+    ).toBeNull();
   });
 
   it("an answer about another subject, or naming none, is not believed", async () => {
@@ -142,14 +148,16 @@ describe("verifyToken reads the user with the administrative key (ADR-057 D7)", 
     ]) {
       getCache().clear();
       fetchMock.mockResolvedValueOnce(answer);
-      expect(await new CognitoAuthProvider(CONFIG).verifyToken(accessToken())).toBeNull();
+      expect(
+        await new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(accessToken()))
+      ).toBeNull();
     }
   });
 
   it("Cognito not answering is 'unavailable', never 'valid' and never a sign-out", async () => {
     fetchMock.mockResolvedValueOnce(err("TooManyRequestsException"));
     await expect(
-      new CognitoAuthProvider(CONFIG).verifyToken(accessToken())
+      new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(accessToken()))
     ).rejects.toThrow();
   });
 
@@ -158,7 +166,7 @@ describe("verifyToken reads the user with the administrative key (ADR-057 D7)", 
     fetchMock
       .mockResolvedValueOnce(err("AccessDeniedException"))
       .mockResolvedValueOnce(poolUser());
-    const payload = await new CognitoAuthProvider(CONFIG).verifyToken(token);
+    const payload = await new CognitoAuthProvider(CONFIG).verifyToken(Secret.of(token));
     expect(payload).toMatchObject({ sub: SUB });
     expect(calls().map((c) => [c.op, c.signed])).toEqual([
       ["AdminGetUser", true],
@@ -169,7 +177,7 @@ describe("verifyToken reads the user with the administrative key (ADR-057 D7)", 
 
   it("no administrative key: GetUser with the token, as before ADR-057", async () => {
     fetchMock.mockResolvedValueOnce(poolUser());
-    await new CognitoAuthProvider(KEYLESS).verifyToken(accessToken());
+    await new CognitoAuthProvider(KEYLESS).verifyToken(Secret.of(accessToken()));
     expect(calls().map((c) => c.op)).toEqual(["GetUser"]);
   });
 });
@@ -185,7 +193,7 @@ describe("hosted sign-in's scopes (ADR-057 D7)", () => {
       const r = await new CognitoAuthProvider(config).initiateSso(
         "google",
         "https://app.example.com/auth/callback",
-        { state: "s".repeat(43), codeChallenge: "c".repeat(43) }
+        { state: Secret.of("s".repeat(43)), codeChallenge: "c".repeat(43) }
       );
       return new URL(r.redirectUrl!).searchParams.get("scope");
     };
@@ -235,7 +243,7 @@ describe("signOutEverywhere (ADR-057 D6)", () => {
 describe("signOut revokes this session's refresh token only (ADR-057 D6)", () => {
   it("RevokeToken with the app client — never GlobalSignOut with the user's token", async () => {
     fetchMock.mockResolvedValueOnce(ok({}));
-    await new CognitoAuthProvider(CONFIG).signOut("", "refresh-1");
+    await new CognitoAuthProvider(CONFIG).signOut(undefined, Secret.of("refresh-1"));
     expect(calls().map((c) => c.op)).toEqual(["RevokeToken"]);
     expect(calls()[0].body).toMatchObject({
       Token: "refresh-1",
@@ -244,7 +252,7 @@ describe("signOut revokes this session's refresh token only (ADR-057 D6)", () =>
   });
 
   it("no refresh token: nothing to revoke, no call", async () => {
-    await new CognitoAuthProvider(CONFIG).signOut("access", undefined);
+    await new CognitoAuthProvider(CONFIG).signOut(Secret.of("access"), undefined);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -252,14 +260,14 @@ describe("signOut revokes this session's refresh token only (ADR-057 D6)", () =>
     const provider = new CognitoAuthProvider(CONFIG);
     const token = accessToken();
     fetchMock.mockResolvedValue(poolUser());
-    await provider.verifyToken(token);
-    await provider.verifyToken(token);
+    await provider.verifyToken(Secret.of(token));
+    await provider.verifyToken(Secret.of(token));
     expect(calls().map((c) => c.op)).toEqual(["AdminGetUser"]);
     fetchMock.mockReset().mockResolvedValueOnce(ok({}));
-    await provider.signOut(token, "refresh-1");
+    await provider.signOut(Secret.of(token), Secret.of("refresh-1"));
     // Cognito now refuses the user (disabled, deleted): the remembered answer does not stand in.
     fetchMock.mockReset().mockResolvedValue(err("UserNotFoundException"));
-    expect(await provider.verifyToken(token)).toBeNull();
+    expect(await provider.verifyToken(Secret.of(token))).toBeNull();
     expect(calls().map((c) => c.op)).toEqual(["AdminGetUser"]);
   });
 
@@ -267,11 +275,13 @@ describe("signOut revokes this session's refresh token only (ADR-057 D6)", () =>
     const provider = new CognitoAuthProvider(CONFIG);
     const token = accessToken();
     fetchMock.mockResolvedValueOnce(poolUser());
-    await provider.verifyToken(token);
+    await provider.verifyToken(Secret.of(token));
     fetchMock.mockReset().mockResolvedValueOnce(err("InternalErrorException", 500));
-    await expect(provider.signOut(token, "refresh-1")).rejects.toThrow();
+    await expect(
+      provider.signOut(Secret.of(token), Secret.of("refresh-1"))
+    ).rejects.toThrow();
     fetchMock.mockReset();
-    expect(await provider.verifyToken(token)).toMatchObject({ sub: SUB });
+    expect(await provider.verifyToken(Secret.of(token))).toMatchObject({ sub: SUB });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -324,13 +334,17 @@ describe("renewSession (ADR-057 D3)", () => {
       },
     });
 
-  it("renewed: the new access token, the same refresh token, the expiry Cognito gave", async () => {
+  it("renewed: the new access token, no refresh token (the caller keeps its own), the expiry Cognito gave", async () => {
     fetchMock.mockResolvedValueOnce(renewed(SUB));
     const before = Math.floor(Date.now() / 1000);
-    const outcome = await new CognitoAuthProvider(CONFIG).renewSession("refresh-1", SUB);
+    const outcome = await new CognitoAuthProvider(CONFIG).renewSession(
+      Secret.of("refresh-1"),
+      SUB
+    );
     expect(outcome).toMatchObject({
       kind: "renewed",
-      session: { userId: SUB, refreshToken: "refresh-1" },
+      // TASK-241: the held refresh token is a Secret and is not copied back out; absent = keep it.
+      session: { userId: SUB, refreshToken: undefined },
     });
     if (outcome.kind !== "renewed") throw new Error("not renewed");
     expect(outcome.session.expiresAt).toBeGreaterThanOrEqual(before + 900);
@@ -347,9 +361,9 @@ describe("renewSession (ADR-057 D3)", () => {
   it("with refresh-token rotation on, the new refresh token replaces the old", async () => {
     fetchMock.mockResolvedValueOnce(renewed(SUB, { RefreshToken: "refresh-2" }));
     expect(
-      await new CognitoAuthProvider(CONFIG).renewSession("refresh-1", SUB)
+      await new CognitoAuthProvider(CONFIG).renewSession(Secret.of("refresh-1"), SUB)
     ).toMatchObject({
-      session: { refreshToken: "refresh-2" },
+      session: { refreshToken: secretWith("refresh-2", "cognito.refresh-token") },
     });
   });
 
@@ -360,7 +374,9 @@ describe("renewSession (ADR-057 D3)", () => {
     ["an answer with no session", ok({})],
   ])("refused — %s: the session ends", async (_l, answer) => {
     fetchMock.mockResolvedValueOnce(answer);
-    expect(await new CognitoAuthProvider(CONFIG).renewSession("refresh-1", SUB)).toEqual({
+    expect(
+      await new CognitoAuthProvider(CONFIG).renewSession(Secret.of("refresh-1"), SUB)
+    ).toEqual({
       kind: "refused",
     });
   });
@@ -374,15 +390,25 @@ describe("renewSession (ADR-057 D3)", () => {
     ["the network", () => fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"))],
   ])("unavailable — %s: the session is kept", async (_l, arrange) => {
     arrange();
-    expect(await new CognitoAuthProvider(CONFIG).renewSession("refresh-1", SUB)).toEqual({
+    expect(
+      await new CognitoAuthProvider(CONFIG).renewSession(Secret.of("refresh-1"), SUB)
+    ).toEqual({
       kind: "unavailable",
     });
   });
 
   it("nothing to renew with: refused without a call", async () => {
     const provider = new CognitoAuthProvider(CONFIG);
-    expect(await provider.renewSession("", SUB)).toEqual({ kind: "refused" });
-    expect(await provider.renewSession("refresh-1", "")).toEqual({ kind: "refused" });
+    expect(await provider.renewSession(undefined as unknown as Secret, SUB)).toEqual({
+      kind: "refused",
+    });
+    // A plain string in a Secret's place (a bypass of the store) is no refresh token either.
+    expect(await provider.renewSession("refresh-1" as unknown as Secret, SUB)).toEqual({
+      kind: "refused",
+    });
+    expect(await provider.renewSession(Secret.of("refresh-1"), "")).toEqual({
+      kind: "refused",
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

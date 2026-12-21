@@ -28,6 +28,8 @@ import {
 } from "../helpers/db";
 import { clearFaults, faults } from "../helpers/data-faults";
 import { insertUser, seededRoleId } from "../helpers/db-admin";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 dbDescribe("an existing account keeps its tenant", () => {
   let a: TestTenant;
@@ -56,7 +58,7 @@ dbDescribe("an existing account keeps its tenant", () => {
     const tenants = new Map<string, string>();
     provider = {
       ...base,
-      verifyToken: async (t: string) => {
+      verifyToken: async (t: Secret) => {
         const p = await base.verifyToken(t);
         return p
           ? { ...p, sub, ...(tenants.has(sub) ? { tenantId: tenants.get(sub) } : {}) }
@@ -69,7 +71,10 @@ dbDescribe("an existing account keeps its tenant", () => {
       getUserTenant: async (u: string) => tenants.get(u) ?? null,
     };
     registerAuthProvider(provider);
-    token = (await base.signIn("x@y.z", "pw")).accessToken as string;
+    token = revealSecret(
+      (await base.signIn("x@y.z", "pw")).accessToken!,
+      "mock-provider.token"
+    );
   });
 
   const at = (t: TestTenant) => (fn: () => Promise<unknown>) =>
@@ -77,7 +82,7 @@ dbDescribe("an existing account keeps its tenant", () => {
 
   it("an account held by A is refused at B, and stays unassigned", async () => {
     await insertUser(a, { roleId: await seededRoleId("free"), cognitoSub: sub });
-    await expect(at(b)(() => ensureIdentityTenant(token))).resolves.toEqual({
+    await expect(at(b)(() => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
       ok: false,
       code: "tenant.mismatch",
     });
@@ -86,12 +91,16 @@ dbDescribe("an existing account keeps its tenant", () => {
 
   it("an account held by A is assigned A at A's address", async () => {
     await insertUser(a, { roleId: await seededRoleId("free"), cognitoSub: sub });
-    await expect(at(a)(() => ensureIdentityTenant(token))).resolves.toEqual({ ok: true });
+    await expect(at(a)(() => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
+      ok: true,
+    });
     await expect(provider.getUserTenant!(sub)).resolves.toBe(a.id);
   });
 
   it("an identity with no account anywhere joins the address's tenant", async () => {
-    await expect(at(b)(() => ensureIdentityTenant(token))).resolves.toEqual({ ok: true });
+    await expect(at(b)(() => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
+      ok: true,
+    });
     await expect(provider.getUserTenant!(sub)).resolves.toBe(b.id);
   });
 
@@ -103,7 +112,7 @@ dbDescribe("an existing account keeps its tenant", () => {
     faults.fail = (sql) =>
       /platform_config/.test(sql) ? new Error("connection terminated") : undefined;
     await expect(at(b)(() => signupsOpen())).resolves.toBe(false);
-    await expect(at(b)(() => ensureIdentityTenant(token))).resolves.toEqual({
+    await expect(at(b)(() => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
       ok: false,
       code: "auth.signups_closed",
     });

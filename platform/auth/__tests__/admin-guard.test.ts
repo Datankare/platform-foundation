@@ -36,6 +36,7 @@ import { adminGuard, requireAdmin } from "@/platform/auth/admin-guard";
 import { enforceRateLimit } from "@/platform/rate-limit";
 import { isInGoodStanding } from "@/platform/auth/account-status-guard";
 import { getCachedPermissions } from "@/platform/auth/permissions-cache";
+import { Secret } from "@/platform/kernel/secret";
 
 const req = (caller: CallerName) =>
   new NextRequest("http://localhost/api/admin/x", { headers: authAs(caller) });
@@ -135,7 +136,7 @@ describe("requireAdmin — a second factor (audit A-9)", () => {
     const { requireAuth } = jest.requireMock("@/platform/auth/middleware");
     (requireAuth as jest.Mock).mockResolvedValueOnce({
       user: { sub: CALLERS.super_admin.sub, email: "x@test" },
-      accessToken: "test",
+      accessToken: Secret.of("test"),
     });
     const result = await requireAdmin(req("super_admin"), "can_access_admin");
     expect((await result.error!.json()).code).toBe("auth.mfa_required");

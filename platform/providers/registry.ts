@@ -101,8 +101,19 @@ import {
   getCognitoSettings,
   getSupabaseUrl,
   getRateLimitStoreSetting,
-  getTenantDirectoryStore,
 } from "@/platform/providers/environment-contract";
+import {
+  getAnthropicApiKey,
+  getSentryDsn,
+  deploymentSettings,
+  getTenantDirectoryStore,
+  getUpstashRest,
+  getValkeyUrl,
+  hasOpenAiApiKey,
+  publicSetting,
+  resetSecretStore,
+  sealSecrets,
+} from "@/platform/providers/secrets";
 import {
   PostgresGuestUsageStore,
   setGuestUsageStore,
@@ -252,8 +263,8 @@ function getCoreSelections(): CoreProviderSelections {
  */
 function moduleSelection(slot: ModuleProviderSlot): string {
   return slot.select
-    ? slot.select(process.env)
-    : (process.env[slot.envVar] ?? slot.defaultValue);
+    ? slot.select(deploymentSettings())
+    : (publicSetting(slot.envVar) ?? slot.defaultValue);
 }
 
 /** What a module slot's selection is shown as when it is not one the slot declares. */
@@ -315,17 +326,14 @@ function initAuthProvider(type: AuthProviderType): void {
 
 function initCacheProvider(type: CacheProviderType): void {
   if (type === "upstash") {
-    const url = process.env.UPSTASH_REDIS_REST_URL ?? "";
-    const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? "";
-
     // Fail closed (TASK-139): never a silent fallback to a per-instance cache.
-    if (!url || !token) {
+    if (!getUpstashRest()) {
       throw new Error(
         "CACHE_PROVIDER=upstash but UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is not set"
       );
     }
   }
-  if (type === "valkey" && !(process.env.VALKEY_URL ?? "")) {
+  if (type === "valkey" && !getValkeyUrl()) {
     throw new Error("CACHE_PROVIDER=valkey but VALKEY_URL is not set");
   }
   // The cache singleton is built from the same selection on first use.
@@ -344,8 +352,7 @@ function initAIProvider(type: AIProviderType): void {
     return;
   }
   if (type === "anthropic") {
-    const apiKey = process.env.ANTHROPIC_API_KEY ?? "";
-    if (!apiKey) {
+    if (!getAnthropicApiKey()) {
       logger.warn(
         "AI_PROVIDER=anthropic but ANTHROPIC_API_KEY missing — AI calls will fail"
       );
@@ -356,8 +363,7 @@ function initAIProvider(type: AIProviderType): void {
 
 function initErrorReporter(type: ErrorReporterType): void {
   if (type === "sentry") {
-    const dsn = process.env.SENTRY_DSN ?? "";
-    if (!dsn) {
+    if (!getSentryDsn()) {
       logger.warn("ERROR_REPORTER=sentry but SENTRY_DSN missing — falling back to noop");
     }
     return;
@@ -594,8 +600,7 @@ export function initTenantDirectory(type: "postgres" | "memory"): void {
 
 function initEmbeddingProvider(type: EmbeddingProviderType): void {
   if (type === "openai") {
-    const apiKey = process.env.OPENAI_API_KEY ?? "";
-    if (!apiKey) {
+    if (!hasOpenAiApiKey()) {
       logger.warn(
         "EMBEDDING_PROVIDER=openai but OPENAI_API_KEY missing — falling back to mock"
       );
@@ -635,11 +640,11 @@ function initModuleSlot(slot: ModuleProviderSlot, selection: string): void {
   }
   // TASK-235: the slot's own settings check. In the production context its problems already refused
   // the boot (checkEnvironmentContract); elsewhere each is a warning.
-  for (const problem of slot.settingsProblems?.(process.env) ?? []) {
+  for (const problem of slot.settingsProblems?.(deploymentSettings()) ?? []) {
     logger.warn(problem, { route: "platform/providers/registry" });
   }
   slot.init(selection, {
-    env: process.env,
+    env: deploymentSettings(),
     warn: (message) => logger.warn(message),
   });
 }
@@ -666,6 +671,10 @@ export function initProviders(): ProviderSelections {
   // ADR-050 D1/D2: in production, refuse to boot on a test-double auth provider or a missing,
   // mis-shaped or duplicated setting — before any slot initializes. No-op outside production.
   assertEnvironmentContract();
+  // TASK-241 (ADR-063 C3): every secret setting is read into the server-only store and deleted from
+  // process.env, before any slot initializes: a read that bypasses the store finds nothing and its
+  // feature fails here, at boot, or in CI and the live journeys — never carrying the value.
+  sealSecrets();
   // ADR-054 D4: a registered module that reuses a core name (a prompt, goal, rule, feature,
   // agent, slot …) is refused here, at boot, rather than by the first request that reads it.
   assertModuleContributions();
@@ -727,6 +736,9 @@ export function getActiveProviders(): ProviderSelections {
  */
 export function resetProviders(): void {
   writeInitialized(false);
+  // TASK-241: the secret store is forgotten with the providers (the emptied environment stays
+  // empty: a test sets what it needs again).
+  resetSecretStore();
   // Clearing the flag is not clearing the providers. Until ADR-032 this function set the
   // flag alone and tests appeared to work, because jest.resetModules() was doing the real
   // clearing — a module-scope binding vanished with the module. The registry outlives module

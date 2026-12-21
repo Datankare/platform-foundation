@@ -64,6 +64,7 @@ import { POST as declareAge } from "@/app/api/account/age/route";
 import { parseDeclaredBirthDate } from "@/platform/auth/coppa";
 import { createMockAuthProvider } from "@/platform/auth/mock-provider";
 import { mintGuestToken } from "@/platform/auth/guest-token";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const mockAuth = createMockAuthProvider();
 
@@ -262,7 +263,7 @@ describe("POST /api/account/age", () => {
   });
 
   it("[hostile:role] is for signed-in users only: a guest is refused and nothing is recorded", async () => {
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const res = await declareAge(
       await post("/api/account/age", { dateOfBirth: yearsAgo(30) }, token)
     );

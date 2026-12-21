@@ -13,6 +13,7 @@ import {
   provenanceKeyId,
   type ProvenanceCredential,
 } from "../provenance";
+import { Secret } from "@/platform/kernel/secret";
 
 fc.configureGlobal(fuzzParams());
 
@@ -152,7 +153,7 @@ describe("key rotation, unambiguous encoding, media types (review 7 L6)", () => 
 
   it("names the key that signed it by a fingerprint, never the key", () => {
     const c = emitProvenance(IMG, { model: "m" });
-    expect(c.keyId).toBe(provenanceKeyId(KEY));
+    expect(c.keyId).toBe(provenanceKeyId(Secret.of(KEY)));
     expect(c.keyId).toMatch(/^k-[0-9a-f]{16}$/);
     expect(JSON.stringify(c)).not.toContain(KEY);
   });
@@ -163,7 +164,7 @@ describe("key rotation, unambiguous encoding, media types (review 7 L6)", () => 
     process.env.PROVENANCE_SIGNING_KEY = KEY;
     process.env.PROVENANCE_SIGNING_KEY_PREVIOUS = OLD;
     const after = emitProvenance(IMG, { model: "m" });
-    expect(after.keyId).toBe(provenanceKeyId(KEY));
+    expect(after.keyId).toBe(provenanceKeyId(Secret.of(KEY)));
     expect(verifyProvenance(before, IMG)).toBe(true);
     expect(verifyProvenance(after, IMG)).toBe(true);
     // Once the previous key is removed, what it signed no longer verifies.
@@ -177,7 +178,9 @@ describe("key rotation, unambiguous encoding, media types (review 7 L6)", () => 
     expect(verifyProvenance({ ...c, keyId: "k-0000000000000000" }, IMG)).toBe(false);
     expect(verifyProvenance({ ...c, keyId: "" }, IMG)).toBe(false);
     process.env.PROVENANCE_SIGNING_KEY_PREVIOUS = OLD;
-    expect(verifyProvenance({ ...c, keyId: provenanceKeyId(OLD) }, IMG)).toBe(false);
+    expect(verifyProvenance({ ...c, keyId: provenanceKeyId(Secret.of(OLD)) }, IMG)).toBe(
+      false
+    );
   });
 
   it("the media type and bytes cannot trade a separator (mediaType|data was ambiguous)", () => {

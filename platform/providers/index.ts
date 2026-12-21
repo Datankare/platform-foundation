@@ -11,10 +11,11 @@ export {
   checkEnvironmentContract,
   getAuthProviderSetting,
   getCognitoSettings,
-  getGuestTokenSecret,
   getSupabaseUrl,
   resolveSetting,
 } from "./environment-contract";
+// TASK-241 (ADR-063): the secret settings' one reader (server-only).
+export { getGuestTokenSecret } from "./secrets";
 export type { CognitoSettings, SettingDeclaration } from "./environment-contract";
 
 export type {

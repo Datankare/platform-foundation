@@ -11,7 +11,7 @@
  * Usage:
  *   // App startup (e.g., instrumentation.ts or layout.tsx)
  *   initObservability({
- *     sentryDsn: process.env.SENTRY_DSN,
+ *     sentryDsn: getSentryDsn(), // platform/providers/secrets
  *     environment: process.env.NODE_ENV ?? "development",
  *     version: "1.1.1",
  *     healthProbes: [
@@ -145,7 +145,7 @@ export function initObservability(config: ObservabilityConfig): void {
   logger.info("Observability initialized", {
     environment: config.environment,
     version: config.version,
-    hasSentry: !!config.sentryDsn,
+    hasSentry: config.sentryDsn !== undefined,
     traceProvider: config.traceProvider ? "custom" : "default",
     metricsSink: config.metricsSink ? "custom" : "default",
     healthProbes: health.getProbeNames().join(", ") || "none",

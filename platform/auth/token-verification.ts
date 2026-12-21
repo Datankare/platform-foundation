@@ -50,6 +50,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { isSecret, type Secret } from "@/platform/kernel/secret";
 import { getCache } from "@/platform/cache";
 import type { CacheProvider } from "@/platform/cache/types";
 import { getConfigNumber } from "@/platform/auth/platform-config";
@@ -62,6 +63,7 @@ import {
 import type { TokenPayload } from "@/platform/auth/types";
 import { sameId } from "@/platform/auth/same-id";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** How a route verifies a token. */
 export interface VerifyOptions {
@@ -144,9 +146,14 @@ function asRemembered(payload: TokenPayload): TokenPayload {
   return rest as TokenPayload;
 }
 
-/** The cache key of a token: a hash of it, never the token. */
-export function tokenKey(token: string): string {
-  return `auth:token:v1:${createHash("sha256").update(token).digest("hex")}`;
+/**
+ * The cache key of a token: a hash of it, never the token. The token is a Secret (TASK-241),
+ * revealed only into the hash.
+ */
+export function tokenKey(token: Secret): string {
+  return `auth:token:v1:${createHash("sha256")
+    .update(revealSecret(token, "token-verification.cache-key"))
+    .digest("hex")}`;
 }
 const stampKey = (sub: string) => `auth:token-revoked:${sub}`;
 
@@ -183,7 +190,7 @@ export class TokenVerifier {
    * when the provider cannot answer and no remembered verification may stand in.
    */
   async verify(
-    token: string,
+    token: Secret,
     claims: { readonly exp: number; readonly subject: string },
     ask: () => Promise<ProviderOutcome>,
     options: VerifyOptions = {}
@@ -397,7 +404,7 @@ export async function revokeTokenVerification(
 
 /** Forget one token's remembered verification (its own sign-out), on every instance. */
 export async function forgetTokenVerification(
-  token: string,
+  token: Secret,
   cache?: CacheProvider
 ): Promise<void> {
   try {
@@ -412,7 +419,14 @@ export async function forgetTokenVerification(
  * verifying it: it proves nothing about who sent the token. Sign-out revokes and records only a
  * subject the provider verified (review 17 M1, app/api/auth/sign-out/route.ts).
  */
-export function tokenSubject(token: string): string | undefined {
+export function tokenSubject(token: Secret): string | undefined {
+  // Only a genuine Secret is read (TASK-241 round 2): a look-alike's reveal() is never called.
+  if (!isSecret(token)) return undefined;
+  return subjectOf(revealSecret(token, "jwt.claims.decode"));
+}
+
+/** The `sub` claim of a token's text, unverified; undefined when it has none or is malformed. */
+function subjectOf(token: string): string | undefined {
   const part = token.split(".")[1];
   if (!part) return undefined;
   try {

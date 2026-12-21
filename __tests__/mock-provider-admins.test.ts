@@ -9,12 +9,13 @@ import {
   createMockAuthProvider,
   MOCK_EXTRA_IDENTITIES,
 } from "@/platform/auth/mock-provider";
+import { Secret } from "@/platform/kernel/secret";
 
 describe("the test double's administrators", () => {
   it("each token verifies as its own identity, with a second factor and its own session", async () => {
     const auth = createMockAuthProvider();
-    const a = await auth.verifyToken("mock-access-token:admin-a");
-    const b = await auth.verifyToken("mock-access-token:admin-b");
+    const a = await auth.verifyToken(Secret.of("mock-access-token:admin-a"));
+    const b = await auth.verifyToken(Secret.of("mock-access-token:admin-b"));
     expect(a).toMatchObject({
       sub: MOCK_EXTRA_IDENTITIES["mock-access-token:admin-a"].sub,
       email: "admin-a@e2e.test",
@@ -27,8 +28,8 @@ describe("the test double's administrators", () => {
 
   it("the moderation journey's moderator and member are their own identities (TASK-210)", async () => {
     const auth = createMockAuthProvider();
-    const m = await auth.verifyToken("mock-access-token:moderator-m");
-    const u = await auth.verifyToken("mock-access-token:member-u");
+    const m = await auth.verifyToken(Secret.of("mock-access-token:moderator-m"));
+    const u = await auth.verifyToken(Secret.of("mock-access-token:member-u"));
     expect(m).toMatchObject({
       sub: "e2e00000-0000-4000-8000-00000000000d",
       email: "moderator-m@e2e.test",
@@ -42,9 +43,9 @@ describe("the test double's administrators", () => {
 
   it("the assistant journey's asker is its own identity (TASK-211)", async () => {
     const auth = createMockAuthProvider();
-    const q = await auth.verifyToken("mock-access-token:asker-q");
-    const u = await auth.verifyToken("mock-access-token:member-u");
-    const d = await auth.verifyToken("mock-access-token");
+    const q = await auth.verifyToken(Secret.of("mock-access-token:asker-q"));
+    const u = await auth.verifyToken(Secret.of("mock-access-token:member-u"));
+    const d = await auth.verifyToken(Secret.of("mock-access-token"));
     expect(q).toMatchObject({
       sub: "e2e00000-0000-4000-8000-00000000000f",
       email: "asker-q@e2e.test",
@@ -54,7 +55,7 @@ describe("the test double's administrators", () => {
 
   it("the session journey's person with two devices is its own identity, and every identity's subject is distinct (TASK-214)", async () => {
     const auth = createMockAuthProvider();
-    const d = await auth.verifyToken("mock-access-token:devices-d");
+    const d = await auth.verifyToken(Secret.of("mock-access-token:devices-d"));
     expect(d).toMatchObject({
       sub: "e2e00000-0000-4000-8000-0000000000d2",
       email: "devices-d@e2e.test",
@@ -62,7 +63,7 @@ describe("the test double's administrators", () => {
     // Ending this person's sessions ("sign out everywhere") is ending no one else's: no other
     // identity shares the subject, the default user's included.
     const subjects = [
-      (await auth.verifyToken("mock-access-token"))?.sub,
+      (await auth.verifyToken(Secret.of("mock-access-token")))?.sub,
       ...Object.values(MOCK_EXTRA_IDENTITIES).map((identity) => identity.sub),
     ];
     expect(new Set(subjects).size).toBe(subjects.length);
@@ -79,6 +80,6 @@ describe("the test double's administrators", () => {
       "__proto__",
       "constructor",
     ])
-      expect(await auth.verifyToken(token)).toBeNull();
+      expect(await auth.verifyToken(Secret.of(token))).toBeNull();
   });
 });

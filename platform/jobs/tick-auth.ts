@@ -17,11 +17,13 @@
  * @module platform/jobs
  */
 
+import type { Secret } from "@/platform/kernel/secret";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { NextResponse } from "next/server";
 import { logger } from "@/lib/logger";
 import { apiError } from "@/platform/errors";
-import { getCronSecret } from "@/platform/providers/environment-contract";
+import { getCronSecret } from "@/platform/providers/secrets";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** The shortest secret accepted (the environment contract's shape requires the same). */
 export const MIN_SECRET_LENGTH = 32;
@@ -29,20 +31,28 @@ export const MIN_SECRET_LENGTH = 32;
 const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
 
 /** Whether `header` is exactly `Bearer <secret>`. Constant time in the guess. */
-export function tickHeaderMatches(header: string, secret: string): boolean {
+export function tickHeaderMatches(header: string, secret: Secret): boolean {
   const m = /^Bearer (\S+)$/.exec(header);
   const presented = m ? m[1] : "";
   // Compared even when the header is malformed, so a malformed one takes as long as a wrong one.
-  const same = timingSafeEqual(digest(presented), digest(secret));
+  const compareDigests = () =>
+    timingSafeEqual(
+      digest(presented),
+      digest(revealSecret(secret, "cron.bearer.compare"))
+    );
+  const same = compareDigests();
   return m !== null && same;
 }
+
+/** Whether a configured CRON_SECRET is too short to be one (it is never shown, only measured). */
+const tooShort = (secret: string): boolean => secret.length < MIN_SECRET_LENGTH;
 
 /**
  * Verify the caller of an internal tick. Returns null when admitted, else the error response.
  */
 export function requireJobTick(request: { headers: Headers }): NextResponse | null {
   const secret = getCronSecret();
-  if (!secret || secret.length < MIN_SECRET_LENGTH) {
+  if (!secret || tooShort(revealSecret(secret, "cron.bearer.compare"))) {
     logger.error(
       "Job tick refused: CRON_SECRET is not set (or is shorter than 32 characters) — no job runs until it is",
       { route: "/api/internal/jobs/tick", status: 503 }

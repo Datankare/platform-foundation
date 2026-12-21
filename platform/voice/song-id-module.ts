@@ -125,7 +125,9 @@ export const SONG_ID_MODULE = definePlatformModule({
         const selection = (env.SONG_ID_PROVIDER ?? "").trim();
         const identifier =
           selection === "acrcloud" &&
-          [acr.host, acr.accessKey, acr.accessSecret].every((v) => v.trim() !== "");
+          acr.host.trim() !== "" &&
+          acr.accessKey !== undefined &&
+          acr.accessSecret !== undefined;
         if (identifier) return { available: true };
         // CF2-3: the mock identifier (SONG_ID_PROVIDER unset or "mock") under the harness only.
         const mock = selection === "" || selection === "mock";

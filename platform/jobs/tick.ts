@@ -19,6 +19,7 @@ import {
   type EnvSource,
 } from "@/platform/providers/environment-contract";
 import type { ResolvedJobDefinition } from "./types";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 /** How long one tick runs jobs: the tick function's limit (maxDuration 60 s) less time to answer. */
 export const TICK_BUDGET_MS = 45_000;
@@ -30,7 +31,7 @@ export const TICK_MAX_TIMEOUT_MS = TICK_BUDGET_MS - SETTLE_MARGIN_MS;
 /** Every kind whose attempt could never be claimed by a tick, as messages naming it. */
 export function jobsThatDoNotFitTick(
   defs: readonly ResolvedJobDefinition[],
-  env: EnvSource = process.env
+  env: EnvSource = deploymentSettings()
 ): string[] {
   const host = env.DEPLOYMENT_HOST?.trim() || "this host";
   return defs
@@ -58,7 +59,7 @@ export class JobTickFitError extends Error {
  */
 export function checkJobsFitTick(
   defs: readonly ResolvedJobDefinition[],
-  env: EnvSource = process.env
+  env: EnvSource = deploymentSettings()
 ): void {
   if (!isProductionContext(env) || allowsHarnessSwitches(env)) return;
   const problems = jobsThatDoNotFitTick(defs, env);

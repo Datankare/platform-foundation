@@ -20,6 +20,7 @@ import {
   type CognitoConfig,
 } from "@/platform/auth/cognito-provider";
 import { TEST_JWKS } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 const SUB = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 const BASE: CognitoConfig = {
@@ -32,8 +33,8 @@ const BASE: CognitoConfig = {
 const ADMIN: CognitoConfig = {
   ...BASE,
   adminCredentials: {
-    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+    secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
   },
 };
 

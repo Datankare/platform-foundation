@@ -15,6 +15,9 @@ import {
 } from "@/platform/auth/account-identity";
 import { syncEmailVerification } from "@/platform/auth/email-verification";
 import { TokenVerificationUnavailableError } from "@/platform/auth/token-verification";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "@/__tests__/helpers/reveal";
 
 jest.mock("@/lib/logger", () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
@@ -47,8 +50,10 @@ let sub = "";
 beforeAll(async () => {
   const mock = createMockAuthProvider();
   registerAuthProvider(mock);
-  token = (await mock.signIn("a@b.c", "x")).accessToken ?? "";
-  sub = (await mock.verifyToken(token))?.sub ?? "";
+  token =
+    revealMaybe((await mock.signIn("a@b.c", "x")).accessToken, "mock-provider.token") ??
+    "";
+  sub = (await mock.verifyToken(Secret.of(token)))?.sub ?? "";
 });
 beforeEach(() => {
   mockRecord.mockReset();
@@ -97,7 +102,7 @@ describe("requireActor resolves the identity's account", () => {
 
   it("a guest is not resolved: guests have no account", async () => {
     const { mintGuestToken } = await import("@/platform/auth/guest-token");
-    const { token: guest } = await mintGuestToken();
+    const guest = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const r = await requireActor(
       new NextRequest("http://localhost:3000/api/x", {
         headers: await sessionHeadersFor(guest),

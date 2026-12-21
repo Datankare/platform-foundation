@@ -67,6 +67,8 @@ import {
   type TestTenant,
 } from "../helpers/db";
 import { insertUser, seededRoleId } from "../helpers/db-admin";
+import { Secret } from "@/platform/kernel/secret";
+import { tokenText } from "@/__tests__/helpers/secret-match";
 
 type Row = Record<string, unknown>;
 
@@ -262,7 +264,7 @@ if (DB_ENABLED) {
     const base = createMockAuthProvider();
     const provider: AuthProvider = {
       ...base,
-      verifyToken: async (t: string) => tokens.get(t) ?? null,
+      verifyToken: async (t: Secret) => tokens.get(tokenText(t)) ?? null,
       assignTenant: async (u: string, t: string) => {
         tenantsAssigned.set(u, t);
         return { success: true };
@@ -415,11 +417,15 @@ dbDescribe("re-linking an account to its identity in a new pool (Postgres)", () 
     expect(id).not.toBe(g.sub);
     const token = signInAs(g.sub);
     await expect(
-      runWithTenant({ tenantId: b.id, mode: "shared" }, () => ensureIdentityTenant(token))
+      runWithTenant({ tenantId: b.id, mode: "shared" }, () =>
+        ensureIdentityTenant(Secret.of(token))
+      )
     ).resolves.toEqual({ ok: false, code: "tenant.mismatch" });
     expect(tenantsAssigned.get(g.sub)).toBeUndefined();
     await expect(
-      runWithTenant({ tenantId: a.id, mode: "shared" }, () => ensureIdentityTenant(token))
+      runWithTenant({ tenantId: a.id, mode: "shared" }, () =>
+        ensureIdentityTenant(Secret.of(token))
+      )
     ).resolves.toEqual({ ok: true });
     expect(tenantsAssigned.get(g.sub)).toBe(a.id);
   });

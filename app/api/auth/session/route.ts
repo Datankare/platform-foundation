@@ -31,6 +31,7 @@ import { STAFF_IDLE_WARNING_SECONDS } from "@/platform/auth/session-lifetimes";
 import { DEFAULT_RULES, enforceRateLimit } from "@/platform/rate-limit";
 import { tenantRoute } from "@/platform/tenancy/route";
 import type { ResponseSchema } from "@/platform/errors/response-schema";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /**
  * What the session read answers (TASK-215, A-13): who is signed in, the forgery-check token this
@@ -100,7 +101,8 @@ async function describe(request: NextRequest, touch: boolean): Promise<NextRespo
               emailVerified: actor.user.emailVerified,
               isGuest: false,
             },
-      csrfToken: session.csrfToken,
+      // TASK-241: the forgery token, revealed to this origin's page — its one delivery.
+      csrfToken: revealSecret(session.csrfToken, "session.csrf.body"),
       audience: session.audience,
       idleExpiresAt: session.idleAt,
       absoluteExpiresAt: session.absoluteAt,

@@ -40,7 +40,7 @@ jest.mock("@/lib/logger", () => ({
 
 import { Client, Pool } from "pg";
 import { withOwnerTx } from "@/platform/data";
-import { poolConfig, setDataPoolFactory } from "@/platform/data/pool";
+import { setDataPoolFactory } from "@/platform/data/pool";
 import { softDeleteUser } from "@/platform/auth/gdpr-deletion";
 import { recordDeletionRequest } from "@/platform/auth/deletion-request";
 import { PARENTAL_CONSENT_EXPIRY_ACTOR } from "@/platform/auth/coppa";
@@ -60,6 +60,7 @@ import {
   disconnectTestDatabase,
   dropTestTenants,
   type TestTenant,
+  testPoolConfig,
 } from "../helpers/db";
 
 const closed = async (id: string) =>
@@ -111,7 +112,7 @@ const queued = () => (made.owner?.waitingCount ?? 0) + (made.request?.waitingCou
 async function pools(max: number): Promise<void> {
   process.env.DATABASE_POOL_MAX = String(max);
   await setDataPoolFactory((role) => {
-    const pool = new Pool(poolConfig(role));
+    const pool = new Pool(testPoolConfig(role));
     made[role] = pool;
     return pool;
   });

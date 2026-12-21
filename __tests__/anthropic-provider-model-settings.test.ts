@@ -18,6 +18,7 @@ import {
   AIRefusalError,
 } from "@/platform/ai/provider";
 import type { AIRequest, AIStreamChunk } from "@/platform/ai/types";
+import { Secret } from "@/platform/kernel/secret";
 
 const originalFetch = global.fetch;
 let sentBodies: Record<string, unknown>[] = [];
@@ -76,14 +77,14 @@ describe("request settings per tier", () => {
   beforeEach(() => mockFetch(() => jsonResponse(REPLY)));
 
   it("standard tier: Sonnet 5.5, no temperature, thinking off", async () => {
-    await new AnthropicProvider("k").complete(request("standard"));
+    await new AnthropicProvider(Secret.of("k")).complete(request("standard"));
     expect(sentBodies[0].model).toBe("claude-sonnet-5-5");
     expect(sentBodies[0]).not.toHaveProperty("temperature");
     expect(sentBodies[0].thinking).toEqual({ type: "between_tools" });
   });
 
   it("fast tier: keeps temperature, sends no thinking", async () => {
-    await new AnthropicProvider("k").complete(request("fast"));
+    await new AnthropicProvider(Secret.of("k")).complete(request("fast"));
     expect(sentBodies[0].temperature).toBe(0.1);
     expect(sentBodies[0]).not.toHaveProperty("thinking");
   });
@@ -97,7 +98,9 @@ describe("request settings per tier", () => {
       ])
     );
     await drain(
-      new AnthropicProvider("k").stream(request("standard"), { temperature: 0.4 })
+      new AnthropicProvider(Secret.of("k")).stream(request("standard"), {
+        temperature: 0.4,
+      })
     );
     expect(sentBodies[0]).not.toHaveProperty("temperature");
     expect(sentBodies[0].thinking).toEqual({ type: "between_tools" });
@@ -114,7 +117,7 @@ describe("response handling", () => {
         content: [thinking, redacted, { type: "text", text: "answer" }],
       })
     );
-    const res = await new AnthropicProvider("k").complete(request("standard"));
+    const res = await new AnthropicProvider(Secret.of("k")).complete(request("standard"));
     expect(res.content).toEqual([
       { type: "thinking", raw: thinking },
       { type: "thinking", raw: redacted },
@@ -142,7 +145,7 @@ describe("response handling", () => {
           : REPLY
       )
     );
-    const provider = new AnthropicProvider("k");
+    const provider = new AnthropicProvider(Secret.of("k"));
     const first = await provider.complete(request("standard"));
     await provider.complete({
       ...request("standard"),
@@ -184,7 +187,7 @@ describe("response handling", () => {
     "refuses a thinking block carrying %s — nothing is sent",
     async (_what, role, raw) => {
       mockFetch(() => jsonResponse(REPLY));
-      const call = new AnthropicProvider("k").complete({
+      const call = new AnthropicProvider(Secret.of("k")).complete({
         ...request("standard"),
         messages: [
           { role: "user", content: "hi" },
@@ -210,7 +213,7 @@ describe("response handling", () => {
       ])
     );
     await drain(
-      new AnthropicProvider("k").stream({
+      new AnthropicProvider(Secret.of("k")).stream({
         ...request("standard"),
         messages: [
           { role: "user", content: "hi" },
@@ -237,7 +240,7 @@ describe("response handling", () => {
         },
       })
     );
-    const err = await new AnthropicProvider("k")
+    const err = await new AnthropicProvider(Secret.of("k"))
       .complete(request("standard"))
       .catch((e) => e);
     expect(err).toBeInstanceOf(AIRefusalError);
@@ -264,7 +267,7 @@ describe("response handling", () => {
       ])
     );
     const serr = await drain(
-      new AnthropicProvider("k").stream(request("standard"))
+      new AnthropicProvider(Secret.of("k")).stream(request("standard"))
     ).catch((e) => e);
     expect(serr).toBeInstanceOf(AIRefusalError);
     expect(serr.usage).toEqual({
@@ -277,7 +280,7 @@ describe("response handling", () => {
 
   it("complete() throws a permanent error on a refusal", async () => {
     mockFetch(() => jsonResponse({ ...REPLY, content: [], stop_reason: "refusal" }));
-    const call = new AnthropicProvider("k").complete(request("standard"));
+    const call = new AnthropicProvider(Secret.of("k")).complete(request("standard"));
     await expect(call).rejects.toBeInstanceOf(AIRefusalError);
     await expect(call).rejects.toBeInstanceOf(AIProviderError);
     await expect(call).rejects.toMatchObject({ kind: "permanent" });
@@ -300,7 +303,9 @@ describe("response handling", () => {
         { type: "message_stop" },
       ])
     );
-    const chunks = await drain(new AnthropicProvider("k").stream(request("standard")));
+    const chunks = await drain(
+      new AnthropicProvider(Secret.of("k")).stream(request("standard"))
+    );
     expect(chunks.filter((c) => !c.done).map((c) => c.text)).toEqual(["Hi"]);
   });
 
@@ -317,7 +322,7 @@ describe("response handling", () => {
       ])
     );
     await expect(
-      drain(new AnthropicProvider("k").stream(request("standard")))
+      drain(new AnthropicProvider(Secret.of("k")).stream(request("standard")))
     ).rejects.toBeInstanceOf(AIRefusalError);
   });
 });
@@ -331,7 +336,7 @@ describe("prompt caching (opt-in)", () => {
   beforeEach(() => mockFetch(() => jsonResponse(REPLY)));
 
   it("off by default: system and tools are sent exactly as before, with no cache marker", async () => {
-    await new AnthropicProvider("k").complete({
+    await new AnthropicProvider(Secret.of("k")).complete({
       ...request("standard"),
       system: "rules",
       tools: TOOLS,
@@ -349,14 +354,17 @@ describe("prompt caching (opt-in)", () => {
       ])
     );
     await drain(
-      new AnthropicProvider("k").stream({ ...request("standard"), system: "rules" })
+      new AnthropicProvider(Secret.of("k")).stream({
+        ...request("standard"),
+        system: "rules",
+      })
     );
     expect(sentBodies[0].system).toBe("rules");
     expect(JSON.stringify(sentBodies[0])).not.toContain("cache_control");
   });
 
   it("on: marks the end of the fixed prefix only — never system, the tools or the messages", async () => {
-    await new AnthropicProvider("k").complete({
+    await new AnthropicProvider(Secret.of("k")).complete({
       ...request("standard"),
       cacheablePrefix: "fixed rules",
       system: "per-request part",
@@ -375,7 +383,7 @@ describe("prompt caching (opt-in)", () => {
     // The admin command bar's shape: the system prompt is built per tenant and panel.
     const tenantSystem =
       "You are the admin assistant for tenant acme-corp (id 7f3c…). Users: 1,204.";
-    await new AnthropicProvider("k").complete({
+    await new AnthropicProvider(Secret.of("k")).complete({
       ...request("standard"),
       system: tenantSystem,
       tools: TOOLS,
@@ -387,7 +395,7 @@ describe("prompt caching (opt-in)", () => {
 
   it("…nor with a prefix: the tenant's part is sent after the breakpoint, uncached", async () => {
     const tenantSystem = "Tenant: acme-corp. Plan: enterprise.";
-    await new AnthropicProvider("k").complete({
+    await new AnthropicProvider(Secret.of("k")).complete({
       ...request("standard"),
       cacheablePrefix: "fixed rules",
       system: tenantSystem,
@@ -402,7 +410,7 @@ describe("prompt caching (opt-in)", () => {
   });
 
   it("without a system prompt or prefix: tools alone are never marked", async () => {
-    await new AnthropicProvider("k").complete({
+    await new AnthropicProvider(Secret.of("k")).complete({
       ...request("standard"),
       tools: TOOLS,
       promptCache: true,
@@ -411,7 +419,7 @@ describe("prompt caching (opt-in)", () => {
   });
 
   it("a prefix with the flag off is sent uncached", async () => {
-    await new AnthropicProvider("k").complete({
+    await new AnthropicProvider(Secret.of("k")).complete({
       ...request("standard"),
       cacheablePrefix: "fixed rules",
       system: "rest",
@@ -435,7 +443,7 @@ describe("prompt caching (opt-in)", () => {
         },
       })
     );
-    const res = await new AnthropicProvider("k").complete(request("standard"));
+    const res = await new AnthropicProvider(Secret.of("k")).complete(request("standard"));
     expect(res.usage).toMatchObject({ cacheReadTokens: 600, cacheWriteTokens: 0 });
   });
 });
@@ -458,7 +466,9 @@ describe("the stream's stop reason", () => {
     "the final chunk carries stop_reason %s",
     async (reason) => {
       mockFetch(() => sseResponse(events(reason)));
-      const chunks = await drain(new AnthropicProvider("k").stream(request("fast")));
+      const chunks = await drain(
+        new AnthropicProvider(Secret.of("k")).stream(request("fast"))
+      );
       const last = chunks[chunks.length - 1];
       expect(last.done).toBe(true);
       expect(last.stopReason).toBe(reason);
@@ -470,7 +480,9 @@ describe("the stream's stop reason", () => {
 
   it("[hostile] a message_delta with no or a non-string stop_reason leaves it unset", async () => {
     mockFetch(() => sseResponse(events()));
-    let chunks = await drain(new AnthropicProvider("k").stream(request("fast")));
+    let chunks = await drain(
+      new AnthropicProvider(Secret.of("k")).stream(request("fast"))
+    );
     expect(chunks[chunks.length - 1].stopReason).toBeUndefined();
     mockFetch(() =>
       sseResponse(
@@ -479,7 +491,7 @@ describe("the stream's stop reason", () => {
         )
       )
     );
-    chunks = await drain(new AnthropicProvider("k").stream(request("fast")));
+    chunks = await drain(new AnthropicProvider(Secret.of("k")).stream(request("fast")));
     expect(chunks[chunks.length - 1].stopReason).toBeUndefined();
   });
 });

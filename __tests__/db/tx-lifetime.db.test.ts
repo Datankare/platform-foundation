@@ -18,7 +18,6 @@ import {
   withTenantTx,
   type Tx,
 } from "@/platform/data";
-import { poolConfig } from "@/platform/data/pool";
 import { Pool } from "pg";
 import {
   connectTestDatabase,
@@ -27,6 +26,7 @@ import {
   disconnectTestDatabase,
   dropTestTenants,
   type TestTenant,
+  testPoolConfig,
 } from "../helpers/db";
 
 let a: TestTenant;
@@ -53,7 +53,7 @@ dbDescribe("a transaction's lifetime on a pool of one connection", () => {
     ub = await b.user();
     // One connection per role: what A's transaction used is what B's gets.
     process.env.DATABASE_POOL_MAX = "1";
-    await setDataPoolFactory((role) => new Pool(poolConfig(role)));
+    await setDataPoolFactory((role) => new Pool(testPoolConfig(role)));
   });
 
   afterAll(async () => {

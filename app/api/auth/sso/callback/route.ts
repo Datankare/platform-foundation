@@ -103,9 +103,8 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
         attempt.provider,
         code,
         ssoRedirectUri(request.nextUrl.origin),
-        {
-          codeVerifier: attempt.verifier,
-        }
+        // TASK-241: a Secret across the seam, revealed only into the provider's code exchange.
+        { codeVerifier: attempt.verifier }
       ),
     { request, context: "SSO callback failed" }
   );

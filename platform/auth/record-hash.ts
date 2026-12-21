@@ -32,34 +32,36 @@
  * @module platform/auth
  */
 
+import { Secret } from "@/platform/kernel/secret";
 import { createHmac } from "node:crypto";
 import {
   TEST_DOUBLE_AUTH_PROVIDERS,
   getAuthProviderSetting,
-  getPreviousRecordHashKey,
-  getRecordHashKey,
   isProductionContext,
 } from "@/platform/providers/environment-contract";
+import { getPreviousRecordHashKey, getRecordHashKey } from "@/platform/providers/secrets";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** What a hash is for: mixed into the HMAC, so one use's hash never matches another's. */
 export type RecordHashPurpose = "screened-text" | "relink-subject";
 
-const DEVELOPMENT_KEY =
-  "platform-foundation development record-hash key (not for production)";
+const DEVELOPMENT_KEY = Secret.of(
+  "platform-foundation development record-hash key (not for production)"
+);
 
 /** The form every record hash has; anything else is not one (a legacy unkeyed hash). */
 export const RECORD_HASH = /^hmac-sha256:[0-9a-f]{16}:[0-9a-f]{64}$/;
 
 /** A key's id: derived from it (never the key), so a hash says which key of the ring made it. */
-export function recordKeyId(key: string): string {
-  return createHmac("sha256", key)
+export function recordKeyId(key: Secret): string {
+  return createHmac("sha256", revealSecret(key, "record-hash.hmac-key"))
     .update("record-hash key id")
     .digest("hex")
     .slice(0, 16);
 }
 
 /** The current key, or the development key outside a deployment. */
-function currentKey(): string {
+function currentKey(): Secret {
   const key = getRecordHashKey();
   if (
     !key &&
@@ -71,8 +73,12 @@ function currentKey(): string {
   return key ?? DEVELOPMENT_KEY;
 }
 
-function hashUnder(key: string, purpose: RecordHashPurpose, value: string): string {
-  const mac = createHmac("sha256", key).update(`${purpose}\u0000${value}`).digest("hex");
+function hashUnder(key: Secret, purpose: RecordHashPurpose, value: string): string {
+  const macUnderKey = () =>
+    createHmac("sha256", revealSecret(key, "record-hash.hmac-key"))
+      .update(`${purpose}\u0000${value}`)
+      .digest("hex");
+  const mac = macUnderKey();
   return `hmac-sha256:${recordKeyId(key)}:${mac}`;
 }
 
@@ -90,7 +96,7 @@ export function recordHashCandidates(
   value: string
 ): string[] {
   const keys = [currentKey(), getPreviousRecordHashKey()].filter(
-    (k): k is string => typeof k === "string" && k.length > 0
+    (k): k is Secret => k !== undefined
   );
   return [...new Set(keys.map((k) => hashUnder(k, purpose, value)))];
 }

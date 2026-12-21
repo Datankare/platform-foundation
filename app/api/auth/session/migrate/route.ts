@@ -78,7 +78,9 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
     success: true,
     userId: outcome.session.userId,
     accessToken: outcome.session.accessToken,
-    refreshToken: outcome.session.refreshToken,
+    // The one Cognito returned, else the cookie's own (TASK-241: both Secrets, revealed only into
+    // the vault's seal).
+    refreshToken: outcome.session.refreshToken ?? cookie.refreshToken,
     expiresIn: Math.max(0, outcome.session.expiresAt - Math.floor(Date.now() / 1000)),
   };
   // ADR-053 D2: the identity is still this tenant's, or gets no session here.

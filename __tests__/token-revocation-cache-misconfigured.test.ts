@@ -23,6 +23,7 @@ import {
   invalidatePermissions,
   publishInvalidation,
 } from "@/platform/auth/permissions-cache";
+import { Secret } from "@/platform/kernel/secret";
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -36,7 +37,7 @@ describe("revocations with a shared cache that cannot even be made", () => {
   });
 
   it("forgetTokenVerification resolves", async () => {
-    await expect(forgetTokenVerification("tok")).resolves.toBeUndefined();
+    await expect(forgetTokenVerification(Secret.of("tok"))).resolves.toBeUndefined();
   });
 
   it("invalidatePermissions (the re-link's invalidation) resolves, both publications logged", async () => {

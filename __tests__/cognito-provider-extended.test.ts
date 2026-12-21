@@ -12,6 +12,8 @@ import {
   getCognitoConfigFromEnv,
 } from "@/platform/auth/cognito-provider";
 import type { CognitoConfig } from "@/platform/auth/cognito-provider";
+import { Secret } from "@/platform/kernel/secret";
+import { secretWith } from "@/__tests__/helpers/secret-match";
 
 const TEST_CONFIG: CognitoConfig = {
   region: "us-east-1",
@@ -102,7 +104,7 @@ describe("CognitoAuthProvider — SSO", () => {
   it("uses the declared hosted domain and sends state and the PKCE challenge (TASK-101)", async () => {
     const provider = new CognitoAuthProvider(SSO_CONFIG);
     const result = await provider.initiateSso("google", "https://app.com/auth/callback", {
-      state: "st4te",
+      state: Secret.of("st4te"),
       codeChallenge: "ch4llenge",
     });
     const url = new URL(result.redirectUrl as string);
@@ -139,7 +141,7 @@ describe("CognitoAuthProvider — SSO", () => {
       "code-1",
       "https://app.com/auth/callback",
       {
-        codeVerifier: "v3rifier",
+        codeVerifier: Secret.of("v3rifier"),
       }
     );
     const [url, init] = mockFetch.mock.calls[0];
@@ -205,7 +207,7 @@ describe("CognitoAuthProvider — SSO", () => {
 
     expect(result.success).toBe(true);
     expect(result.userId).toBe("sso-user");
-    expect(result.accessToken).toBe(fakeJwt);
+    expect(result.accessToken).toEqual(secretWith(fakeJwt, "cognito.access-token"));
   });
 
   it("handleSsoCallback returns error on HTTP failure", async () => {
@@ -252,7 +254,7 @@ describe("CognitoAuthProvider — devices", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const devices = await provider.listDevices("token");
+    const devices = await provider.listDevices(Secret.of("token"));
 
     expect(devices).toHaveLength(1);
     expect(devices[0].deviceId).toBe("device-1");
@@ -263,7 +265,7 @@ describe("CognitoAuthProvider — devices", () => {
     mockFetch.mockResolvedValueOnce(cognitoOk({}));
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.forgetDevice("token", "device-1");
+    const result = await provider.forgetDevice(Secret.of("token"), "device-1");
 
     expect(result.success).toBe(true);
   });
@@ -274,7 +276,7 @@ describe("CognitoAuthProvider — devices", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.forgetDevice("token", "bad-device");
+    const result = await provider.forgetDevice(Secret.of("token"), "bad-device");
 
     expect(result.success).toBe(false);
   });
@@ -294,7 +296,7 @@ describe("CognitoAuthProvider — userInfo and deleteUser", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const info = await provider.getUserInfo("token");
+    const info = await provider.getUserInfo(Secret.of("token"));
 
     expect(info).not.toBeNull();
     // TASK-177: the subject is the sub, never the pool's username.
@@ -307,7 +309,7 @@ describe("CognitoAuthProvider — userInfo and deleteUser", () => {
     mockFetch.mockRejectedValueOnce(new Error("Network down"));
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const info = await provider.getUserInfo("bad-token");
+    const info = await provider.getUserInfo(Secret.of("bad-token"));
 
     expect(info).toBeNull();
   });
@@ -316,7 +318,7 @@ describe("CognitoAuthProvider — userInfo and deleteUser", () => {
     mockFetch.mockResolvedValueOnce(cognitoOk({}));
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.deleteUser("token");
+    const result = await provider.deleteUser(Secret.of("token"));
 
     expect(result.success).toBe(true);
   });
@@ -327,7 +329,7 @@ describe("CognitoAuthProvider — userInfo and deleteUser", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.deleteUser("expired-token");
+    const result = await provider.deleteUser(Secret.of("expired-token"));
 
     expect(result.success).toBe(false);
   });
@@ -366,7 +368,7 @@ describe("CognitoAuthProvider — password error paths", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.changePassword("token", "wrong", "new");
+    const result = await provider.changePassword(Secret.of("token"), "wrong", "new");
 
     expect(result.success).toBe(false);
   });
@@ -379,7 +381,7 @@ describe("CognitoAuthProvider — MFA error paths", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.setupMfa("bad-token");
+    const result = await provider.setupMfa(Secret.of("bad-token"));
 
     expect(result.success).toBe(false);
   });
@@ -390,7 +392,7 @@ describe("CognitoAuthProvider — MFA error paths", () => {
     );
 
     const provider = new CognitoAuthProvider(TEST_CONFIG);
-    const result = await provider.verifyMfaSetup("token", "000000");
+    const result = await provider.verifyMfaSetup(Secret.of("token"), "000000");
 
     expect(result.success).toBe(false);
   });

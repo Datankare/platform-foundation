@@ -32,6 +32,7 @@ import { avatarUrlRefusal } from "@/platform/auth/profile-screening";
 import { addressBucket } from "@/platform/rate-limit/client-ip";
 import { isValidSchema } from "@/platform/agents/schema";
 import type { EnhancedConfigEntry } from "@/platform/admin/types";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 jest.mock("@/lib/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -208,7 +209,9 @@ describe("validators never throw, and accept only what callers rely on", () => {
         (v) => {
           const r = readLegacyRefreshCookie(v);
           return (
-            r === null || (/^[\w-]{1,128}$/.test(r.userId) && r.refreshToken.length > 0)
+            r === null ||
+            (/^[\w-]{1,128}$/.test(r.userId) &&
+              revealSecret(r.refreshToken, "session-vault.seal").length > 0)
           );
         }
       )

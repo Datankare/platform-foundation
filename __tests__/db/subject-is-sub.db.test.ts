@@ -61,6 +61,7 @@ import {
 } from "../helpers/db";
 import { seededRoleId } from "../helpers/db-admin";
 import { TEST_JWKS, signJwt } from "../helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 const POOL_ID = "us-east-1_SubPool01";
 const CLIENT_ID = "test-client-id";
@@ -215,7 +216,7 @@ const httpRequest = async (path: string, token: string) =>
     headers: {
       ...(await sessionHeadersFor(token, {
         tenantId: process.env.TENANT_ID,
-        subject: tokenSubject(token) ?? undefined,
+        subject: tokenSubject(Secret.of(token)) ?? undefined,
       })),
       "x-forwarded-for": "203.0.113.77",
     },
@@ -308,8 +309,8 @@ beforeEach(async () => {
     timeoutMs: 5000,
     jwks: TEST_JWKS,
     adminCredentials: {
-      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+      secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
     },
   });
   registerAuthProvider(provider);
@@ -335,10 +336,10 @@ dbDescribe("TASK-177: the subject is the sub — native and federated users alik
       const u = make(pool, address("first"));
       const token = tokenFor(u);
 
-      const payload = await provider.verifyToken(token);
+      const payload = await provider.verifyToken(Secret.of(token));
       expect(payload).toMatchObject({ sub: u.sub, email: u.email, emailVerified: true });
       expect(payload!.sub).toMatch(/^[0-9a-f-]{36}$/);
-      expect(tokenSubject(token)).toBe(u.sub);
+      expect(tokenSubject(Secret.of(token))).toBe(u.sub);
 
       // The account guard provisions on first use — a UUID subject, so a Google user too.
       const first = await reach(t, token);
@@ -391,7 +392,7 @@ dbDescribe("TASK-177: the subject is the sub — native and federated users alik
       const token = tokenFor(u);
       await expect(
         runWithTenant({ tenantId: t.id, mode: "shared" }, () =>
-          ensureIdentityTenant(token)
+          ensureIdentityTenant(Secret.of(token))
         )
       ).resolves.toEqual({ ok: true });
       // Addressed as Cognito requires: a federated user's sub would name nobody.
@@ -402,7 +403,7 @@ dbDescribe("TASK-177: the subject is the sub — native and federated users alik
       ]);
       expect(u.tenantId).toBe(t.id);
       await expect(provider.getUserTenant(u.sub)).resolves.toBe(t.id);
-      expect(await provider.verifyToken(tokenFor(u))).toMatchObject({
+      expect(await provider.verifyToken(Secret.of(tokenFor(u)))).toMatchObject({
         sub: u.sub,
         tenantId: t.id,
       });
@@ -410,7 +411,7 @@ dbDescribe("TASK-177: the subject is the sub — native and federated users alik
       const other = await createTestTenant();
       await expect(
         runWithTenant({ tenantId: other.id, mode: "shared" }, () =>
-          ensureIdentityTenant(tokenFor(u))
+          ensureIdentityTenant(Secret.of(tokenFor(u)))
         )
       ).resolves.toEqual({ ok: false, code: "tenant.mismatch" });
     }
@@ -425,8 +426,8 @@ dbDescribe("TASK-177: the subject is the sub — native and federated users alik
       timeoutMs: 5000,
       jwks: TEST_JWKS,
       adminCredentials: {
-        accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-        secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+        secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
       },
     });
     const tenant = randomUUID();
@@ -435,7 +436,7 @@ dbDescribe("TASK-177: the subject is the sub — native and federated users alik
       success: false,
     });
     // Seen (a signed token names its username): addressed by it, and assigned.
-    await fresh.verifyToken(tokenFor(g));
+    await fresh.verifyToken(Secret.of(tokenFor(g)));
     await expect(fresh.assignTenant(g.sub, tenant)).resolves.toEqual({ success: true });
     expect(g.tenantId).toBe(tenant);
     // The refused assignment by sub; the verification's own read (AdminGetUser, ADR-057 D7) and

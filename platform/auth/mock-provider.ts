@@ -10,6 +10,7 @@
  *   const result = await auth.signIn("test@example.com", "password");
  */
 
+import { Secret, isSecret } from "@/platform/kernel/secret";
 import type { ErrorCode } from "@/platform/errors/registry";
 import type { AuthProvider } from "@/platform/auth/provider";
 import type {
@@ -32,6 +33,7 @@ import type {
   TokenPayload,
 } from "@/platform/auth/types";
 import { sameId } from "@/platform/auth/same-id";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const MOCK_USER_ID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
 const MOCK_EMAIL = "test@example.com";
@@ -93,20 +95,30 @@ const extraIdentityByEmail = (email: string) =>
 const extraIdentityBySub = (sub: string) =>
   Object.entries(MOCK_EXTRA_IDENTITIES).find(([, identity]) => sameId(identity.sub, sub));
 
+/**
+ * The test double's reading of a token it issued: `read` is handed the value, to compare it with
+ * the double's own (TASK-241: every token across the seam is a Secret); anything that is not a
+ * Secret is read as "".
+ */
+function readMockToken<T>(token: unknown, read: (text: string) => T): T {
+  return read(isSecret(token) ? revealSecret(token, "mock-provider.token") : "");
+}
+
 /** The test double's renewal: its own refresh tokens, for its own users; anything else refused. */
 async function mockRenewal(
-  refreshToken: AuthToken,
+  refreshToken: Secret,
   subject: string
 ): Promise<RenewalOutcome> {
-  if (!refreshToken.startsWith(MOCK_REFRESH_TOKEN)) return { kind: "refused" };
+  if (!readMockToken(refreshToken, (t) => t.startsWith(MOCK_REFRESH_TOKEN)))
+    return { kind: "refused" };
   const extra = extraIdentityBySub(subject);
   if (!extra && !sameId(subject, MOCK_USER_ID)) return { kind: "refused" };
   return {
     kind: "renewed",
     session: {
       userId: subject,
-      accessToken: extra ? extra[0] : MOCK_ACCESS_TOKEN,
-      refreshToken,
+      accessToken: Secret.of(extra ? extra[0] : MOCK_ACCESS_TOKEN),
+      // As Cognito without refresh-token rotation: none returned, the caller keeps its own.
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
   };
@@ -115,6 +127,43 @@ async function mockRenewal(
 export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthProvider {
   // ADR-053 D2: the tenant each user is assigned, as a provider attribute would hold it.
   const tenants = new Map<string, string>();
+  /** The payload of the double's own token text; null for anything else. */
+  function mockPayload(text: string): TokenPayload | null {
+    const extra = Object.prototype.hasOwnProperty.call(MOCK_EXTRA_IDENTITIES, text)
+      ? MOCK_EXTRA_IDENTITIES[text]
+      : undefined;
+    if (extra) {
+      return {
+        sub: extra.sub,
+        email: extra.email,
+        emailVerified: true,
+        identityProviders: [],
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        sessionId: `${MOCK_SESSION_ID}:${extra.sub}`,
+        mfaEnabled: true,
+        ...(tenants.has(extra.sub) ? { tenantId: tenants.get(extra.sub) } : {}),
+      };
+    }
+    if (text === MOCK_ACCESS_TOKEN) {
+      return {
+        sub: MOCK_USER_ID,
+        email: MOCK_EMAIL,
+        emailVerified: true,
+        // Verified by the (mock) pool itself: a native user (review 16 L8).
+        identityProviders: [],
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        // One sign-in session for the one mock token (TokenPayload.sessionId).
+        sessionId: MOCK_SESSION_ID,
+        // The mock user signs in with a second factor (audit A-9: staff must).
+        mfaEnabled: true,
+        ...(tenants.has(MOCK_USER_ID) ? { tenantId: tenants.get(MOCK_USER_ID) } : {}),
+      };
+    }
+    return null;
+  }
+
   const base: AuthProvider = {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     async signUp(email: string): Promise<AuthResult> {
@@ -153,10 +202,10 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
       return {
         success: true,
         userId: extra ? extra[1].sub : MOCK_USER_ID,
-        accessToken: extra ? extra[0] : MOCK_ACCESS_TOKEN,
-        refreshToken: extra
-          ? `${MOCK_REFRESH_TOKEN}:${extra[1].sub}`
-          : MOCK_REFRESH_TOKEN,
+        accessToken: Secret.of(extra ? extra[0] : MOCK_ACCESS_TOKEN),
+        refreshToken: Secret.of(
+          extra ? `${MOCK_REFRESH_TOKEN}:${extra[1].sub}` : MOCK_REFRESH_TOKEN
+        ),
         expiresIn: 3600,
       };
     },
@@ -170,49 +219,14 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
     },
 
     async verifyToken(accessToken: AuthToken): Promise<TokenPayload | null> {
-      const extra = Object.prototype.hasOwnProperty.call(
-        MOCK_EXTRA_IDENTITIES,
-        accessToken
-      )
-        ? MOCK_EXTRA_IDENTITIES[accessToken]
-        : undefined;
-      if (extra) {
-        return {
-          sub: extra.sub,
-          email: extra.email,
-          emailVerified: true,
-          identityProviders: [],
-          iat: Math.floor(Date.now() / 1000),
-          exp: Math.floor(Date.now() / 1000) + 3600,
-          sessionId: `${MOCK_SESSION_ID}:${extra.sub}`,
-          mfaEnabled: true,
-          ...(tenants.has(extra.sub) ? { tenantId: tenants.get(extra.sub) } : {}),
-        };
-      }
-      if (accessToken === MOCK_ACCESS_TOKEN) {
-        return {
-          sub: MOCK_USER_ID,
-          email: MOCK_EMAIL,
-          emailVerified: true,
-          // Verified by the (mock) pool itself: a native user (review 16 L8).
-          identityProviders: [],
-          iat: Math.floor(Date.now() / 1000),
-          exp: Math.floor(Date.now() / 1000) + 3600,
-          // One sign-in session for the one mock token (TokenPayload.sessionId).
-          sessionId: MOCK_SESSION_ID,
-          // The mock user signs in with a second factor (audit A-9: staff must).
-          mfaEnabled: true,
-          ...(tenants.has(MOCK_USER_ID) ? { tenantId: tenants.get(MOCK_USER_ID) } : {}),
-        };
-      }
-      return null;
+      return readMockToken(accessToken, mockPayload);
     },
 
     async refreshToken(): Promise<AuthSession | null> {
       return {
         userId: MOCK_USER_ID,
-        accessToken: "mock-refreshed-token",
-        refreshToken: MOCK_REFRESH_TOKEN,
+        accessToken: Secret.of("mock-refreshed-token"),
+        refreshToken: Secret.of(MOCK_REFRESH_TOKEN),
         expiresAt: Math.floor(Date.now() / 1000) + 3600,
       };
     },
@@ -252,8 +266,8 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
     async setupMfa(): Promise<MfaSetupResult> {
       return {
         success: true,
-        secretCode: "MOCK-TOTP-SECRET",
-        qrCodeUri: "otpauth://totp/Playform:test@example.com?secret=MOCK",
+        secretCode: Secret.of("MOCK-TOTP-SECRET"),
+        qrCodeUri: Secret.of("otpauth://totp/Playform:test@example.com?secret=MOCK"),
       };
     },
 
@@ -262,8 +276,8 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
         success: true,
         session: {
           userId: MOCK_USER_ID,
-          accessToken: MOCK_ACCESS_TOKEN,
-          refreshToken: MOCK_REFRESH_TOKEN,
+          accessToken: Secret.of(MOCK_ACCESS_TOKEN),
+          refreshToken: Secret.of(MOCK_REFRESH_TOKEN),
           expiresAt: Math.floor(Date.now() / 1000) + 3600,
         },
       };
@@ -284,8 +298,8 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
       return {
         success: true,
         userId: MOCK_USER_ID,
-        accessToken: MOCK_ACCESS_TOKEN,
-        refreshToken: MOCK_REFRESH_TOKEN,
+        accessToken: Secret.of(MOCK_ACCESS_TOKEN),
+        refreshToken: Secret.of(MOCK_REFRESH_TOKEN),
         expiresIn: 3600,
       };
     },
@@ -305,8 +319,8 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
       return {
         success: true,
         userId: MOCK_USER_ID,
-        accessToken: MOCK_ACCESS_TOKEN,
-        refreshToken: MOCK_REFRESH_TOKEN,
+        accessToken: Secret.of(MOCK_ACCESS_TOKEN),
+        refreshToken: Secret.of(MOCK_REFRESH_TOKEN),
         expiresIn: 3600,
       };
     },
@@ -363,8 +377,8 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
       return {
         success: true,
         userId: MOCK_USER_ID,
-        accessToken: MOCK_ACCESS_TOKEN,
-        refreshToken: MOCK_REFRESH_TOKEN,
+        accessToken: Secret.of(MOCK_ACCESS_TOKEN),
+        refreshToken: Secret.of(MOCK_REFRESH_TOKEN),
         expiresIn: 3600,
       };
     },
@@ -373,7 +387,7 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
       return {
         success: true,
         guestId: MOCK_GUEST_ID,
-        token: "mock-guest-token",
+        token: Secret.of("mock-guest-token"),
         expiresAt: Math.floor(Date.now() / 1000) + 86400,
       };
     },
@@ -381,7 +395,7 @@ export function createMockAuthProvider(overrides?: Partial<AuthProvider>): AuthP
     async verifyGuestToken(
       token: AuthToken
     ): Promise<{ valid: boolean; guestId?: string }> {
-      if (token === "mock-guest-token") {
+      if (readMockToken(token, (t) => t === "mock-guest-token")) {
         return { valid: true, guestId: MOCK_GUEST_ID };
       }
       return { valid: false };

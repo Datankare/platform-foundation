@@ -46,6 +46,11 @@
  */
 
 import type { Tx } from "@/platform/data";
+import {
+  AUTH_SESSIONS_ERASURE,
+  AUTH_SESSIONS_TABLE,
+} from "@/platform/data/auth-sessions";
+import { SECRET_COLUMNS } from "@/platform/data/secret-columns";
 import { AUDIT_TEXT_KEYS } from "@/platform/auth/audit-details";
 import { PURGE_REASONS } from "@/platform/gdpr/types";
 import { NOTE_ERASED, NOTE_ONLY } from "@/platform/errors/recorded-text";
@@ -550,15 +555,11 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
   // or its id for an account that has none) ────────────────────────────────────────────────
   {
     name: "signInSessions",
-    table: "auth_sessions",
+    table: AUTH_SESSIONS_TABLE,
     action: "delete",
-    columns: ["auth_sessions.subject"],
-    count:
-      "select count(*)::int as n from auth_sessions where (lower(subject) = lower($1::text) or subject in (select cognito_sub from users where id = $1::uuid and cognito_sub is not null))",
-    erase:
-      "delete from auth_sessions where (lower(subject) = lower($1::text) or subject in (select cognito_sub from users where id = $1::uuid and cognito_sub is not null))",
-    exportSql:
-      "select to_jsonb(t) - '_k' as r, t._k::text as k from (select method, created_at, last_seen_at, revoked_at, revoked_reason, ctid as _k from auth_sessions where (lower(subject) = lower($1::text) or subject in (select cognito_sub from users where id = $1::uuid and cognito_sub is not null)) and ctid > $3::tid order by ctid limit $2::int) t",
+    columns: [`${AUTH_SESSIONS_TABLE}.subject`],
+    // The SQL is platform/data's: the one file that names this table (TASK-241 rounds 3 and 4).
+    ...AUTH_SESSIONS_ERASURE,
   },
   // ── App sessions (ADR-049: a session's participants are named in its meta) ──────────────
   {
@@ -1107,15 +1108,17 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
   "effect_ledger.request": "the receipt of an external call, keyed by its operation",
   "effect_ledger.status": "the receipt of an external call, keyed by its operation",
   "guest_usage.guest_id": "a guest id, which is not an account",
-  "auth_sessions.id_hash":
+  [`${AUTH_SESSIONS_TABLE}.id_hash`]:
     "the SHA-256 of a random session id (ADR-057); names no one, and the row goes with its subject",
-  "auth_sessions.kind": "user or guest (ADR-057)",
-  "auth_sessions.method": "how the session was obtained: a fixed code (ADR-057)",
-  "auth_sessions.csrf_token":
+  [`${AUTH_SESSIONS_TABLE}.kind`]: "user or guest (ADR-057)",
+  [`${AUTH_SESSIONS_TABLE}.method`]:
+    "how the session was obtained: a fixed code (ADR-057)",
+  [`${AUTH_SESSIONS_TABLE}.csrf_token`]:
     "a random forgery token (ADR-057); names no one, and the row goes with its subject",
-  "auth_sessions.sealed_tokens":
+  [`${AUTH_SESSIONS_TABLE}.sealed_tokens`]:
     "the provider's tokens, encrypted by the application (ADR-057); unreadable here, and the row goes with its subject",
-  "auth_sessions.revoked_reason": "why the session ended: a fixed code (ADR-057)",
+  [`${AUTH_SESSIONS_TABLE}.revoked_reason`]:
+    "why the session ended: a fixed code (ADR-057)",
   "job_schedule_outcomes.kind": "job scheduling",
   "job_schedule_outcomes.last_error": "job scheduling",
   "job_schedule_outcomes.status": "job scheduling",
@@ -1252,8 +1255,28 @@ const tenantCols = (
   exported: boolean,
   why: string,
   columns: readonly string[]
-): Record<string, TenantExportColumn> =>
-  Object.fromEntries(columns.map((c) => [`${table}.${c}`, { exported, why }]));
+): Record<string, TenantExportColumn> => {
+  const keys = columns.map((c) => `${table}.${c}`);
+  if (exported) refuseSecretColumns(keys);
+  return Object.fromEntries(keys.map((k) => [k, { exported, why }]));
+};
+
+/**
+ * Throws when any of `keys` ("<table>.<column>") is a secret column (SECRET_COLUMNS, by its name,
+ * in any table): by construction, no export gives one, whatever a register says (TASK-241 round 4,
+ * R3-L2). The tenant export reads named columns of any tenant table through tenant_export_rows
+ * (migration 071), whose SQL names no table; this is what keeps auth_sessions' secret columns out.
+ */
+export function refuseSecretColumns(keys: readonly string[]): void {
+  const secret = keys.filter((k) =>
+    Object.hasOwn(SECRET_COLUMNS, k.slice(k.indexOf(".") + 1).toLowerCase())
+  );
+  if (secret.length > 0) {
+    throw new Error(
+      `an export never gives a secret column (SECRET_COLUMNS): ${secret.join(", ")}`
+    );
+  }
+}
 
 /** Why the tenant key itself is never in the file: its first line names the tenant. */
 const TENANT_KEY =
@@ -1361,7 +1384,7 @@ export const TENANT_EXPORT_COLUMNS: Readonly<Record<string, TenantExportColumn>>
   // token — kept from minutes to days and revoked on sign-out; an export would carry a credential
   // out of the deployment. Who signed in, and when, is the audit log's (exported above).
   ...tenantCols(
-    "auth_sessions",
+    AUTH_SESSIONS_TABLE,
     false,
     "a sign-in session: a credential (its id's hash, the provider's sealed tokens, the forgery-check token), short-lived and revocable; sign-ins are the audit log's",
     [
@@ -1818,10 +1841,12 @@ export function tenantExportColumns(
   );
   const app = Object.entries(appColumns).filter(([k]) => k.startsWith(prefix));
   if (platform.length === 0 && app.length === 0) return undefined;
-  return [
-    ...platform.filter(([, v]) => v.exported).map(([k]) => k.slice(prefix.length)),
-    ...app.filter(([, v]) => /^exported:/.test(v)).map(([k]) => k.slice(prefix.length)),
+  const given = [
+    ...platform.filter(([, v]) => v.exported).map(([k]) => k),
+    ...app.filter(([, v]) => /^exported:/.test(v)).map(([k]) => k),
   ];
+  refuseSecretColumns(given);
+  return given.map((k) => k.slice(prefix.length));
 }
 
 /**

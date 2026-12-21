@@ -26,6 +26,10 @@ import {
 import type { HealthProbe } from "@/platform/observability/types";
 import { MODEL_REGISTRY, type ModelConfig } from "./types";
 import { anthropicFailureReason } from "./provider";
+import type { Secret } from "@/platform/kernel/secret";
+import { ANTHROPIC_KEY_LABEL, getAnthropicApiKey } from "@/platform/providers/secrets";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 export const AI_PROVIDER_PROBE = "ai-provider";
 /** At most one probe call per model per 15 minutes per instance. */
@@ -43,7 +47,7 @@ export function aiProbeRequest(config: ModelConfig): Record<string, unknown> {
 }
 
 /** One call per distinct model the registry routes to (the first tier that names it). */
-function modelCalls(apiKey: string, baseUrl: string): PaidApiCall[] {
+function modelCalls(apiKey: Secret, baseUrl: string): PaidApiCall[] {
   const seen = new Set<string>();
   const calls: PaidApiCall[] = [];
   for (const [tier, config] of Object.entries(MODEL_REGISTRY) as [
@@ -62,7 +66,7 @@ function modelCalls(apiKey: string, baseUrl: string): PaidApiCall[] {
           maxRetries: 0,
           headers: {
             "Content-Type": "application/json",
-            "x-api-key": apiKey,
+            "x-api-key": revealSecret(apiKey, "anthropic.readiness.x-api-key"),
             "anthropic-version": "2023-06-01",
           },
           body: JSON.stringify(aiProbeRequest(config)),
@@ -78,7 +82,7 @@ function modelCalls(apiKey: string, baseUrl: string): PaidApiCall[] {
  * (AI_PROVIDER unset or "anthropic"); without a key it is unhealthy — every AI call would fail.
  */
 export function createAIProviderReadinessProbe(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings(),
   options: { readonly baseUrl?: string; readonly ttlMs?: number } = {}
 ): HealthProbe {
   const probe = new PaidApiProbe({
@@ -86,11 +90,11 @@ export function createAIProviderReadinessProbe(
     calls: () => {
       const selected = (env.AI_PROVIDER ?? "anthropic") === "anthropic";
       if (!selected) return null;
-      const key = env.ANTHROPIC_API_KEY ?? "";
+      const key = getAnthropicApiKey(env);
       if (!key) {
         return [
           {
-            label: "ANTHROPIC_API_KEY",
+            label: ANTHROPIC_KEY_LABEL,
             call: async () => new Response(null, { status: 401 }),
           },
         ];

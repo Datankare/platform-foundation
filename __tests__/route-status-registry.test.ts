@@ -22,6 +22,8 @@ import { productionSources, read } from "./helpers/route-policy";
 
 /** `<file> status=<expression>` → why the status is not the registry's. */
 const BY_DESIGN: Readonly<Record<string, string>> = {
+  "app/api/e2e-secret-plant/[path]/route.plant.ts status=404":
+    "TASK-241's test-only self-plant, compiled only in a build made with E2E_SECRET_PLANT=1: outside a local or CI run, and for a path it does not plant, it answers as a route that does not exist (no code, no body).",
   "platform/errors/response-schema.ts status=response.status":
     "Re-issues a route's own answer with its undeclared fields removed (TASK-215, audit A-13): the status is the answer's own, which the route built — and this guard checked — where it built it.",
   "app/api/health/route.ts status=503":

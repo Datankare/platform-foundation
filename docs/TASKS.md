@@ -7,6 +7,200 @@ Security-specific items live in SECURITY_DEBT.md.
 
 ## Open Items
 
+### TASK-241 — No secret reaches a browser, by construction (ADR-063)
+
+| Field        | Detail                                                                                  |
+| ------------ | --------------------------------------------------------------------------------------- |
+| **ID**       | TASK-241                                                                                |
+| **Type**     | Security architecture (a kernel type, a server-only reader, a boot-time scrub; ADR-063) |
+| **Severity** | High (a secret copied into any response would reach every browser that asks)            |
+| **Phase**    | Phase 5                                                                                 |
+| **Target**   | v6.0.0 (RC)                                                                             |
+| **Status**   | Built (batch 56g v2, C1 to C6; C7 is Playform's own)                                    |
+| **Logged**   | 2026-12-20 (56g v2's design: prevent by construction, replacing 56g R3's crawl plan)    |
+
+A secret reaches a browser only when its value is copied into something a browser receives. This
+task closes every way of copying it: one register (`secret: true` in the environment contract), one
+server-only reader (`platform/providers/secrets.ts`), the environment emptied of every secret at
+boot (`initProviders`), an opaque `Secret` (`platform/kernel/secret.ts`) whose every conversion
+gives `[redacted]`, a named unwrap `revealSecret(secret, site)` from a closed union listed in
+`docs/secret-uses.md`, and every value minted at run time (session, CSRF, SSO state and verifier,
+guest token, TOTP secret, record-hash key) a `Secret` from mint, with the two secret columns of
+`auth_sessions` wrapped on read in `platform/data`.
+
+Round 2 (the same task, one commit): every token the `AuthProvider` seam passes is a `Secret` too
+(`AuthToken = Secret`: Cognito's access, refresh and id tokens, the vault's opened and sealed
+tokens, `verifyToken`'s argument, the guest token, the SSO state and PKCE verifier), unwrapped only
+at named sites; and the self-plant page is a `HARNESS_ENTRIES` entry, so `client-plain.ts` stays a
+consumer entry Playform's CI proves its own home page reaches.
+
+Round 3 (the same task, one commit; 56g v2 REVIEW.md findings M1 to N2): `Secret` has no `reveal`
+member — the value comes out only through `revealSecret(secret, site)`, exported by
+`platform/kernel/secret-reveal.ts` alone, which only the files the use-site register names may load
+(static `import`, `export … from`, `import()`, `require()`; any other mention of the module in app
+code fails), each copy of the class registering its own reader of the private field in a
+process-wide list; a reveal is never stored in a local (M1, N1). `process.env` is read only by a
+static, non-secret name or a literal key outside the register and the reader; every whole-env use
+goes through `deploymentSettings()`, a read-only view without the secret names (M3). The scans'
+roots come from the tree and tsconfig, not a hand list, and each refuses an empty scan or one
+without `proxy.ts` and `instrumentation.ts` (L1, M2). `auth_sessions` is named in SQL only by
+`platform/data/auth-sessions.ts` (L3). The self-plant covers `generateMetadata`, the not-found page
+and an administrator (L4). The guards and modules are mutated by `stryker.secrets.config.mjs` (≥
+90%, M2).
+
+Round 4 (the same task, one commit; REVIEW-R3 R3-L1, R3-L2, R3-N1, R3-N2): the one-reader rule is
+closed — `process` only as `process.env.NAME` or `process.<member>` (not `env`) or under `typeof`;
+any property named `process`, the text `"process"`, the global object as a value, `eval` and
+`Function` are refused, every test through casts, parentheses, `!` and `satisfies`; the process-wide
+slots go through `globalSlot` (`platform/kernel/identity.ts`), the one listed holder; ESLint's
+`no-eval`, `no-new-func` and `no-implied-eval` are on. The name `auth_sessions`, in any case, in any
+text of the app's code, is written only by `platform/data/auth-sessions.ts` (`AUTH_SESSIONS_TABLE`
+for the registers), and no export gives a column of `SECRET_COLUMNS` (`refuseSecretColumns`, by
+construction). A reveal's enclosing call's result is never stored (`isStored`): 45 sites moved into
+a local arrow or a helper that returns it.
+
+**Design check**
+
+- **Reach:** `platform/kernel/secret.ts`, `app-secret-sites.ts`, `platform/providers/secrets.ts`,
+  `app-environment-contract.ts`, `platform/data/secret-columns.ts` (new); the environment contract
+  (`secret: true` on 28 settings, 8 new declarations), `initProviders` and the readiness probes;
+  every read and outbound use of a secret (about 40 files under `platform/ai`, `auth`, `cache`,
+  `data`, `observability`, `rate-limit`, `translation`, `voice`, `jobs`, `tenancy`, `shared/config`,
+  `lib/logger.ts`, `instrumentation.ts`, five `app/api/auth` routes); `scripts/ts-paths-hook.mjs`
+  and `run-ts.mjs` (`server-only` mapped to an empty module); the canary's read forms and its scan
+  of `public/`; the test-only self-plant route and page (`*.plant.ts[x]`, compiled only with
+  `E2E_SECRET_PLANT=1`) and its e2e spec; ci.yml's build step; `.dockerignore` (the `*.plant.*`
+  files stay out of the image); the retention register (the plant's cookie); the reachable-modules,
+  route-status and docker-context guards (the `.plant` page extension); the DB tests' pool helper
+  (`testPoolConfig`: `poolConfig` no longer carries the URL); the credential and identity registers;
+  ADR-063, ENV_REFERENCE, RELEASE_NOTES, ASSURANCE, TAD, the READMEs, the consumer template's sync
+  excludes. Round 2: the `AuthProvider` seam (`platform/auth/types.ts`, `provider.ts`, the Cognito,
+  mock and browser providers), `session-vault.ts`, `session.ts`, `auth-response.ts`,
+  `jwt-verification.ts`, `token-verification.ts`, `guest-token.ts`, `sso.ts`,
+  `session-revocation.ts`, `tenancy/identity.ts`, six `app/api/auth` routes, the contract test of
+  token verification, `secret-uses.test.ts` (an app row replaces the platform's), and
+  `reachable-modules.test.ts` (`HARNESS_ENTRIES`; `client-plain.ts` a consumer entry again). Round
+  3: `platform/kernel/secret-reveal.ts` and `secret-sites.ts` (new), `secret.ts` (no `reveal`),
+  every reveal call (about 230 in the app and its tests, now `revealSecret`), nine files
+  restructured so no reveal sits in a local (`sso.ts`, `mfa-routes.ts`, `token-verification.ts`,
+  `cognito-provider.ts`, `guest-token.ts`, `tick-auth.ts`, `mock-provider.ts`, `session-vault.ts`,
+  `aws-sigv4.ts`); `deploymentSettings()` in the environment contract and the whole-env defaults of
+  15 files routed through it (readiness, features, jobs, observability, shutdown, registry, tenancy,
+  translation and voice); `platform/data/auth-sessions.ts` (new) with `session-store.ts`,
+  `retention.ts` and `user-data.ts` calling it; the scan helpers (`secret-scan.ts`,
+  `secret-uses.ts`, `plant-root.ts`) and their suites (`secret-one-reader`, `secret-uses`,
+  `secret-columns-sql`, the kernel's and the reader's); the self-plant's `not-found.plant.tsx`,
+  `metadata/` and `missing/` pages and its spec; `stryker.secrets.config.mjs` and `test:mutation`;
+  the identity register (the reader list's brand). Round 4: the two scan helpers and their suites,
+  `module-lint.test.ts`, `kernel-singleton.test.ts`, `audio-one-path-guard.test.ts` (G11's count),
+  `export-columns.db.test.ts`; `eslint.config.mjs`; `identity.ts` (`globalSlot`) and its eight
+  holders (`singleton.ts`, `secret-reveal.ts`, `audit-correlation.ts`, `tx.ts`,
+  `tenancy/context.ts`, `health.ts`, `guest-token.ts`, `session-vault.ts`), `browser-audio.ts`;
+  `auth-sessions.ts`, `secret-columns.ts`, `retention.ts`, `user-data.ts`; the 21 files whose
+  reveals' results were stored (Google, Anthropic, Upstash, Valkey, pg, Cognito, jose, the HMACs,
+  the session vault).
+- **Races:** the scrub runs once in `initProviders`, after the contract assert and before any
+  provider is built, in the one process every route copy shares; a read before it gets the store's
+  value, a direct read of `process.env` after it gets `undefined`. The store is a `getSingleton`, so
+  every module copy reads the same one.
+- **Dependencies down:** none new. A secret missing at boot fails the contract assert as before; a
+  bypass read after the scrub fails closed (the feature refuses), never returns a value.
+- **Erasure leftovers:** none. The store holds settings, not user data; minted secrets live as long
+  as the objects that hold them did before; `auth_sessions` rows are erased as before.
+- **Screens × responses:** no status, code or shape changes. The session cookie, CSRF body, SSO
+  cookie and redirect, and TOTP show-once answer the same values through their named reveals; a
+  `Secret` copied by mistake into JSON, a header, an error's params, SSE, a URL, a cookie or an RSC
+  prop arrives as `[redacted]` (the self-plant e2e spec), and `refusal-coverage` is unchanged.
+- **Journeys touched:** sign-in, sign-out, session renewal, SSO, MFA enrolment, guest sessions,
+  translation, speech, AI calls, the cache and rate limiter (Redis, Valkey), the jobs tick, Sentry
+  reporting: each now reads its secret through `secrets.ts` and reveals it by name, with no visible
+  change. Round 2: every request that verifies a session's token (all signed-in routes), sign-in and
+  its challenges, SSO, renewal, sign-out, the guest session: the token moves as a `Secret`, with no
+  visible change (the e2e journeys run through the mock provider's Secrets).
+- **Weakens a tenant's protection?** No. It removes the ways a secret could be copied into a
+  response; every check a request passes is unchanged.
+
+**Threat model**
+
+- **Boundary:** the server process and everything it sends to a browser: route answers (JSON,
+  errors, SSE, `new Response`), headers, cookies, redirects, RSC props, served build files, and the
+  logs an operator reads.
+- **Bypasses:** a direct `process.env` read of a secret after boot gets `undefined` (scrub, tested,
+  the readiness probe reports any name left); a literal read outside the readers fails the
+  one-reader guard; browser code importing the reader fails the build (`server-only`); a server
+  action fails the guard unless reviewed; a child process gets no secret in its environment; a
+  `Secret` passed to `String`, JSON, a template, `+`, `inspect`, `Headers`, `URLSearchParams` gives
+  `[redacted]`, and `structuredClone` throws.
+- **Forgeries:** an object shaped like a `Secret` has no private field and is refused by `isSecret`
+  and every reveal (tests); a `Proxy`, a clone, a subclass, a frozen copy are refused; a site name
+  outside the union does not compile (`@ts-expect-error` test). Code in a register file can call
+  `revealSecret` with a listed site; the actors who write code are the owner and his agents, and
+  every call site is listed in `docs/secret-uses.md`, checked equal to the union and the code.
+- **Legitimate flows:** every outbound use reveals inside its call (headers, HMACs, the pg
+  connection, ioredis, SigV4, jose, Sentry, Google, Anthropic, OpenAI, ACRCloud); the responses that
+  hand a minted secret over on purpose do it by name; scripts under plain Node load `secrets.ts`
+  through the mapped `server-only`.
+- **Provider tokens (round 2):** a token is wrapped the moment a provider reads it from its identity
+  provider's answer and is a `Secret` everywhere after: in the sign-in result, the vault (which
+  refuses a string or a forged object as a token), the verifier and its cache key, the guest
+  verifier (which refuses anything but a genuine Secret). A copy of one into a response, a log or an
+  error gives `[redacted]`. Stated exceptions: the MFA and new-password challenge sessions and the
+  SSO `code` stay strings (the browser holds each on purpose).
+- **Round 3 (who can reach the value):** only code in a file the register names can load
+  `secret-reveal.ts`; the check reads the four load forms and refuses any other mention of the
+  module (a string, a computed `require`, `globalThis` lookups of the reader list's key), and a
+  `Secret` has no member that returns its value, so a mistaken `x.reveal` does not compile and a
+  look-alike `reveal` is never called. The actors are unchanged: the owner and his agents write the
+  code, and the register they would have to edit is reviewed. A whole-env read (`{...process.env}`,
+  `Object.entries`, `Reflect`, an alias, `process` as a value, `globalThis.process`) outside the
+  register and the reader fails the one-reader guard (27 planted forms, the reviewer's 11 among
+  them); the deployment-settings view holds no secret name and refuses writes.
+- **Round 4 (the closed rule):** the same actors write ordinary code; every form REVIEW-R3 planted
+  (a cast or alias of the global object, `Reflect.get(globalThis, "process")`, a spread of the
+  global object, `eval`, `new Function`, a comma-joined FROM, a comment or a template before the
+  table, the export function that takes the table as a parameter, `String(revealSecret(…))` held) is
+  refused. Out of the model and stated in ADR-063: a hostile module in the process
+  (`/proc/self/environ`, the reader list's symbol, a name built from parts).
+- **Agreed before code:** 56g v2's DESIGN.md (2026-12-20, design only, nothing built) and its
+  BRIEF-PF.md set this boundary, its bypasses and its proofs before any code was written; round 2's
+  BRIEF-R2.md set the seam change and the restored proof.
+
+**Self-review**
+
+- **Consumers checked:** every read of each `secret: true` name in the code (the one-reader guard:
+  literals, computed reads, destructuring), every `reveal` call against the register (the use-site
+  guard), every test that set or compared a secret (moved to `Secret.of`, `secretWith` or a named
+  reveal), the canary's read forms, the loaders outside Next (`ts-paths-hook`, `run-ts`), Playform's
+  seams (`APP_ENVIRONMENT_CONTRACT`, `APP_SECRET_USE_SITES`, `docs/APP_SECRET_USES.md`, excluded
+  from sync in the template).
+- **Hostile re-read:** a bypass read after the scrub fails closed (test); a re-set value is reported
+  by the probe; a forged, proxied or frozen look-alike is refused; an unknown site does not compile;
+  a `Secret` as a pg query value is refused; a renewal with a plain string refresh token is refused.
+  Round 2: the vault refuses a string, a forged Secret and a look-alike with its own `reveal` as a
+  token (tests); `verifyGuestToken` refuses a genuine token's text handed over as a string; the
+  guest-token tamper tests now wrap their tokens, so they test the signature, not the type; a test
+  that compared a token with `toBe` now uses `secretWith`. The provider's claim reader
+  (`decodeJwtPayload`) and `tokenSubject` read only a genuine Secret: Playform's seam test found
+  that a look-alike's `reveal` was called there, and the class is fixed in both repositories
+  (`cognito-provider.test.ts`, "[hostile] a token that is not a genuine Secret is refused before any
+  call"; 4 of its cases fail without the check). Playform's seven `cognito-*` files implement the
+  seam (Playform's TASK-5042).
+- **Round 3 (hostile re-read):** each guard was run against a planted tree per root and per form
+  (`withPlantedRoot`), against zero files and against a tree without `proxy.ts` or
+  `instrumentation.ts` (each refuses); a Secret from a second copy of the class is revealed (the
+  reader list), a forgery by none; a reveal stored in a local, passed through a variable, or loaded
+  by a computed path fails the use-site guard; `auth_sessions` named in any other file's SQL (by
+  alias, `to_jsonb`, `row_to_json`, a quoted or schema-qualified name) fails the column guard.
+  Mutation scores (Stryker, `npm run test:mutation`) are recorded in the batch's report.
+- **Round 4 (hostile re-read):** each REVIEW-R3 plant is a test that fails on round 3's code and
+  passes now (`secret-one-reader`: 41 refused forms and 10 allowed; `secret-columns-sql`: the comma,
+  comment, parentheses, upper-case, template and JSX forms, and `user-data.ts` with `auth_sessions`
+  flipped to exported, which no longer loads; `secret-uses`: 19 stored forms; `module-lint`: the
+  three ESLint rules). The fix was attacked: a local named like a global in each scope kind, a
+  second `"process"` in the excepted file (the exact count fails), a key that is not a symbol handed
+  to `globalSlot` (refused), a secret column classified exported under another table or in upper
+  case (refused).
+
 ### TASK-240 — Platform classes recognised across the build's module copies (ADR-062)
 
 | Field        | Detail                                                                                                            |

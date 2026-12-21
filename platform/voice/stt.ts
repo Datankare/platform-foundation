@@ -15,6 +15,7 @@ import type { STTProvider } from "./types";
 import { GoogleSTTProvider } from "./google-stt";
 import { MockSTTProvider } from "./mock-voice";
 import { sttSelection, sttSelectionAllowed } from "./stt-settings";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 /** ADR-032: anchored on globalThis — a module-scope `let` is duplicated per bundle entry. */
 export const STT_PROVIDER_KEY = "platform.voice.sttProvider";
@@ -37,11 +38,11 @@ export function setSTTProvider(provider: STTProvider): void {
 /** The active speech-to-text provider. */
 export function getSTTProvider(): STTProvider {
   return getSingleton<STTProvider>(STT_PROVIDER_KEY, () =>
-    createSTTProvider(process.env)
+    createSTTProvider(deploymentSettings())
   );
 }
 
 /** Back to the provider the process's settings select (testing only). */
 export function resetSTTProvider(): void {
-  setSTTProvider(createSTTProvider(process.env));
+  setSTTProvider(createSTTProvider(deploymentSettings()));
 }

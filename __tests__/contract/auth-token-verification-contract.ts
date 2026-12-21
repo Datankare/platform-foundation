@@ -77,6 +77,7 @@ import {
   TEST_PUBLIC_KEY,
   signJwt,
 } from "../helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 /** What the kit's user lookup answers for a token (the provider's GetUser, or its equivalent). */
 export type UserLookupAnswer =
@@ -93,8 +94,19 @@ export type UserLookupAnswer =
   | { readonly kind: "unavailable"; readonly reason: string }
   | { readonly kind: "invalid" };
 
-/** The provider under test: only verifyToken is driven. */
+/**
+ * The provider under test: only verifyToken is driven. Its token is a Secret, as every token across
+ * the AuthProvider seam is (TASK-241 round 2, ADR-063).
+ */
 export interface TokenVerifyingProvider {
+  verifyToken(
+    token: Secret,
+    options?: { readonly privileged?: boolean }
+  ): Promise<TokenPayload | null>;
+}
+
+/** The provider as the cases drive it: a token's text, wrapped into a Secret on the way in. */
+interface DrivenProvider {
   verifyToken(
     token: string,
     options?: { readonly privileged?: boolean }
@@ -206,10 +218,7 @@ interface Kit {
   ) => ReturnType<typeof verifyAccessTokenSignature>;
   /** A TokenVerifier over the case's shared cache and clock (or `cache`). */
   readonly verifier: (cache?: CacheProvider) => TokenVerifier;
-  readonly provider: (
-    keys: JwksKeyStore,
-    tokens?: TokenVerifier
-  ) => TokenVerifyingProvider;
+  readonly provider: (keys: JwksKeyStore, tokens?: TokenVerifier) => DrivenProvider;
   /** The pool's keys, fixed (a pinned store: an unknown kid is refused at once). */
   readonly pinnedKeys: () => JwksKeyStore;
 }
@@ -259,16 +268,20 @@ export function runAuthTokenVerificationContract(
     state,
     makeKeyStore,
     check: (token, keys) =>
-      verifySignature(token, { issuer: ISS, clientId: POOL.clientId, keys }),
+      verifySignature(Secret.of(token), { issuer: ISS, clientId: POOL.clientId, keys }),
     verifier,
-    provider: (keys, tokens = verifier()) =>
-      subject.makeProvider({
+    provider: (keys, tokens = verifier()) => {
+      const p = subject.makeProvider({
         pool: POOL,
         issuer: ISS,
         keys,
         tokens,
         lookup: (token) => state.lookup(token),
-      }),
+      });
+      return {
+        verifyToken: (token, options) => p.verifyToken(Secret.of(token), options),
+      };
+    },
     pinnedKeys: () => makeKeyStore(async () => TEST_JWKS, { pinned: true }),
   };
 

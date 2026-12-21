@@ -16,6 +16,7 @@ import {
 } from "../workflow-loop";
 import type { Tool } from "@/platform/kernel";
 import { withModules, WORKFLOW_GOALS_FIXTURE } from "@/__tests__/helpers/modules";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 // The goals these fixtures use are declared by a fixture module, not a product module (ADR-054).
 withModules([WORKFLOW_GOALS_FIXTURE]);
@@ -169,7 +170,7 @@ describe("GET /api/agent/capabilities (audit I-7)", () => {
 
   it("answers a verified guest, without the plumbing", async () => {
     const { mintGuestToken } = await import("@/platform/auth/guest-token");
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const res = await get(await sessionHeadersFor(token));
     expect(res.status).toBe(200);
     const body = await res.json();

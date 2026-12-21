@@ -13,6 +13,7 @@ import {
   resetAllSingletons,
   singletonKeys,
 } from "@/platform/kernel/singleton";
+import { globalSlot } from "@/platform/kernel/identity";
 
 const KEY = "test.singleton.alpha";
 const OTHER = "test.singleton.beta";
@@ -157,5 +158,41 @@ describe("singletonKeys", () => {
     getSingleton(OTHER, () => 1);
     getSingleton(KEY, () => 2);
     expect(singletonKeys()).toEqual([KEY, OTHER].sort());
+  });
+});
+
+describe("globalSlot (TASK-241 round 4, R3-L1)", () => {
+  const SLOT = Symbol.for("test.kernel.globalSlot.v1");
+  const g = globalThis as unknown as Record<symbol, unknown>;
+  afterEach(() => {
+    delete g[SLOT];
+  });
+
+  it("creates once per process and returns the same value after", () => {
+    let made = 0;
+    const a = globalSlot(SLOT, () => ({ n: ++made }));
+    const b = globalSlot(SLOT, () => ({ n: ++made }));
+    expect(a).toBe(b);
+    expect(made).toBe(1);
+    expect(g[SLOT]).toBe(a);
+  });
+
+  it("replaces what its check refuses: undefined and null by default, else the caller's check", () => {
+    g[SLOT] = null;
+    expect(globalSlot(SLOT, () => "made")).toBe("made");
+    g[SLOT] = 0;
+    expect(globalSlot(SLOT, () => "kept")).toBe(0);
+    g[SLOT] = "not a list";
+    expect(globalSlot(SLOT, () => [1], Array.isArray)).toEqual([1]);
+    expect(globalSlot(SLOT, () => [2], Array.isArray)).toEqual([1]);
+  });
+
+  it("[hostile:input] refuses a key that is not a symbol: no slot is reached by a name", () => {
+    for (const key of ["process", "globalThis", 1, undefined, {}]) {
+      expect(() => globalSlot(key as unknown as symbol, () => 1)).toThrow(
+        "a global slot's key is a symbol"
+      );
+    }
+    expect((globalThis as Record<string, unknown>).process).toBeDefined();
   });
 });

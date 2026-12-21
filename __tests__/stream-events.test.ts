@@ -13,6 +13,7 @@ import { registerAuthProvider } from "@/platform/auth/config";
 import { createMockAuthProvider } from "@/platform/auth/mock-provider";
 import { renderMessage } from "@/platform/errors/messages";
 import { consumeStreamEvents } from "@/hooks/stream-events";
+import { revealMaybe } from "./helpers/reveal";
 
 jest.mock("@/lib/safety", () => ({
   checkSafety: jest.fn().mockResolvedValue({ safe: true }),
@@ -32,7 +33,9 @@ let token = "";
 beforeAll(async () => {
   const mock = createMockAuthProvider();
   registerAuthProvider(mock);
-  token = (await mock.signIn("a@b.c", "x")).accessToken ?? "";
+  token =
+    revealMaybe((await mock.signIn("a@b.c", "x")).accessToken, "mock-provider.token") ??
+    "";
 });
 
 async function read() {

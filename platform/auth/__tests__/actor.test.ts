@@ -13,6 +13,9 @@ import { checkAccountStatus } from "@/platform/auth/account-status-guard";
 import { checkCoppaGate } from "@/platform/auth/coppa-gate";
 import type { AuthProvider } from "@/platform/auth/provider";
 import { sessionHeadersFor } from "@/__tests__/helpers/session";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "@/__tests__/helpers/reveal";
 
 jest.mock("@/lib/logger", () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
@@ -61,8 +64,8 @@ beforeAll(async () => {
   const mock = createMockAuthProvider();
   registerAuthProvider(mock);
   const signIn = await mock.signIn("a@b.c", "x");
-  userToken = signIn.accessToken ?? "";
-  userId = (await mock.verifyToken(userToken))?.sub ?? "";
+  userToken = revealMaybe(signIn.accessToken, "mock-provider.token") ?? "";
+  userId = (await mock.verifyToken(Secret.of(userToken)))?.sub ?? "";
 });
 
 beforeEach(() => {
@@ -103,7 +106,9 @@ describe("requireActor", () => {
   });
 
   it("a signed guest is a guest actor where the route opts in", async () => {
-    const { token, guestId, expiresAt } = await mintGuestToken();
+    const minted = await mintGuestToken();
+    const { guestId, expiresAt } = minted;
+    const token = revealSecret(minted.token, "guest-token.verify");
     const r = await requireActor(await req(token), { allowGuests: true });
     expect(r.actor).toEqual({
       kind: "guest",
@@ -114,7 +119,7 @@ describe("requireActor", () => {
   });
 
   it("a guest on a route that does not opt in gets 401 sign_in_required", async () => {
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const r = await requireActor(await req(token), { allowGuests: false });
     expect(r.error?.status).toBe(401);
     await expect(r.error?.json()).resolves.toEqual(
@@ -191,7 +196,7 @@ describe("requireActorWithStatus", () => {
     });
     expect(r.actor?.kind).toBe("user");
     expect(mockHeld).not.toHaveBeenCalled();
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const g = await requireActorWithStatus(await req(token), "stream", {
       allowGuests: true,
     });
@@ -210,7 +215,7 @@ describe("requireActorWithStatus", () => {
   // Round 1, C2: a guest acts under the guest role; taking can_translate from it takes effect.
   it("refuses a guest the feature when the guest role lacks its permission", async () => {
     mockGuestHeld.mockResolvedValue(false);
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const r = await requireActorWithStatus(await req(token), "translate", {
       allowGuests: true,
     });
@@ -293,7 +298,7 @@ describe("requireActorWithStatus", () => {
   });
 
   it("guests skip account status (no account) on opted-in routes", async () => {
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const r = await requireActorWithStatus(await req(token), "translate", {
       allowGuests: true,
     });
@@ -302,7 +307,7 @@ describe("requireActorWithStatus", () => {
   });
 
   it("passes auth errors through", async () => {
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const r = await requireActorWithStatus(await req(token), "profile", {
       allowGuests: false,
     });
@@ -347,7 +352,7 @@ describe("requireActorWithStatus — age and consent (audit X-16)", () => {
   });
 
   it("does not gate a guest (no account, no age)", async () => {
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const r = await requireActorWithStatus(await req(token), "translate", {
       allowGuests: true,
     });

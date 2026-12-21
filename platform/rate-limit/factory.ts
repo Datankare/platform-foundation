@@ -4,6 +4,7 @@
  * @module platform/rate-limit
  */
 
+import { getUpstashRest } from "@/platform/providers/secrets";
 import { InMemoryRateLimiter } from "./memory-limiter";
 import { RedisRateLimiter } from "./redis-limiter";
 import { PostgresRateLimiter } from "./postgres-limiter";
@@ -59,15 +60,14 @@ export function createRateLimiter(config?: {
       return new PostgresRateLimiter({ namespace });
     }
     case "upstash": {
-      const url = process.env.UPSTASH_REDIS_REST_URL ?? "";
-      const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? "";
-      if (!url || !token) {
+      const rest = getUpstashRest();
+      if (!rest) {
         throw new Error(
           "RATE_LIMIT_STORE=upstash but UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN missing. " +
             "Refusing to fall back to a per-instance rate limiter."
         );
       }
-      return new RedisRateLimiter({ url, token, namespace });
+      return new RedisRateLimiter({ url: rest.url, token: rest.token, namespace });
     }
     case "memory":
       return new InMemoryRateLimiter({ namespace, cleanupIntervalMs: 0 });

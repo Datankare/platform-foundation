@@ -108,6 +108,9 @@ import {
   sessionCookieOf,
   startTestSession,
 } from "./helpers/session";
+import { secretWith, tokenText } from "@/__tests__/helpers/secret-match";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** The guard as a route runs it: in a request's own tenant scope (platform/tenancy/route.ts). */
 const requireAuth = (...args: Parameters<typeof requireAuthInScope>) =>
@@ -158,8 +161,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   resetRateLimiter();
   setSessionStore(new MemorySessionStore());
-  mockVerifyToken.mockImplementation(async (token: string) =>
-    token === "mock-access-token" || token === "renewed-access-token" ? mockUser : null
+  mockVerifyToken.mockImplementation(async (token: Secret) =>
+    ["mock-access-token", "renewed-access-token"].includes(tokenText(token))
+      ? mockUser
+      : null
   );
   mockRenewSession.mockResolvedValue({ kind: "refused" });
   mockSignOut.mockResolvedValue(undefined);
@@ -279,13 +284,16 @@ describe("another tenant's session id", () => {
 
 describe("a replayed session id", () => {
   it("after sign-out finds a revoked record, on a read and on a change", async () => {
-    const s = await startTestSession({ refreshToken: "refresh-1" });
+    const s = await startTestSession({ refreshToken: Secret.of("refresh-1") });
     const out = await signOut(request("/api/auth/sign-out", { headers: s.headers }));
     expect(out.status).toBe(200);
     expect(sessionCookieOf(out)).toBeNull();
     expect((await record(s.idHash))?.revokedReason).toBe("sign_out");
     // The refresh token went to the provider for revocation; no access token did.
-    expect(mockSignOut).toHaveBeenCalledWith("", "refresh-1");
+    expect(mockSignOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("refresh-1", "cognito.refresh-token")
+    );
 
     const read = await sessionGet(
       request("/api/auth/session", { method: "GET", headers: { cookie: s.cookie } })
@@ -300,8 +308,8 @@ describe("a replayed session id", () => {
   });
 
   it("after sign-out everywhere, every session of the account is ended — the others' ids too", async () => {
-    const here = await startTestSession({ refreshToken: "refresh-here" });
-    const phone = await startTestSession({ refreshToken: "refresh-phone" });
+    const here = await startTestSession({ refreshToken: Secret.of("refresh-here") });
+    const phone = await startTestSession({ refreshToken: Secret.of("refresh-phone") });
     const someoneElse = await startTestSession({ subject: "another-user" });
     const res = await signOutEverywhere(
       request("/api/auth/sign-out-everywhere", { headers: here.headers })
@@ -539,7 +547,7 @@ describe("an expired session", () => {
     const s = await startTestSession({
       createdAt: Date.now() - minutes(40),
       lastSeenAt: Date.now() - minutes(31),
-      refreshToken: "refresh-idle",
+      refreshToken: Secret.of("refresh-idle"),
     });
     const guard = await requireAuth(
       request("/api/x", { method: "GET", headers: { cookie: s.cookie } })
@@ -549,7 +557,10 @@ describe("an expired session", () => {
     // The browser is told to drop the cookie.
     expect(guard.error!.headers.getSetCookie().join()).toMatch(/Max-Age=0/i);
     expect((await record(s.idHash))?.revokedReason).toBe("idle_timeout");
-    expect(mockSignOut).toHaveBeenCalledWith("", "refresh-idle");
+    expect(mockSignOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("refresh-idle", "cognito.refresh-token")
+    );
     // And stays ended: the same id a moment later.
     const again = await requireAuth(request("/api/x", { headers: s.headers }));
     expect(again.error?.status).toBe(401);
@@ -642,8 +653,8 @@ describe("an account restricted or erased in the middle of its session", () => {
   ] as const)(
     "%s: every session ends at once, and the provider is asked to end its tokens",
     async (_what, reason) => {
-      const laptop = await startTestSession({ refreshToken: "r-laptop" });
-      const phone = await startTestSession({ refreshToken: "r-phone" });
+      const laptop = await startTestSession({ refreshToken: Secret.of("r-laptop") });
+      const phone = await startTestSession({ refreshToken: Secret.of("r-phone") });
       const working = await requireAuth(request("/api/x", { headers: laptop.headers }));
       expect(working.error).toBeUndefined();
 
@@ -654,10 +665,11 @@ describe("an account restricted or erased in the middle of its session", () => {
         expect(guard.error?.status).toBe(401);
         expect((await record(s.idHash))?.revokedReason).toBe(reason);
       }
-      expect(mockSignOut.mock.calls.map((c) => c[1]).sort()).toEqual([
-        "r-laptop",
-        "r-phone",
-      ]);
+      expect(
+        mockSignOut.mock.calls
+          .map((c) => revealSecret(c[1] as Secret, "cognito.refresh-token"))
+          .sort()
+      ).toEqual(["r-laptop", "r-phone"]);
       expect(mockSignOutEverywhere).toHaveBeenCalledWith(MOCK_SUBJECT);
     }
   );
@@ -692,15 +704,15 @@ describe("concurrent renewal", () => {
     kind: "renewed" as const,
     session: {
       userId: MOCK_SUBJECT,
-      accessToken: "renewed-access-token",
-      refreshToken: "refresh-1",
+      accessToken: Secret.of("renewed-access-token"),
+      refreshToken: Secret.of("refresh-1"),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
   });
 
   it("many requests on one expired access token make one exchange, and all are served", async () => {
-    mockVerifyToken.mockImplementation(async (token: string) =>
-      token === "renewed-access-token" ? mockUser : null
+    mockVerifyToken.mockImplementation(async (token: Secret) =>
+      tokenText(token) === "renewed-access-token" ? mockUser : null
     );
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -710,7 +722,7 @@ describe("concurrent renewal", () => {
     });
     const s = await startTestSession({
       token: "expired-access-token",
-      refreshToken: "refresh-1",
+      refreshToken: Secret.of("refresh-1"),
       tokenExpiresAt: expired(),
     });
     const pending = Array.from({ length: 8 }, () =>
@@ -722,7 +734,10 @@ describe("concurrent renewal", () => {
     expect(results).toHaveLength(8);
     expect(results.every((r) => r.error === undefined)).toBe(true);
     expect(mockRenewSession).toHaveBeenCalledTimes(1);
-    expect(mockRenewSession).toHaveBeenCalledWith("refresh-1", MOCK_SUBJECT);
+    expect(mockRenewSession).toHaveBeenCalledWith(
+      secretWith("refresh-1", "cognito.refresh-token"),
+      MOCK_SUBJECT
+    );
     expect((await record(s.idHash))?.tokenVersion).toBe(2);
     // The next request uses what was stored: no second exchange.
     const next = await requireAuth(
@@ -736,7 +751,7 @@ describe("concurrent renewal", () => {
     mockRenewSession.mockResolvedValue({ kind: "unavailable" });
     const s = await startTestSession({
       token: "expired-access-token",
-      refreshToken: "refresh-1",
+      refreshToken: Secret.of("refresh-1"),
       tokenExpiresAt: expired(),
     });
     const down = await requireAuth(
@@ -758,7 +773,7 @@ describe("concurrent renewal", () => {
     mockVerifyToken.mockResolvedValue({ ...mockUser, sub: "someone-else" });
     const s = await startTestSession({
       token: "expired-access-token",
-      refreshToken: "refresh-1",
+      refreshToken: Secret.of("refresh-1"),
       tokenExpiresAt: expired(),
     });
     const guard = await requireAuth(
@@ -776,7 +791,7 @@ describe("concurrent renewal", () => {
     });
     const s = await startTestSession({
       token: "expired-access-token",
-      refreshToken: "refresh-1",
+      refreshToken: Secret.of("refresh-1"),
       tokenExpiresAt: expired(),
     });
     const pending = requireAuth(
@@ -818,7 +833,9 @@ describe("a bearer credential on a user route", () => {
     );
     expect(guard.user?.sub).toBe(MOCK_SUBJECT);
     expect(mockVerifyToken).toHaveBeenCalledTimes(1);
-    expect(mockVerifyToken.mock.calls[0][0]).toBe("mock-access-token");
+    expect(mockVerifyToken.mock.calls[0][0]).toEqual(
+      secretWith("mock-access-token", "cognito.access-token")
+    );
   });
 });
 
@@ -878,7 +895,9 @@ describe("a tampered record or cookie", () => {
     const row = (await record(s.idHash))!;
     expect(JSON.stringify(row)).not.toContain(s.id);
     expect(row.idHash).toBe(hashSessionId(s.id));
-    expect(row.sealedTokens).not.toContain("mock-access-token");
+    expect(revealSecret(row.sealedTokens, "session-vault.sealed.open")).not.toContain(
+      "mock-access-token"
+    );
     // Presenting the hash itself as the cookie is not the session.
     const guard = await requireAuth(
       request("/api/x", {

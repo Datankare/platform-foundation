@@ -32,6 +32,7 @@ import {
   setTenantDirectory,
 } from "@/platform/tenancy/directory";
 import type { AuthProvider } from "@/platform/auth/provider";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 jest.mock("@/lib/logger", () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
@@ -102,7 +103,7 @@ afterAll(() => {
 async function userToken(tenant?: string): Promise<string> {
   const s = await provider.signIn("a@b.c", "x");
   if (tenant) await provider.assignTenant?.(s.userId as string, tenant);
-  return s.accessToken as string;
+  return revealSecret(s.accessToken!, "mock-provider.token");
 }
 
 describe("shared mode — users", () => {
@@ -174,7 +175,10 @@ describe("shared mode — users", () => {
 
 describe("shared mode — guests", () => {
   it("a guest minted on A works on A and is refused on B", async () => {
-    const { token } = await mintGuestToken(undefined, A);
+    const token = revealSecret(
+      (await mintGuestToken(undefined, A)).token,
+      "guest-token.verify"
+    );
     await asRequest(async () => {
       const r = await requireActor(await req("acme.example.com", token), {
         allowGuests: true,
@@ -192,7 +196,7 @@ describe("shared mode — guests", () => {
   it("a guest token minted inside a request is for that request's tenant", async () => {
     await asRequest(async () => {
       expect(await enforceRateLimit(await req("beta.example.com"), RULE)).toBeNull();
-      const { token } = await mintGuestToken();
+      const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
       const r = await requireActor(await req("beta.example.com", token), {
         allowGuests: true,
       });
@@ -348,7 +352,10 @@ describe("single mode", () => {
   });
 
   it("a guest token of another deployment's tenant is refused", async () => {
-    const { token } = await mintGuestToken(undefined, B);
+    const token = revealSecret(
+      (await mintGuestToken(undefined, B)).token,
+      "guest-token.verify"
+    );
     await asRequest(async () => {
       const r = await requireActor(await req("acme.example.com", token), {
         allowGuests: true,

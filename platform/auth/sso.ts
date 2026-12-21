@@ -17,6 +17,8 @@
  */
 
 import type { SsoProvider } from "@/platform/auth/types";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** The cookie that carries one sign-in attempt (provider, state, PKCE verifier). */
 export const SSO_COOKIE = "pf_sso";
@@ -55,17 +57,23 @@ function b64urlToText(s: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-/** 256 random bits, base64url (43 characters) — a valid PKCE verifier and a strong state. */
-export function randomToken(): string {
-  return bytesToB64url(crypto.getRandomValues(new Uint8Array(32)));
+/**
+ * 256 random bits, base64url (43 characters) — a valid PKCE verifier and a strong state. A Secret
+ * from mint (TASK-241): it leaves only through the attempt cookie, the identity provider's redirect
+ * (the state), the challenge and the code exchange (the verifier).
+ */
+export function randomToken(): Secret {
+  return Secret.of(bytesToB64url(crypto.getRandomValues(new Uint8Array(32))));
 }
 
-/** The S256 code challenge for a verifier (RFC 7636 §4.2). */
-export async function pkceChallenge(verifier: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(verifier)
-  );
+/** The S256 code challenge for a verifier (RFC 7636 §4.2): a hash, sent in the redirect. */
+export async function pkceChallenge(verifier: Secret): Promise<string> {
+  const digestVerifier = () =>
+    crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(revealSecret(verifier, "sso.pkce.challenge"))
+    );
+  const digest = await digestVerifier();
   return bytesToB64url(new Uint8Array(digest));
 }
 
@@ -75,8 +83,12 @@ export async function pkceChallenge(verifier: string): Promise<string> {
 
 export interface SsoAttempt {
   readonly provider: SsoProvider;
-  readonly state: string;
-  readonly verifier: string;
+  /**
+   * Secrets (TASK-241): revealed only into the attempt cookie, the redirect, the compare and the
+   * exchange.
+   */
+  readonly state: Secret;
+  readonly verifier: Secret;
   /**
    * The page sign-in was asked to return to (TASK-222, E-113): a path of this site, checked when
    * the attempt starts and again when it completes (platform/auth/return-path.ts). Kept in the
@@ -87,11 +99,26 @@ export interface SsoAttempt {
 
 const TOKEN = /^[\w-]{43,128}$/;
 
+/** The attempt cookie's value: set only by the start route's `cookies.set` call. */
 export function encodeSsoAttempt(attempt: SsoAttempt): string {
-  const base = `${attempt.provider}.${attempt.state}.${attempt.verifier}`;
-  return attempt.returnTo
-    ? `${base}.${Buffer.from(attempt.returnTo, "utf8").toString("base64url")}`
-    : base;
+  // TASK-241: the state and the verifier are revealed only into the cookie's value.
+  return attemptCookieText(
+    attempt.provider,
+    revealSecret(attempt.state, "sso.state.cookie"),
+    revealSecret(attempt.verifier, "sso.pkce.cookie"),
+    attempt.returnTo
+  );
+}
+
+/** The cookie's text: `<provider>.<state>.<verifier>[.<returnTo, base64url>]`. */
+function attemptCookieText(
+  provider: string,
+  state: string,
+  verifier: string,
+  returnTo: string | undefined
+): string {
+  const kept = returnTo ? `.${Buffer.from(returnTo, "utf8").toString("base64url")}` : "";
+  return `${provider}.${state}.${verifier}${kept}`;
 }
 
 /** The attempt in a cookie value, or null when absent or malformed. */
@@ -102,16 +129,21 @@ export function decodeSsoAttempt(value: string | undefined): SsoAttempt | null {
   const [provider, state, verifier, kept] = parts;
   if (!isSsoProvider(provider) || !TOKEN.test(state) || !TOKEN.test(verifier))
     return null;
-  if (kept === undefined) return { provider, state, verifier };
+  const secrets = { state: Secret.of(state), verifier: Secret.of(verifier) };
+  if (kept === undefined) return { provider, ...secrets };
   if (!/^[\w-]{1,4096}$/.test(kept)) return null;
   const returnTo = Buffer.from(kept, "base64url").toString("utf8");
   // A path (its caller still checks it is one of this site's: platform/auth/return-path.ts).
   if (!returnTo.startsWith("/")) return null;
-  return { provider, state, verifier, returnTo };
+  return { provider, ...secrets, returnTo };
 }
 
 /** Constant-time comparison of the returned state with the stored one. */
-export function sameState(expected: string, received: unknown): boolean {
+export function sameState(expected: Secret, received: unknown): boolean {
+  return sameText(revealSecret(expected, "sso.state.compare"), received);
+}
+
+function sameText(expected: string, received: unknown): boolean {
   if (typeof received !== "string" || received.length !== expected.length) return false;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) {
@@ -139,11 +171,16 @@ export interface SsoIdentity {
  * the identity provider's token endpoint over TLS in the same request, and every API call still
  * verifies the access token. Never use this to authorize anything.
  */
-export function idTokenIdentity(idToken: string | undefined): SsoIdentity {
+export function idTokenIdentity(idToken: Secret | undefined): SsoIdentity {
   try {
-    const payload = JSON.parse(
-      b64urlToText((idToken ?? "").split(".")[1] ?? "")
-    ) as Record<string, unknown>;
+    // TASK-241: the id token is a Secret, revealed only into the split that reads its claims.
+    const decodeClaims = () =>
+      JSON.parse(
+        b64urlToText(
+          (idToken ? revealSecret(idToken, "jwt.claims.decode") : "").split(".")[1] ?? ""
+        )
+      ) as Record<string, unknown>;
+    const payload = decodeClaims();
     return {
       email: typeof payload.email === "string" ? payload.email : "",
       emailVerified: payload.email_verified === true || payload.email_verified === "true",

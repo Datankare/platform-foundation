@@ -13,6 +13,7 @@ jest.mock("@/lib/logger", () => ({
 
 import { runAIProviderContract } from "./contract/ai-provider-contract";
 import { AnthropicProvider } from "@/platform/ai/provider";
+import { Secret } from "@/platform/kernel/secret";
 
 function completeResponse() {
   return {
@@ -76,12 +77,12 @@ beforeEach(() => {
 /** A provider whose next stream is `events`. */
 const streaming = (events: readonly object[]) => () => {
   streamEvents = events;
-  return new AnthropicProvider("test-key");
+  return new AnthropicProvider(Secret.of("test-key"));
 };
 
 describe("AIProvider contract — Anthropic (PF reference impl)", () => {
   runAIProviderContract({
-    makeProvider: () => new AnthropicProvider("test-key"),
+    makeProvider: () => new AnthropicProvider(Secret.of("test-key")),
     // TASK-197 (audit D-1): each of these was yielded as a complete answer (done, no usage).
     failingStreams: {
       "an overloaded_error event mid-stream": streaming([

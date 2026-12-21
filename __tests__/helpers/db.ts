@@ -15,7 +15,7 @@
 import { randomUUID } from "node:crypto";
 import { Pool, type PoolConfig } from "pg";
 import { closeDataPools, setDataPoolFactory, withOwnerTx } from "@/platform/data";
-import { poolConfig } from "@/platform/data/pool";
+import { poolConfig, type PoolRole } from "@/platform/data/pool";
 import { runWithTenant, type TenantContext } from "@/platform/tenancy/context";
 import { selectWorkerDatabase } from "./db-workers";
 
@@ -86,6 +86,15 @@ export function testPool(
 /** describe() when a database is available, describe.skip() otherwise. */
 export const dbDescribe: jest.Describe = DB_ENABLED ? describe : describe.skip;
 
+/**
+ * The deployment's pool options for `role` (poolConfig) with the test database's connection string
+ * (TASK-241: poolConfig carries no URL — the platform's factory adds its Secret, revealed by name
+ * inside the driver's call; a test pool adds the test URL, which is no secret, here).
+ */
+export function testPoolConfig(role: PoolRole): PoolConfig {
+  return { ...poolConfig(role), connectionString: role === "request" ? URL : OWNER };
+}
+
 const saved = { ...process.env };
 
 /** Point platform/data at the test database. Call in beforeAll; undo with disconnectTestDatabase. */
@@ -99,7 +108,7 @@ export async function connectTestDatabase(): Promise<void> {
   // queued checkout waits up to DB_TEST_CONNECT_TIMEOUT_MS (10 s), not the deployment's 5 s
   // connect timeout, so a burst under CI load waits its turn instead of failing; and a connect
   // that hangs fails at 10 s, named, inside the test's 30 s (56e-3b R2).
-  await setDataPoolFactory((role) => testPool(poolConfig(role)));
+  await setDataPoolFactory((role) => testPool(testPoolConfig(role)));
 }
 
 export async function disconnectTestDatabase(): Promise<void> {

@@ -10,6 +10,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { Secret } from "@/platform/kernel/secret";
 
 jest.mock("@/lib/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -109,8 +110,8 @@ describe("POST /api/auth/sign-in", () => {
     mockProvider.signIn.mockResolvedValue({
       success: true,
       userId: "user-123",
-      accessToken: "tok",
-      refreshToken: "ref",
+      accessToken: Secret.of("tok"),
+      refreshToken: Secret.of("ref"),
       expiresIn: 3600,
     });
 
@@ -128,7 +129,7 @@ describe("POST /api/auth/sign-in", () => {
     mockProvider.signIn.mockResolvedValue({
       success: true,
       userId: "user-123",
-      accessToken: "tok",
+      accessToken: Secret.of("tok"),
       expiresIn: 3600,
     });
 
@@ -414,7 +415,7 @@ describe("POST /api/auth/mfa-challenge", () => {
     mockProvider.respondToMfaChallenge.mockResolvedValue({
       success: true,
       userId: "user-123",
-      accessToken: "mfa-tok",
+      accessToken: Secret.of("mfa-tok"),
     });
 
     const res = await handler(
@@ -446,7 +447,7 @@ describe("POST /api/auth/new-password-challenge", () => {
     mockProvider.respondToNewPasswordChallenge.mockResolvedValue({
       success: true,
       userId: "user-123",
-      accessToken: "new-pass-tok",
+      accessToken: Secret.of("new-pass-tok"),
     });
 
     const res = await handler(

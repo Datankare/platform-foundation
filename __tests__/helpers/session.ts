@@ -39,6 +39,12 @@ import {
   runWithoutTenant,
 } from "@/platform/tenancy/context";
 import { randomBytes } from "node:crypto";
+import { Secret, isSecret } from "@/platform/kernel/secret";
+
+/** A token as the vault holds it: a Secret (TASK-241). */
+function asSecret(token: string | Secret): Secret {
+  return isSecret(token) ? token : Secret.of(token);
+}
 
 /** The mock provider's own user (platform/auth/mock-provider.ts). */
 export const MOCK_SUBJECT = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
@@ -58,9 +64,12 @@ export interface TestSession {
 export interface TestSessionOptions {
   readonly kind?: "user" | "guest";
   readonly subject?: string;
-  /** The access token (a user) or guest token (a guest) the session holds. */
-  readonly token?: string;
-  readonly refreshToken?: string;
+  /**
+   * The access token (a user) or guest token (a guest) the session holds: a Secret, or its value
+   * (wrapped here — TASK-241: the vault holds only Secrets).
+   */
+  readonly token?: string | Secret;
+  readonly refreshToken?: string | Secret;
   /** When the held token expires, seconds since the epoch (default: in an hour). */
   readonly tokenExpiresAt?: number;
   readonly method?: string;
@@ -101,14 +110,16 @@ export async function startTestSession(
   const csrfToken = randomBytes(32).toString("base64url");
   const now = Date.now();
   const expiresAt = options.tokenExpiresAt ?? Math.floor(now / 1000) + 3600;
-  const token = options.token ?? "mock-access-token";
+  const token = asSecret(options.token ?? "mock-access-token");
   const sealedTokens = sealTokens(
     kind === "guest"
       ? { kind: "guest", token, expiresAt }
       : {
           kind: "user",
           accessToken: token,
-          ...(options.refreshToken ? { refreshToken: options.refreshToken } : {}),
+          ...(options.refreshToken
+            ? { refreshToken: asSecret(options.refreshToken) }
+            : {}),
           expiresAt,
         },
     idHash
@@ -118,7 +129,7 @@ export async function startTestSession(
     kind,
     subject: options.subject ?? MOCK_SUBJECT,
     method: options.method ?? (kind === "guest" ? "guest" : "password"),
-    csrfToken,
+    csrfToken: Secret.of(csrfToken),
     sealedTokens,
     createdAt: options.createdAt ?? now,
     lastSeenAt: options.lastSeenAt ?? options.createdAt ?? now,
@@ -156,7 +167,7 @@ export async function sessionHeadersFor(
   options: Omit<TestSessionOptions, "token" | "kind"> = {}
 ): Promise<Record<string, string>> {
   if (token.startsWith("guest.")) {
-    const verified = await verifyGuestToken(token);
+    const verified = await verifyGuestToken(asSecret(token));
     const session = await startTestSession({
       ...options,
       kind: "guest",
@@ -171,7 +182,7 @@ export async function sessionHeadersFor(
   let subject = options.subject;
   if (subject === undefined) {
     try {
-      subject = (await getAuthProvider().verifyToken(token))?.sub;
+      subject = (await getAuthProvider().verifyToken(asSecret(token)))?.sub;
     } catch {
       subject = undefined;
     }
@@ -205,12 +216,12 @@ export async function liveTestSession(
     kind: "user",
     subject,
     method: record.method,
-    csrfToken: started.csrfToken,
+    csrfToken: Secret.of(started.csrfToken),
     audience: "user",
     lifetimes,
     idleAt: record.lastSeenAt + lifetimes.idleSeconds * 1000,
     absoluteAt: record.createdAt + lifetimes.absoluteSeconds * 1000,
-    identityToken: options.token ?? "mock-access-token",
+    identityToken: asSecret(options.token ?? "mock-access-token"),
     record,
   };
 }

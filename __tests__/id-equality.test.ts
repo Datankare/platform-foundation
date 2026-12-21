@@ -68,6 +68,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
     "an approved action's tool label against the step's tool name: names of tools, not of any account or actor — no access decided",
   "platform/agents/postgres-budget-store.ts tenant.agentId !== TENANT_TOTAL_AGENT":
     "a budget row against the tenant-total sentinel row's fixed key: which row it is, no access decided",
+  "platform/auth/user-provisioning.ts erasureKeyId(previous) !== erasureKeyId(current)":
+    "the previous erasure key's id against the current key's id (TASK-241: the keys are Secrets, compared by their ids): which key, no account compared and no access decided",
   "platform/auth/user-provisioning.ts row.key !== current.keyId":
     "a banned-address hash's key id against the current hashing key's id: which key made the hash, no account compared and no access decided",
   "platform/auth/identity-relink.ts a.accountId === b.accountId":

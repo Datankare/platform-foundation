@@ -12,9 +12,11 @@
  * @module platform/auth
  */
 
+import type { Secret } from "@/platform/kernel/secret";
 import { shown } from "@/platform/errors/shown-text";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { ClientSecretReadiness } from "@/platform/auth/provider";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /**
  * The pool username erasure readiness looks up and "deletes" (N-22): no pool user can have it —
@@ -28,8 +30,8 @@ export const ERASURE_PROBE_USERNAME = "platform-erasure-readiness-probe";
  * compared as SHA-256 digests in constant time, so neither the length nor a prefix leaks.
  */
 export function compareClientSecrets(
-  pool: string | undefined,
-  held: string | undefined
+  pool: Secret | undefined,
+  held: Secret | undefined
 ): ClientSecretReadiness {
   if (!pool && !held) return { state: "ready" };
   if (pool && !held) {
@@ -45,7 +47,10 @@ export function compareClientSecrets(
     };
   }
   const digest = (v: string) => createHash("sha256").update(v, "utf8").digest();
-  return timingSafeEqual(digest(pool!), digest(held!))
+  return timingSafeEqual(
+    digest(revealSecret(pool!, "cognito.pool-client-secret.compare")),
+    digest(revealSecret(held!, "cognito.client-secret.compare"))
+  )
     ? { state: "ready" }
     : {
         state: "mismatch",

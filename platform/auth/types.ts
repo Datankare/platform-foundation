@@ -7,14 +7,21 @@
  * ADR-012: Auth provider interface for cloud-agnostic platform.
  */
 
+import type { Secret } from "@/platform/kernel/secret";
 import type { ErrorCode } from "@/platform/errors/registry";
 import type { MessageValues } from "@/platform/errors/messages";
 
 /** Unique identifier for a user in the auth system */
 export type AuthUserId = string;
 
-/** JWT token string */
-export type AuthToken = string;
+/**
+ * A token the identity provider issued (access, refresh, id) or the platform minted for it (a guest
+ * token): a `Secret` across the whole AuthProvider seam (TASK-241, ADR-063 §"The AuthProvider
+ * seam"). A provider unwraps it only at a named site (`reveal("cognito.access-token")` inside the
+ * call that sends it); the server-side session seals it whole. Never a string, so a mistake copying
+ * one into a response, a log or a prop gives `[redacted]`.
+ */
+export type AuthToken = Secret;
 
 /** Result of a sign-up or sign-in operation */
 export interface AuthResult {
@@ -92,7 +99,11 @@ export interface TokenPayload {
 export interface AuthSession {
   userId: AuthUserId;
   accessToken: AuthToken;
-  refreshToken: AuthToken;
+  /**
+   * Absent when the provider returned none on a renewal (no refresh-token rotation): the caller
+   * keeps the one it holds (TASK-241: a held Secret is never copied back out as a string).
+   */
+  refreshToken?: AuthToken;
   idToken?: AuthToken;
   /** Absolute expiry as a UNIX timestamp in epoch seconds (contract unit; see ADR-027). */
   expiresAt: number;
@@ -101,8 +112,12 @@ export interface AuthSession {
 /** MFA setup result — TOTP secret and QR code URI */
 export interface MfaSetupResult {
   success: boolean;
-  secretCode?: string;
-  qrCodeUri?: string;
+  /**
+   * The authenticator's secret and its otpauth URI: Secrets, revealed once by the setup route
+   * (TASK-241).
+   */
+  secretCode?: Secret;
+  qrCodeUri?: Secret;
   error?: string;
   /** ADR-051: what a route returns on failure; `error` is for logs. */
   errorCode?: ErrorCode;
@@ -179,13 +194,18 @@ export interface SsoInitResult {
  * provider.
  */
 export interface SsoInitOptions {
-  state?: string;
+  /** A Secret (TASK-241): the provider reveals it only into the identity provider's redirect. */
+  state?: Secret;
+  /** The S256 challenge: a hash of the verifier, public by design (RFC 7636). */
   codeChallenge?: string;
 }
 
-/** The PKCE verifier matching the challenge sent at initiation. */
+/**
+ * The PKCE verifier matching the challenge sent at initiation: a Secret (TASK-241), revealed only
+ * into the provider's code exchange.
+ */
 export interface SsoCallbackOptions {
-  codeVerifier?: string;
+  codeVerifier?: Secret;
 }
 
 /** SSO callback result — same as AuthResult */

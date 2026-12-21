@@ -13,8 +13,8 @@ import {
 } from "@/platform/auth/session-store";
 import { resetSingleton } from "@/platform/kernel/singleton";
 import { runWithTenant } from "@/platform/tenancy/context";
-import type { SealedTokens } from "@/platform/auth/session-vault";
 import { createHash, randomUUID } from "node:crypto";
+import { Secret } from "@/platform/kernel/secret";
 
 const idHashFor = (key: string) => createHash("sha256").update(key).digest("hex");
 const record = (key: string): NewSession => ({
@@ -22,8 +22,8 @@ const record = (key: string): NewSession => ({
   kind: "user",
   subject: "user-a",
   method: "password",
-  csrfToken: "c".repeat(43),
-  sealedTokens: "v1.kit" as SealedTokens,
+  csrfToken: Secret.of("c".repeat(43)),
+  sealedTokens: Secret.of("v1.kit"),
   createdAt: 1_800_000_000_000,
   lastSeenAt: 1_800_000_000_000,
 });

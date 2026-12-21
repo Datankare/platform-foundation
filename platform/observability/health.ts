@@ -12,12 +12,14 @@
  *   registry.register(new S3HealthProbe(bucket));
  */
 
+import type { Secret } from "@/platform/kernel/secret";
 import type { HealthProbe, HealthCheckResult, HealthReport, HealthStatus } from "./types";
 import { logger } from "@/lib/logger";
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { hasDatabase, withPlatformTx } from "@/platform/data";
 import { PROBE_FAILED, logCaught } from "@/platform/observability/caught-error";
-import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { globalSlot, recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /**
  * The database probe's own timeout: its detail says so, in this module's words.
@@ -204,10 +206,11 @@ export class PostgresHealthProbe implements HealthProbe {
  */
 export class LLMProviderHealthProbe implements HealthProbe {
   readonly name = "llm-provider";
-  private readonly apiKey: string;
+  /** A Secret (TASK-241): revealed only into the probe's x-api-key header. */
+  private readonly apiKey: Secret | undefined;
   private readonly baseUrl: string;
 
-  constructor(apiKey: string, baseUrl = "https://api.anthropic.com") {
+  constructor(apiKey: Secret | undefined, baseUrl = "https://api.anthropic.com") {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
   }
@@ -231,21 +234,24 @@ export class LLMProviderHealthProbe implements HealthProbe {
       // Anthropic: POST /v1/messages with empty body returns 400, not 401.
       // A 400 means the API key is valid and the service is reachable.
       // A 401 means invalid key. A network error means service is down.
-      const response = await fetchWithTimeout(`${this.baseUrl}/v1/messages`, {
-        timeoutMs: 10_000,
-        // Retry is the caller's: reduceCommit loops on version conflict and the effect
-        // ledger owns at-most-once. A transport retrying a PATCH underneath either can
-        // double-apply a committed write (ADR-028 D5, ADR-031 D7).
-        maxRetries: 0,
-        method: "POST",
-        headers: {
-          "x-api-key": this.apiKey,
-          "anthropic-version": "2023-06-01",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({}),
-        signal: controller.signal,
-      });
+      const apiKey = this.apiKey;
+      const send = () =>
+        fetchWithTimeout(`${this.baseUrl}/v1/messages`, {
+          timeoutMs: 10_000,
+          // Retry is the caller's: reduceCommit loops on version conflict and the effect ledger
+          // owns at-most-once. A transport retrying a PATCH underneath either can double-apply a
+          // committed write (ADR-028 D5, ADR-031 D7).
+          maxRetries: 0,
+          method: "POST",
+          headers: {
+            "x-api-key": revealSecret(apiKey, "anthropic.health-probe.x-api-key"),
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({}),
+          signal: controller.signal,
+        });
+      const response = await send();
 
       clearTimeout(timer);
       const latencyMs = Date.now() - start;
@@ -364,8 +370,7 @@ export class HttpHealthProbe implements HealthProbe {
  */
 const PENDING_KEY = Symbol.for("platform.observability.pending-probe-checks");
 function pendingChecks(): Set<Promise<unknown>> {
-  const g = globalThis as unknown as Record<symbol, Set<Promise<unknown>> | undefined>;
-  return (g[PENDING_KEY] ??= new Set());
+  return globalSlot(PENDING_KEY, () => new Set<Promise<unknown>>());
 }
 
 /** Resolves when every paid check running now has settled (never rejects). */

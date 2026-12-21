@@ -42,6 +42,32 @@
  * @module platform/kernel
  */
 
+/** Whether a slot holds a value: anything but undefined and null. */
+const held = (x: unknown): boolean => x !== undefined && x !== null;
+
+/**
+ * The process-wide value under `key` (a `Symbol.for` key, so every copy of a module finds the same
+ * one): the value held there when `holds` accepts it, otherwise `create()`'s, kept there first.
+ *
+ * The one place the app's code reaches the global object as a value (TASK-241 round 4, R3-L1:
+ * __tests__/helpers/secret-scan.ts SCAN_EXCEPTIONS), and only by a symbol key — never by a name, so
+ * never `process`. Here, in the module that imports nothing, so a browser module may use it too
+ * (singleton.ts's registry, the brand registry below, the secret readers, the async-local stores).
+ */
+export function globalSlot<T>(
+  key: symbol,
+  create: () => T,
+  holds: (x: unknown) => boolean = held
+): T {
+  if (typeof key !== "symbol") throw new TypeError("a global slot's key is a symbol");
+  const g = globalThis as unknown as Record<symbol, unknown>;
+  const current = g[key];
+  if (holds(current)) return current as T;
+  const made = create();
+  g[key] = made;
+  return made;
+}
+
 /** The property each marked prototype holds: its class's `Symbol.for(key)`. The walk reads it. */
 const MARK = Symbol.for("datankare.platform.kernel.identity.v1");
 /**
@@ -155,16 +181,11 @@ type BrandCheck = (x: object) => boolean;
  * global object as ADR-032's registry is (`g[<symbol>]` only, which G11 allows).
  */
 function brandRegistry(): Map<string, BrandCheck[]> {
-  const g = globalThis as unknown as Record<
-    symbol,
-    Map<string, BrandCheck[]> | undefined
-  >;
-  let registry = g[BRANDS];
-  if (!(registry instanceof Map)) {
-    registry = new Map<string, BrandCheck[]>();
-    g[BRANDS] = registry;
-  }
-  return registry;
+  return globalSlot(
+    BRANDS,
+    () => new Map<string, BrandCheck[]>(),
+    (x) => x instanceof Map
+  );
 }
 
 /**

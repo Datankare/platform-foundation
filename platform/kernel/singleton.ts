@@ -33,6 +33,8 @@
  * @module platform/kernel
  */
 
+import { globalSlot } from "./identity";
+
 /**
  * Cross-realm key. Namespaced because the global symbol registry is shared with every
  * library in the process.
@@ -45,13 +47,7 @@ type Registry = Map<string, unknown>;
  * The single Map, created once per isolate however many copies of this module exist.
  */
 function registry(): Registry {
-  const g = globalThis as unknown as Record<symbol, Registry | undefined>;
-  let store = g[REGISTRY_KEY];
-  if (!store) {
-    store = new Map<string, unknown>();
-    g[REGISTRY_KEY] = store;
-  }
-  return store;
+  return globalSlot<Registry>(REGISTRY_KEY, () => new Map<string, unknown>());
 }
 
 /**

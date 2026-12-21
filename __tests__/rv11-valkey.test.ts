@@ -9,12 +9,30 @@
 
 import { valkeyConnectionOptions } from "@/platform/cache/valkey-cache";
 import { ValkeyUrlError } from "@/platform/cache/valkey-url";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
-const opts = (url: string) =>
-  valkeyConnectionOptions({ url, allowPlaintext: false }).options as Record<
-    string,
-    unknown
-  >;
+/**
+ * The options ioredis is given: the connection options, with the user and password the client's own
+ * call reveals (TASK-241: they are Secrets until that call).
+ */
+const opts = (url: string): Record<string, unknown> => {
+  const { options, endpoint } = valkeyConnectionOptions({
+    url: Secret.of(url),
+    allowPlaintext: false,
+  });
+  expect(options).not.toHaveProperty("password");
+  expect(options).not.toHaveProperty("username");
+  return {
+    ...options,
+    ...(endpoint.username
+      ? { username: revealSecret(endpoint.username, "valkey.ioredis.username") }
+      : {}),
+    ...(endpoint.password
+      ? { password: revealSecret(endpoint.password, "valkey.ioredis.password") }
+      : {}),
+  };
+};
 
 const refusal = (url: string): ValkeyUrlError => {
   try {

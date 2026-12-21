@@ -43,7 +43,7 @@ jest.mock("@/lib/logger", () => ({
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { withOwnerTx, withTenantTx } from "@/platform/data";
-import { poolConfig, setDataPoolFactory } from "@/platform/data/pool";
+import { setDataPoolFactory } from "@/platform/data/pool";
 import { runWithTenant } from "@/platform/tenancy/context";
 import { softDeleteUser } from "@/platform/auth/gdpr-deletion";
 import { assignUserRole } from "@/platform/auth/role-assignment";
@@ -59,6 +59,7 @@ import {
   dbDescribe,
   disconnectTestDatabase,
   dropTestTenants,
+  testPoolConfig,
 } from "../helpers/db";
 import { RACE_TEST_MS, RACE_WAIT_MS } from "../helpers/lock-wait";
 
@@ -109,7 +110,7 @@ function notAnAnswer(r: Outcome): boolean {
 
 async function pools(max: number): Promise<void> {
   process.env.DATABASE_POOL_MAX = String(max);
-  await setDataPoolFactory((role) => new Pool(poolConfig(role)));
+  await setDataPoolFactory((role) => new Pool(testPoolConfig(role)));
 }
 
 dbDescribe(

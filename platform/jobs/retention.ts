@@ -21,6 +21,10 @@
 
 import { getConfigNumber } from "@/platform/auth/platform-config";
 import { withTenantTx } from "@/platform/data";
+import {
+  AUTH_SESSIONS_RETENTION_SQL,
+  AUTH_SESSIONS_TABLE,
+} from "@/platform/data/auth-sessions";
 import { TRAJECTORY_RETENTION_STEPS } from "@/platform/errors/json-limits";
 
 /** One table's retention: a rule, or why its rows are kept. */
@@ -104,7 +108,7 @@ export const RETENTION_REGISTER: Readonly<Record<string, RetentionEntry>> = {
     rule: "a guest's count deleted retention.guest_usage_days after the guest was last seen",
     by: "data.retention",
   },
-  auth_sessions: {
+  [AUTH_SESSIONS_TABLE]: {
     kind: "rule",
     rule: "a sign-in session's record deleted retention.auth_sessions_days after it was last used or ended (never sooner than the longest idle lifetime, so no live session is deleted)",
     by: "data.retention",
@@ -223,8 +227,7 @@ export const RETENTION_STORES: Readonly<Record<string, string>> = {
     "nothing stored: messages are relayed, not kept",
   "the database's tables":
     "each table's rule or reason in RETENTION_REGISTER (an app's in its manifest's retention); a memory store, for local and CI runs only, keeps nothing past its instance",
-  "the browser":
-    "httpOnly cookies no script can read: the session's id (__Host-pf_session; its tokens are sealed on the server, auth_sessions — ADR-057) until the session's end or sign-out, an SSO attempt's state for ten minutes, and a restricted account's marker for thirty days. The forgery-check token is held in the page's memory only. Nothing is kept in localStorage, sessionStorage or a script-readable cookie: what a page before ADR-057 kept there (pf_access_token, pf_refresh_token, pf_user) is deleted on its first load, and the legacy cookies are cleared. Playform's translate session id is held in the page's memory only",
+  "the browser": `httpOnly cookies no script can read: the session's id (__Host-pf_session; its tokens are sealed on the server, ${AUTH_SESSIONS_TABLE} — ADR-057) until the session's end or sign-out, an SSO attempt's state for ten minutes, and a restricted account's marker for thirty days. The forgery-check token is held in the page's memory only. Nothing is kept in localStorage, sessionStorage or a script-readable cookie: what a page before ADR-057 kept there (pf_access_token, pf_refresh_token, pf_user) is deleted on its first load, and the legacy cookies are cleared. Playform's translate session id is held in the page's memory only. A test-only build (E2E_SECRET_PLANT=1, CI's E2E run; TASK-241's self-plant) also sets a session cookie, secret_plant, holding the text [redacted] and never a secret`,
   "identity provider (Amazon Cognito)":
     "an account's identity while the account exists; deleted from the pool when the account is erased (user_deletions.external_erasures, TASK-193)",
   "AI model provider (Anthropic)":
@@ -285,6 +288,7 @@ export const RETENTION_STORE_SOURCES: Readonly<Record<string, string>> = {
   "platform/auth/mfa-routes.ts": "the browser",
   "app/api/auth/sso/[provider]/route.ts": "the browser",
   "app/api/auth/sso/callback/route.ts": "the browser",
+  "app/api/e2e-secret-plant/[path]/route.plant.ts": "the browser",
 };
 
 /** One rule the data.retention job applies. */
@@ -388,17 +392,15 @@ export const RETENTION_RULES: readonly RetentionRule[] = [
                            where coalesce(last_used_at, first_used_at) < $1 limit $2)`,
   },
   {
-    table: "auth_sessions",
+    table: AUTH_SESSIONS_TABLE,
     setting: "retention.auth_sessions_days",
     defaultDays: 45,
     // Above the longest idle lifetime (30 days, session-lifetimes.ts): a session not used for
     // this long has ended under every allowed setting.
     minDays: 31,
     maxDays: 400,
-    sql: `delete from auth_sessions
-           where ctid in (select ctid from auth_sessions
-                           where greatest(last_seen_at, coalesce(revoked_at, last_seen_at)) < $1
-                           limit $2)`,
+    // The SQL is platform/data's: the one file that names this table (TASK-241 rounds 3 and 4).
+    sql: AUTH_SESSIONS_RETENTION_SQL,
   },
   {
     table: "app_sessions",

@@ -26,6 +26,8 @@ next-env.d.ts
 **/__tests__
 **/*.test.ts
 **/*.test.tsx
+**/*.plant.ts
+**/*.plant.tsx
 e2e
 e2e-live
 k6

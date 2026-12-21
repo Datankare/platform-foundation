@@ -65,18 +65,23 @@ export function createMyAuthProvider(config: {
 
     async signIn(email: string, password: string): Promise<AuthResult> {
       // Call your auth service's sign-in API
-      // Return tokens on success, error on failure
+      // Return tokens on success, error on failure — each a Secret from the moment it is read
+      // from the answer (Secret.maybe(data.accessToken)); AuthToken is Secret (TASK-241, ADR-063)
       // Set mfaRequired: true if MFA challenge is needed
       throw new Error("Not implemented");
     },
 
-    async signOut(accessToken: AuthToken): Promise<void> {
+    async signOut(
+      accessToken: AuthToken | undefined,
+      refreshToken?: AuthToken
+    ): Promise<void> {
       // Invalidate the session/refresh token
       throw new Error("Not implemented");
     },
 
     async verifyToken(accessToken: AuthToken): Promise<TokenPayload | null> {
-      // Verify the JWT signature and expiry
+      // Verify the JWT signature and expiry — reveal the token only inside the call that checks
+      // or sends it, with a listed site (docs/secret-uses.md)
       // Return decoded payload if valid, null if invalid
       // This is called on EVERY protected API request — keep it fast
       throw new Error("Not implemented");

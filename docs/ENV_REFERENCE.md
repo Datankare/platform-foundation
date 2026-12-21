@@ -115,17 +115,53 @@ remove the old value wherever it is set.
 
 With `NODE_ENV=production`, boot checks the contract in `platform/providers/environment-contract.ts`
 before any provider initializes and refuses to start, naming every violation: test-double auth
-(`AUTH_PROVIDER` unset or `mock`), a declared setting that is mis-shaped, set only under an alias
-or set under two disagreeing names, a missing required setting, or a harness switch on a hosted
+(`AUTH_PROVIDER` unset or `mock`), a declared setting that is mis-shaped, set only under an alias or
+set under two disagreeing names, a missing required setting, or a harness switch on a hosted
 deployment. The declared settings are `AUTH_PROVIDER`, `NEXT_PUBLIC_COGNITO_USER_POOL_ID`,
-`NEXT_PUBLIC_COGNITO_CLIENT_ID`, `COGNITO_CLIENT_SECRET`, `NEXT_PUBLIC_COGNITO_REGION`, `NEXT_PUBLIC_COGNITO_HOSTED_UI_DOMAIN`,
-`SSO_PROVIDERS`, `AUTH_TRUSTED_EMAIL_IDPS`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GUEST_TOKEN_SECRET`, `RATE_LIMIT_STORE`,
-`TENANCY_MODE`, `TENANT_ID`, `DATABASE_URL`, `DATABASE_OWNER_URL`, `DATABASE_POOL_MAX`,
-`DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_SSL`, `DATABASE_SSL_CA`, `TENANT_DIRECTORY_STORE`,
-`COGNITO_ADMIN_ACCESS_KEY_ID`, `COGNITO_ADMIN_SECRET_ACCESS_KEY`, `COGNITO_ADMIN_SESSION_TOKEN`,
-`CACHE_PROVIDER`, `DEPLOYMENT_HOST`, `GIT_COMMIT_SHA`, `NEXT_MANUAL_SIG_HANDLE`, `SHUTDOWN_DRAIN_SECONDS`,
-`SHUTDOWN_TIMEOUT_SECONDS`, `TRUSTED_PROXY_HOPS`, `TENANT_HOST_HEADER`, `CRON_SECRET`, `ERASURE_HASH_KEY`, `ERASURE_HASH_KEY_PREVIOUS`, `SESSION_ENCRYPTION_KEY`, `SESSION_ENCRYPTION_KEY_PREVIOUS`, `RECORD_HASH_KEY`, `RECORD_HASH_KEY_PREVIOUS`, `REFRESH_COOKIE_KEY`, `REFRESH_COOKIE_KEY_PREVIOUS`, `PROVENANCE_SIGNING_KEY` and `PROVENANCE_SIGNING_KEY_PREVIOUS`, each with the aliases
-listed in this reference.
+`NEXT_PUBLIC_COGNITO_CLIENT_ID`, `COGNITO_CLIENT_SECRET`, `NEXT_PUBLIC_COGNITO_REGION`,
+`NEXT_PUBLIC_COGNITO_HOSTED_UI_DOMAIN`, `SSO_PROVIDERS`, `AUTH_TRUSTED_EMAIL_IDPS`, `SUPABASE_URL`,
+`SUPABASE_SECRET_KEY`, `GUEST_TOKEN_SECRET`, `RATE_LIMIT_STORE`, `TENANCY_MODE`, `TENANT_ID`,
+`DATABASE_URL`, `DATABASE_OWNER_URL`, `DATABASE_POOL_MAX`, `DATABASE_STATEMENT_TIMEOUT_MS`,
+`DATABASE_SSL`, `DATABASE_SSL_CA`, `TENANT_DIRECTORY_STORE`, `COGNITO_ADMIN_ACCESS_KEY_ID`,
+`COGNITO_ADMIN_SECRET_ACCESS_KEY`, `COGNITO_ADMIN_SESSION_TOKEN`, `CACHE_PROVIDER`,
+`DEPLOYMENT_HOST`, `GIT_COMMIT_SHA`, `NEXT_MANUAL_SIG_HANDLE`, `SHUTDOWN_DRAIN_SECONDS`,
+`SHUTDOWN_TIMEOUT_SECONDS`, `TRUSTED_PROXY_HOPS`, `TENANT_HOST_HEADER`, `CRON_SECRET`,
+`ERASURE_HASH_KEY`, `ERASURE_HASH_KEY_PREVIOUS`, `SESSION_ENCRYPTION_KEY`,
+`SESSION_ENCRYPTION_KEY_PREVIOUS`, `RECORD_HASH_KEY`, `RECORD_HASH_KEY_PREVIOUS`,
+`REFRESH_COOKIE_KEY`, `REFRESH_COOKIE_KEY_PREVIOUS`, `PROVENANCE_SIGNING_KEY`,
+`PROVENANCE_SIGNING_KEY_PREVIOUS`, `VALKEY_URL`, and (TASK-241) `ANTHROPIC_API_KEY`,
+`GOOGLE_API_KEY`, `OPENAI_API_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
+`ACRCLOUD_ACCESS_KEY`, `ACRCLOUD_ACCESS_SECRET` and `SENTRY_DSN`, each with the aliases listed in
+this reference.
+
+### Secret settings (TASK-241, ADR-063)
+
+Every setting the contract declares `secret: true` is a secret: `ACRCLOUD_ACCESS_KEY`,
+`ACRCLOUD_ACCESS_SECRET`, `ANTHROPIC_API_KEY`, `COGNITO_ADMIN_ACCESS_KEY_ID`,
+`COGNITO_ADMIN_SECRET_ACCESS_KEY`, `COGNITO_ADMIN_SESSION_TOKEN`, `COGNITO_CLIENT_SECRET`,
+`CRON_SECRET`, `DATABASE_OWNER_URL`, `DATABASE_URL`, `ERASURE_HASH_KEY` (and `_PREVIOUS`),
+`GOOGLE_API_KEY`, `GUEST_TOKEN_SECRET`, `OPENAI_API_KEY`, `PROVENANCE_SIGNING_KEY` (and
+`_PREVIOUS`), `RECORD_HASH_KEY` (and `_PREVIOUS`), `REFRESH_COOKIE_KEY` (and `_PREVIOUS`),
+`SENTRY_DSN`, `SESSION_ENCRYPTION_KEY` (and `_PREVIOUS`), `SUPABASE_SECRET_KEY`,
+`UPSTASH_REDIS_REST_TOKEN`, `UPSTASH_REDIS_REST_URL` and `VALKEY_URL` — 28, each with a row marked
+`appSecret` in the [credential register](credential-register.json).
+
+- **One reader.** Only `platform/providers/secrets.ts` (`import "server-only"`) reads them, and
+  hands each out as a `Secret` (`platform/kernel/secret.ts`): `[redacted]` in any string, JSON,
+  header, log line or prop; the value only through `revealSecret(secret, site)` at one of the use
+  sites listed in [secret-uses.md](secret-uses.md). `__tests__/secret-one-reader.test.ts` refuses a
+  secret's name anywhere else in the app's code.
+- **Emptied at boot.** `initProviders()` (instrumentation, at every start) reads each into the
+  store, then deletes it from `process.env`: a read that bypasses the store finds nothing, and so
+  does a child process. Readiness reports a secret name set again after that (probe
+  `secret-settings`, degraded). Nothing changes in how a deployment sets them.
+- **Shapes.** The eight declared by TASK-241 are checked loosely so that no working value is
+  refused: a key or token is 8 or more characters with no spaces; `UPSTASH_REDIS_REST_URL` and
+  `SENTRY_DSN` are `http(s)://` addresses.
+
+| Variable           | Required | Default | Values                                                                                                                                                                                                                                                                                       |
+| ------------------ | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E2E_SECRET_PLANT` | No       | —       | `1` at **build** time only, in CI's E2E build: compiles the self-plant (`app/api/e2e-secret-plant`, `app/e2e-secret-plant`; `next.config.ts`). A harness switch: a deployment whose environment holds it is refused at boot, and the plant answers only with `DEPLOYMENT_HOST=local` or `ci` |
 
 ---
 
@@ -328,10 +364,10 @@ Selecting `CACHE_PROVIDER=upstash` or `RATE_LIMIT_STORE=upstash` requires the tw
 
 ## Observability
 
-| Variable         | Required      | Default | Values              |
-| ---------------- | ------------- | ------- | ------------------- |
-| `ERROR_REPORTER` | No            | `noop`  | `sentry` `noop`     |
-| `SENTRY_DSN`     | With `sentry` | —       | Sentry project DSN. |
+| Variable         | Required      | Default | Values                                                                                                 |
+| ---------------- | ------------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| `ERROR_REPORTER` | No            | `noop`  | `sentry` `noop`                                                                                        |
+| `SENTRY_DSN`     | With `sentry` | —       | Sentry project DSN. A secret (TASK-241): read only by the secret store, handed to `Sentry.init` alone. |
 
 ### Readiness probes of paid dependencies (TASK-197)
 
@@ -490,23 +526,29 @@ as long as the maximum token lifetime.
 
 ## Full alphabetical index
 
-`ACRCLOUD_ACCESS_KEY` · `ACRCLOUD_ACCESS_SECRET` · `ACRCLOUD_CREDIT_ALERT_AT` · `ACRCLOUD_HOST` · `ADMIN_DEV_BYPASS` ·
-`AI_PROVIDER` · `ANTHROPIC_API_KEY` · `APPROVAL_POLICY_STORE` · `APP_STATE_STORE` ·
-`AUDIO_CONVERTER` · `AUTH_PROVIDER` · `AUTH_TRUSTED_EMAIL_IDPS` · `BUDGET_STORE` ·
-`CACHE_PROVIDER` · `CRON_SECRET` · `COGNITO_ADMIN_ACCESS_KEY_ID` · `COGNITO_ADMIN_SECRET_ACCESS_KEY` ·
-`COGNITO_ADMIN_SESSION_TOKEN` · `COGNITO_CLIENT_ID` · `COGNITO_CLIENT_SECRET` · `COGNITO_REGION` · `COGNITO_USER_POOL_ID` ·
-`DATABASE_OWNER_URL` · `DATABASE_POOL_MAX` · `DATABASE_SSL` · `DATABASE_SSL_CA` ·
-`DATABASE_STATEMENT_TIMEOUT_MS` · `DATABASE_URL` · `DELEGATION_JWT_PRIVATE_KEY` · `DELEGATION_JWT_PUBLIC_KEY` · `DEPLOYMENT_HOST` ·
-`E2E_IN_MEMORY_STORES` · `E2E_TEST_DOUBLE_AUTH` · `EFFECT_LEDGER` · `EMBEDDING_PROVIDER` ·
-`ERASURE_HASH_KEY` · `ERASURE_HASH_KEY_PREVIOUS` · `ERROR_REPORTER` · `RECORD_HASH_KEY` · `RECORD_HASH_KEY_PREVIOUS` · `GIT_COMMIT_SHA` · `GOOGLE_API_KEY` · `GUEST_TOKEN_SECRET` · `GUEST_USAGE_STORE` ·
-`JOBS_WORKER_INTERVAL_SECONDS` · `JOBS_WORKER_ONCE` · `JOBS_WORKER_TIMEOUT_MS` · `JOBS_WORKER_URL` · `JOB_STORE` ·
-`LOG_LEVEL` · `MODERATION_STORE` · `NEXT_PUBLIC_AUTH_PROVIDER` · `NEXT_PUBLIC_COGNITO_CLIENT_ID` ·
+`ACRCLOUD_ACCESS_KEY` · `ACRCLOUD_ACCESS_SECRET` · `ACRCLOUD_CREDIT_ALERT_AT` · `ACRCLOUD_HOST` ·
+`ADMIN_DEV_BYPASS` · `AI_PROVIDER` · `ANTHROPIC_API_KEY` · `APPROVAL_POLICY_STORE` ·
+`APP_STATE_STORE` · `AUDIO_CONVERTER` · `AUTH_PROVIDER` · `AUTH_TRUSTED_EMAIL_IDPS` · `BUDGET_STORE`
+· `CACHE_PROVIDER` · `CRON_SECRET` · `COGNITO_ADMIN_ACCESS_KEY_ID` ·
+`COGNITO_ADMIN_SECRET_ACCESS_KEY` · `COGNITO_ADMIN_SESSION_TOKEN` · `COGNITO_CLIENT_ID` ·
+`COGNITO_CLIENT_SECRET` · `COGNITO_REGION` · `COGNITO_USER_POOL_ID` · `DATABASE_OWNER_URL` ·
+`DATABASE_POOL_MAX` · `DATABASE_SSL` · `DATABASE_SSL_CA` · `DATABASE_STATEMENT_TIMEOUT_MS` ·
+`DATABASE_URL` · `DELEGATION_JWT_PRIVATE_KEY` · `DELEGATION_JWT_PUBLIC_KEY` · `DEPLOYMENT_HOST` ·
+`E2E_IN_MEMORY_STORES` · `E2E_SECRET_PLANT` · `E2E_TEST_DOUBLE_AUTH` · `EFFECT_LEDGER` ·
+`EMBEDDING_PROVIDER` · `ERASURE_HASH_KEY` · `ERASURE_HASH_KEY_PREVIOUS` · `ERROR_REPORTER` ·
+`RECORD_HASH_KEY` · `RECORD_HASH_KEY_PREVIOUS` · `GIT_COMMIT_SHA` · `GOOGLE_API_KEY` ·
+`GUEST_TOKEN_SECRET` · `GUEST_USAGE_STORE` · `JOBS_WORKER_INTERVAL_SECONDS` · `JOBS_WORKER_ONCE` ·
+`JOBS_WORKER_TIMEOUT_MS` · `JOBS_WORKER_URL` · `JOB_STORE` · `LOG_LEVEL` · `MODERATION_STORE` ·
+`NEXT_PUBLIC_AUTH_PROVIDER` · `NEXT_PUBLIC_COGNITO_CLIENT_ID` ·
 `NEXT_PUBLIC_COGNITO_HOSTED_UI_DOMAIN` · `NEXT_PUBLIC_COGNITO_REGION` ·
-`NEXT_PUBLIC_COGNITO_USER_POOL_ID` · `NEXT_PUBLIC_GOOGLE_API_KEY` ·
-`NEXT_MANUAL_SIG_HANDLE` · `NEXT_PUBLIC_SUPABASE_URL` · `NODE_ENV` · `OPENAI_API_KEY` · `PROPOSAL_STORE` · `PROVENANCE_SIGNING_KEY` · `PROVENANCE_SIGNING_KEY_PREVIOUS` · `RATE_LIMIT_STORE` ·
-`REALTIME_PROVIDER` · `REFRESH_COOKIE_KEY` · `REFRESH_COOKIE_KEY_PREVIOUS` · `REVIEW_QUEUE_STORE` · `SENTRY_DSN` · `SESSION_ENCRYPTION_KEY` · `SESSION_ENCRYPTION_KEY_PREVIOUS` · `SHUTDOWN_DRAIN_SECONDS` ·
-`SHUTDOWN_TIMEOUT_SECONDS` · `SOCIAL_STORE` · `SONG_ID_PROVIDER` ·
-`SSO_PROVIDERS` · `STRIKE_STORE` · `STT_PROVIDER` · `SUPABASE_SECRET_KEY` · `SUPABASE_SERVICE_ROLE_KEY` (no longer read) · `SUPABASE_URL` · `TENANCY_MODE` ·
+`NEXT_PUBLIC_COGNITO_USER_POOL_ID` · `NEXT_PUBLIC_GOOGLE_API_KEY` · `NEXT_MANUAL_SIG_HANDLE` ·
+`NEXT_PUBLIC_SUPABASE_URL` · `NODE_ENV` · `OPENAI_API_KEY` · `PROPOSAL_STORE` ·
+`PROVENANCE_SIGNING_KEY` · `PROVENANCE_SIGNING_KEY_PREVIOUS` · `RATE_LIMIT_STORE` ·
+`REALTIME_PROVIDER` · `REFRESH_COOKIE_KEY` · `REFRESH_COOKIE_KEY_PREVIOUS` · `REVIEW_QUEUE_STORE` ·
+`SENTRY_DSN` · `SESSION_ENCRYPTION_KEY` · `SESSION_ENCRYPTION_KEY_PREVIOUS` ·
+`SHUTDOWN_DRAIN_SECONDS` · `SHUTDOWN_TIMEOUT_SECONDS` · `SOCIAL_STORE` · `SONG_ID_PROVIDER` ·
+`SSO_PROVIDERS` · `STRIKE_STORE` · `STT_PROVIDER` · `SUPABASE_SECRET_KEY` ·
+`SUPABASE_SERVICE_ROLE_KEY` (no longer read) · `SUPABASE_URL` · `TENANCY_MODE` ·
 `TENANT_DIRECTORY_STORE` · `TENANT_HOST_HEADER` · `TENANT_ID` · `TRAJECTORY_STORE` ·
 `TRANSLATION_PROVIDER` · `TRUSTED_PROXY_HOPS` · `TTS_PROVIDER` · `UPSTASH_REDIS_REST_TOKEN` ·
 `UPSTASH_REDIS_REST_URL` · `VALKEY_CA_CERT` · `VALKEY_URL` · `VERCEL` · `VERCEL_GIT_COMMIT_SHA`

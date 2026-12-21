@@ -24,6 +24,7 @@ import {
   readFailureText,
 } from "@/platform/observability/external-failure";
 import { getGoogleApiKey } from "@/shared/config/apiKeys";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const TRANSLATE_URL = "https://translation.googleapis.com/language/translate/v2";
 const DETECT_URL = "https://translation.googleapis.com/language/translate/v2/detect";
@@ -58,14 +59,19 @@ export class GoogleTranslateProvider implements TranslationProvider {
       body.source = sanitizeLanguageCode(sourceLanguage);
     }
 
-    const res = await fetchWithTimeout(TRANSLATE_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": getGoogleApiKey(),
-      },
-      body: JSON.stringify(body),
-    });
+    const send = () =>
+      fetchWithTimeout(TRANSLATE_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": revealSecret(
+            getGoogleApiKey(),
+            "google.translate.x-goog-api-key"
+          ),
+        },
+        body: JSON.stringify(body),
+      });
+    const res = await send();
 
     const latencyMs = Date.now() - start;
 
@@ -110,14 +116,19 @@ export class GoogleTranslateProvider implements TranslationProvider {
       route: "platform/translation",
     });
 
-    const res = await fetchWithTimeout(DETECT_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": getGoogleApiKey(),
-      },
-      body: JSON.stringify({ q: text }),
-    });
+    const send = () =>
+      fetchWithTimeout(DETECT_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": revealSecret(
+            getGoogleApiKey(),
+            "google.detect.x-goog-api-key"
+          ),
+        },
+        body: JSON.stringify({ q: text }),
+      });
+    const res = await send();
 
     const latencyMs = Date.now() - start;
 

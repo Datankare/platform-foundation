@@ -15,6 +15,7 @@ import {
 } from "@/platform/rate-limit";
 import { runWithTenant } from "@/platform/tenancy/context";
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
+import { Secret } from "@/platform/kernel/secret";
 
 jest.mock("@/lib/fetchWithTimeout", () => ({ fetchWithTimeout: jest.fn() }));
 const mockFetch = fetchWithTimeout as jest.MockedFunction<typeof fetchWithTimeout>;
@@ -78,7 +79,10 @@ function brokenUpstash(answer: (cmds: string[][]) => Response) {
     mockFetch.mockImplementation(async (_input, init) =>
       answer(JSON.parse(String(init?.body)) as string[][])
     );
-    return new RedisRateLimiter({ url: "https://redis.example", token: "t" });
+    return new RedisRateLimiter({
+      url: Secret.of("https://redis.example"),
+      token: Secret.of("t"),
+    });
   };
 }
 
@@ -86,7 +90,10 @@ describe("RedisRateLimiter (Upstash) — conformance (REST emulation)", () => {
   runRateLimiterContract({
     makeLimiter: () => {
       emulateUpstash();
-      return new RedisRateLimiter({ url: "https://redis.example", token: "t" });
+      return new RedisRateLimiter({
+        url: Secret.of("https://redis.example"),
+        token: Secret.of("t"),
+      });
     },
     // TASK-197 (audit D-7): each was read as an undefined count — `undefined > max` is false, so
     // the request was admitted.
@@ -150,13 +157,19 @@ describe("RedisRateLimiter — tenants (REST emulation)", () => {
     name: "rate-limit (redis)",
     ...isolationFixtures(() => {
       emulateUpstash();
-      return new RedisRateLimiter({ url: "https://redis.example", token: "t" });
+      return new RedisRateLimiter({
+        url: Secret.of("https://redis.example"),
+        token: Secret.of("t"),
+      });
     }),
   });
 
   it("puts the current tenant in every key", async () => {
     emulateUpstash();
-    const l = new RedisRateLimiter({ url: "https://redis.example", token: "t" });
+    const l = new RedisRateLimiter({
+      url: Secret.of("https://redis.example"),
+      token: Secret.of("t"),
+    });
     const tenantId = randomUUID();
     await runWithTenant({ tenantId, mode: "shared" }, () => l.check("ip:a", ISO_RULE));
     const commands = JSON.parse(
@@ -172,7 +185,10 @@ describe.each([
     "redis",
     () => {
       emulateUpstash();
-      return new RedisRateLimiter({ url: "https://redis.example", token: "t" });
+      return new RedisRateLimiter({
+        url: Secret.of("https://redis.example"),
+        token: Secret.of("t"),
+      });
     },
   ],
 ] as const)("%s store — a refund stays in its tenant (TASK-235 R5)", (_name, make) => {

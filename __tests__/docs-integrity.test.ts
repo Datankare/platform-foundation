@@ -324,7 +324,10 @@ describe("docs integrity — environment variables", () => {
   const codeVars = envVarsInCode();
 
   it("finds a plausible number of env vars in code (self-test)", () => {
-    expect(codeVars.length).toBeGreaterThan(20);
+    // TASK-241: the secret settings are no longer read as process.env literals (they are read by
+    // name in platform/providers/secrets.ts, checked by the contract test below), so the floor is
+    // what the literal reads that remain make plausible.
+    expect(codeVars.length).toBeGreaterThan(15);
   });
 
   it("documents every environment variable the code reads (ENV_REFERENCE or APP_ENV_REFERENCE)", () => {

@@ -33,6 +33,7 @@ import {
   type UserLookupAnswer,
 } from "./contract/auth-token-verification-contract";
 import { TEST_JWKS, signJwt } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 const originalFetch = global.fetch;
 
@@ -125,7 +126,7 @@ describe("the platform's pool key helpers", () => {
       iat: now - 10,
       exp: now + 3600,
     });
-    await expect(provider.verifyToken(token)).rejects.toBeInstanceOf(
+    await expect(provider.verifyToken(Secret.of(token))).rejects.toBeInstanceOf(
       TokenVerificationUnavailableError
     );
   });
@@ -157,6 +158,8 @@ describe("the platform's pool key helpers", () => {
       exp: now + 3600,
       jti: "pinned-1",
     });
-    expect(await provider.verifyToken(token)).toMatchObject({ sub: "user-123" });
+    expect(await provider.verifyToken(Secret.of(token))).toMatchObject({
+      sub: "user-123",
+    });
   });
 });

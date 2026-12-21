@@ -24,7 +24,10 @@ import {
   tickHeaderMatches,
 } from "@/platform/jobs";
 import * as runner from "@/platform/jobs/runner";
+import { Secret } from "@/platform/kernel/secret";
 
+// hostile:self n/a: the caller is the host's scheduler, a machine with no account of its own.
+// hostile:id-spelling n/a: the route takes no id in its path, query or body.
 const SECRET = "s3cr3t-".repeat(6); // 42 characters
 const saved = process.env.CRON_SECRET;
 
@@ -67,7 +70,7 @@ describe("the tick's verifier", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("refuses a request without credentials (401 auth.required)", async () => {
+  it("refuses a request without credentials (401 auth.required) [hostile:role]", async () => {
     const res = await GET(req("GET"));
     expect(res.status).toBe(401);
     expect((await res.json()).code).toBe("auth.required");
@@ -83,21 +86,24 @@ describe("the tick's verifier", () => {
     ["extra whitespace", `Bearer  ${SECRET}`],
     ["two values", `Bearer ${SECRET}, Bearer ${SECRET}`],
     ["an empty bearer", "Bearer "],
-  ])("refuses %s (401 auth.token_invalid) and runs nothing", async (_l, header) => {
-    const spy = jest.spyOn(runner, "runDue");
-    for (const method of ["GET", "POST"] as const) {
-      const r = req(method, header);
-      const res = await (method === "GET" ? GET(r) : POST(r));
-      expect(res.status).toBe(401);
-      expect((await res.json()).code).toBe("auth.token_invalid");
+  ])(
+    "refuses %s (401 auth.token_invalid) and runs nothing [hostile:role]",
+    async (_l, header) => {
+      const spy = jest.spyOn(runner, "runDue");
+      for (const method of ["GET", "POST"] as const) {
+        const r = req(method, header);
+        const res = await (method === "GET" ? GET(r) : POST(r));
+        expect(res.status).toBe(401);
+        expect((await res.json()).code).toBe("auth.token_invalid");
+      }
+      expect(spy).not.toHaveBeenCalled();
     }
-    expect(spy).not.toHaveBeenCalled();
-  });
+  );
 
   it("matches only the exact header", () => {
-    expect(tickHeaderMatches(`Bearer ${SECRET}`, SECRET)).toBe(true);
-    expect(tickHeaderMatches(`Bearer ${SECRET}`, `${SECRET}x`)).toBe(false);
-    expect(tickHeaderMatches("", SECRET)).toBe(false);
+    expect(tickHeaderMatches(`Bearer ${SECRET}`, Secret.of(SECRET))).toBe(true);
+    expect(tickHeaderMatches(`Bearer ${SECRET}`, Secret.of(`${SECRET}x`))).toBe(false);
+    expect(tickHeaderMatches("", Secret.of(SECRET))).toBe(false);
   });
 });
 
@@ -131,7 +137,7 @@ describe("an admitted tick", () => {
     }
   );
 
-  it("answers a coded 500 with no internal detail when the runner fails", async () => {
+  it("answers a coded 500 with no internal detail when the runner fails [hostile:store-down]", async () => {
     jest.spyOn(runner, "runDue").mockRejectedValue(new Error("pool: password=hunter2"));
     const res = await POST(req("POST", `Bearer ${SECRET}`));
     expect(res.status).toBe(500);

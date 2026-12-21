@@ -1,5 +1,6 @@
 import { generateId } from "@/platform/agents/utils";
 import { REDACTED_LOG_FIELDS } from "@/lib/log-fields";
+import { isSecret, REDACTED } from "@/platform/kernel/secret";
 /**
  * lib/logger.ts — Structured platform logger
  *
@@ -111,6 +112,8 @@ const redactedKey = (k: string): boolean =>
  */
 export function redact(value: unknown, depth = 0): unknown {
   if (typeof value === "string") return redactText(value);
+  // TASK-241: a Secret is written as what it gives everywhere, "[redacted]" (not as its fields).
+  if (isSecret(value)) return REDACTED;
   if (depth > 4 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((v) => redact(v, depth + 1));
   const out: Record<string, unknown> = {};

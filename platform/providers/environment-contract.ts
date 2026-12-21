@@ -26,6 +26,8 @@
 
 import { getModules } from "@/platform/modules/registry";
 import { parseValkeyUrl, ValkeyUrlError } from "@/platform/cache/valkey-url";
+import { APP_ENVIRONMENT_CONTRACT } from "./app-environment-contract";
+import { getSingleton } from "@/platform/kernel/singleton";
 
 export type EnvSource = Readonly<Record<string, string | undefined>>;
 
@@ -71,6 +73,12 @@ export interface SettingDeclaration {
   readonly shape: RegExp;
   /** Human description of the shape, used in the violation message. */
   readonly shapeHint: string;
+  /**
+   * TASK-241 (ADR-063 C1): a secret. Read only by platform/providers/secrets.ts, which hands it out
+   * as a `Secret` and deletes it from process.env at boot; `resolveSetting` refuses it.
+   * docs/credential-register.json marks the same set (`appSecret`), held equal by a test.
+   */
+  readonly secret?: true;
 }
 
 const REGION = "[a-z]{2}(?:-[a-z]+)+-\\d";
@@ -96,7 +104,11 @@ export function isTenantId(value: unknown): value is string {
 const SHARED_CACHE_CHOICES =
   "set CACHE_PROVIDER=upstash with UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (Vercel, or any host), or CACHE_PROVIDER=valkey with VALKEY_URL=rediss://… (a container host's own Valkey or Redis); memory is for local and CI runs only (DEPLOYMENT_HOST=local or ci)";
 
-/** ADR-050 D2: the declared settings. Order is the order violations are reported in. */
+/**
+ * ADR-050 D2: the declared settings — the platform's, then the app's own
+ * (app-environment-contract.ts, a consumer seam; TASK-241). Order is the order violations are
+ * reported in.
+ */
 export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "AUTH_PROVIDER",
@@ -119,6 +131,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "COGNITO_CLIENT_SECRET",
     aliases: [],
+    secret: true,
     shape: /^[a-z\d+/=]{32,128}$/i,
     shapeHint:
       "the app client's secret (a confidential client): direct calls to the pool without it are refused, so sign-up, sign-in and password reset go through the platform's routes (audit A-7)",
@@ -162,6 +175,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
     // legacy keys by the end of 2026 (supabase.com/docs/guides/api/api-keys).
     name: "SUPABASE_SECRET_KEY",
     aliases: [],
+    secret: true,
     shape: /^sb_secret_[\w-]{16,}$/,
     shapeHint:
       "a Supabase secret key (sb_secret_…, Settings → API Keys) — not the legacy service_role JWT, not a publishable key",
@@ -169,6 +183,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "GUEST_TOKEN_SECRET",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=-]{43,}$/,
     shapeHint: "at least 32 random bytes, base64 (e.g. openssl rand -base64 48)",
   },
@@ -198,6 +213,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "DATABASE_URL",
     aliases: [],
+    secret: true,
     shape:
       /^postgres(?:ql)?:\/\/[^\s:@/]+:[^\s@]+@[^\s/:]+(?::\d{1,5})?\/[\w-]+(?:\?\S*)?$/,
     shapeHint:
@@ -206,6 +222,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "DATABASE_OWNER_URL",
     aliases: [],
+    secret: true,
     shape:
       /^postgres(?:ql)?:\/\/[^\s:@/]+:[^\s@]+@[^\s/:]+(?::\d{1,5})?\/[\w-]+(?:\?\S*)?$/,
     shapeHint:
@@ -251,12 +268,14 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "COGNITO_ADMIN_ACCESS_KEY_ID",
     aliases: [],
+    secret: true,
     shape: /^(AKIA|ASIA)[A-Z0-9]{12,124}$/,
     shapeHint: `an AWS access key id (AKIA… or ASIA…) whose policy (${COGNITO_ADMIN_POLICY}) allows only cognito-idp:${COGNITO_ADMIN_ACTIONS.join(", ")} on the one user pool — needed in any tenancy mode: erasure deletes identities with it`,
   },
   {
     name: "COGNITO_ADMIN_SECRET_ACCESS_KEY",
     aliases: [],
+    secret: true,
     shape: /^[a-z0-9/+=]{40}$/i,
     shapeHint:
       "the AWS secret access key that pairs with COGNITO_ADMIN_ACCESS_KEY_ID (40 characters)",
@@ -264,6 +283,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "COGNITO_ADMIN_SESSION_TOKEN",
     aliases: [],
+    secret: true,
     shape: /^[a-z0-9/+=]{16,4096}$/i,
     shapeHint: "an AWS session token, only with temporary (ASIA…) credentials",
   },
@@ -277,6 +297,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "VALKEY_URL",
     aliases: [],
+    secret: true,
     shape: /^rediss?:\/\/\S+$/,
     shapeHint:
       "rediss://[user:password@]host:port of a Valkey or Redis server (TLS; redis:// only for a local or CI run) — a secret: paste it into the host's secret store",
@@ -340,6 +361,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "CRON_SECRET",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "at least 32 random characters (letters, digits, + / = . ~ _ -), e.g. openssl rand -hex 32 — the job tick's bearer secret (ADR-056 D2)",
@@ -347,6 +369,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "RECORD_HASH_KEY",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "at least 32 random characters, e.g. openssl rand -hex 32 — the key of the HMAC a record keeps instead of a value: the screened text of a moderation decision, a re-link's identity subject (TASK-215, audit A-6); to rotate it, move the old value to RECORD_HASH_KEY_PREVIOUS",
@@ -354,6 +377,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "RECORD_HASH_KEY_PREVIOUS",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "the record-hash key before the current one (rotation, TASK-215): hashes it made still match; nothing new is hashed with it",
@@ -361,6 +385,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "ERASURE_HASH_KEY",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "at least 32 random characters, e.g. openssl rand -hex 32 — the key of the HMAC an erased banned account's address is kept as (audit A-11, review 7 L4); to rotate it, move the old value to ERASURE_HASH_KEY_PREVIOUS (review 8 L6)",
@@ -368,6 +393,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "ERASURE_HASH_KEY_PREVIOUS",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "the erasure-hash key before the current one (rotation, review 8 L6): bans it hashed still match, and each is rehashed under the current key when it matches; nothing new is hashed with it",
@@ -375,6 +401,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "REFRESH_COOKIE_KEY",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "at least 32 random characters — the key of the HMAC on the refresh cookie browsers held before ADR-057 (review 17 M1). Optional now: it only verifies those cookies, once, to move their browsers onto a server-side session without a new sign-in; nothing is signed with it. Remove it (and REFRESH_COOKIE_KEY_PREVIOUS) 30 days after the ADR-057 deploy",
@@ -382,6 +409,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "REFRESH_COOKIE_KEY_PREVIOUS",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "the refresh-cookie key before the current one (rotation, review 17 M1): legacy cookies it signed still verify for the ADR-057 migration; nothing is signed with it — remove it with REFRESH_COOKIE_KEY, 30 days after the ADR-057 deploy",
@@ -389,6 +417,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "SESSION_ENCRYPTION_KEY",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "at least 32 random characters, e.g. openssl rand -hex 32 — the key a sign-in session's provider tokens are encrypted with before they are stored (AES-256-GCM, ADR-057 D2); to rotate it, move the old value to SESSION_ENCRYPTION_KEY_PREVIOUS",
@@ -396,6 +425,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "SESSION_ENCRYPTION_KEY_PREVIOUS",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "the session-encryption key before the current one (rotation, ADR-057 D2): sessions it sealed are still opened, and each is sealed again under the current key when it is next renewed; nothing new is sealed with it — remove it once the longest session lifetime (auth.session.user_absolute_seconds, at most 90 days) has passed",
@@ -403,6 +433,7 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "PROVENANCE_SIGNING_KEY",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "at least 32 random characters, e.g. openssl rand -hex 32 — signs the provenance credential on generated images (ADR-047, audit X-18); without it credentials are unsigned and never verify",
@@ -410,10 +441,77 @@ export const ENVIRONMENT_CONTRACT: readonly SettingDeclaration[] = [
   {
     name: "PROVENANCE_SIGNING_KEY_PREVIOUS",
     aliases: [],
+    secret: true,
     shape: /^[\w+/=.~-]{32,512}$/,
     shapeHint:
       "the provenance key before the current one (rotation, review 7 L6): credentials it signed still verify; nothing new is signed with it — remove it once those no longer matter",
   },
+  // TASK-241 (ADR-063 C1): the secrets the code read without a declaration. Each shape is the
+  // provider's alphabet at its widest (no prefix, generous lengths), so no value a deployment
+  // serves with today is refused at boot; the hint names the real form.
+  {
+    name: "ANTHROPIC_API_KEY",
+    aliases: [],
+    secret: true,
+    shape: /^\s*\S{8,512}\s*$/,
+    shapeHint:
+      "an Anthropic API key (sk-ant-…), no spaces — the AI provider's x-api-key (AI_PROVIDER=anthropic)",
+  },
+  {
+    name: "GOOGLE_API_KEY",
+    aliases: [],
+    secret: true,
+    shape: /^\s*\S{8,512}\s*$/,
+    shapeHint:
+      "a Google Cloud API key (AIza…), no spaces — translation, text-to-speech and speech-to-text; never NEXT_PUBLIC_GOOGLE_API_KEY",
+  },
+  {
+    name: "OPENAI_API_KEY",
+    aliases: [],
+    secret: true,
+    shape: /^\s*\S{8,512}\s*$/,
+    shapeHint: "an OpenAI API key (sk-…), no spaces — EMBEDDING_PROVIDER=openai",
+  },
+  {
+    name: "UPSTASH_REDIS_REST_URL",
+    aliases: [],
+    secret: true,
+    shape: /^\s*https?:\/\/\S+\s*$/,
+    shapeHint:
+      "the Upstash database's REST URL, https://<name>.upstash.io — CACHE_PROVIDER=upstash or RATE_LIMIT_STORE=upstash",
+  },
+  {
+    name: "UPSTASH_REDIS_REST_TOKEN",
+    aliases: [],
+    secret: true,
+    shape: /^\s*\S{8,4096}\s*$/,
+    shapeHint:
+      "the Upstash database's REST token, no spaces — sent as a bearer token with UPSTASH_REDIS_REST_URL",
+  },
+  {
+    name: "ACRCLOUD_ACCESS_KEY",
+    aliases: [],
+    secret: true,
+    shape: /^\s*\S{8,512}\s*$/,
+    shapeHint: "the ACRCloud project's access key, no spaces — SONG_ID_PROVIDER=acrcloud",
+  },
+  {
+    name: "ACRCLOUD_ACCESS_SECRET",
+    aliases: [],
+    secret: true,
+    shape: /^\s*\S{8,512}\s*$/,
+    shapeHint:
+      "the ACRCloud project's access secret, no spaces — signs each identification request",
+  },
+  {
+    name: "SENTRY_DSN",
+    aliases: [],
+    secret: true,
+    shape: /^\s*https?:\/\/\S+\s*$/,
+    shapeHint:
+      "the Sentry project's DSN, https://<key>@<host>/<project> — ERROR_REPORTER=sentry",
+  },
+  ...APP_ENVIRONMENT_CONTRACT,
 ];
 
 /** Auth providers that are test doubles (ADR-050 D1). */
@@ -501,6 +599,9 @@ export const HARNESS_ONLY_SETTINGS: readonly string[] = [
   "E2E_IN_MEMORY_STORES",
   "E2E_TEST_DOUBLE_AUTH",
   "ADMIN_DEV_BYPASS",
+  // TASK-241: the build flag that compiles the self-plant (next.config.ts); a deployment whose
+  // environment holds it is refused at boot, so a plant built in by mistake never serves.
+  "E2E_SECRET_PLANT",
 ];
 
 export class EnvironmentContractError extends Error {
@@ -531,12 +632,8 @@ function declaration(name: string): SettingDeclaration {
   return d;
 }
 
-/** Value of a declared setting: the canonical name, else the first alias that is set. */
-export function resolveSetting(
-  name: string,
-  env: EnvSource = process.env
-): string | undefined {
-  const d = declaration(name);
+/** A declaration's value in `env`: the canonical name, else the first alias that is set. */
+function settingValue(env: EnvSource, d: SettingDeclaration): string | undefined {
   const canonical = raw(env, d.name);
   if (canonical !== undefined) return canonical;
   for (const alias of d.aliases) {
@@ -544,6 +641,32 @@ export function resolveSetting(
     if (v !== undefined) return v;
   }
   return undefined;
+}
+
+/**
+ * Value of a declared setting that is not secret: the canonical name, else the first alias that is
+ * set. A secret setting (`secret: true`) throws TypeError: it is read only through
+ * platform/providers/secrets.ts, as a Secret (TASK-241, ADR-063 C2).
+ */
+export function resolveSetting(
+  name: string,
+  env: EnvSource = process.env
+): string | undefined {
+  const d = declaration(name);
+  if (d.secret === true) {
+    throw new TypeError(
+      `${name} is a secret: read it through platform/providers/secrets.ts`
+    );
+  }
+  return settingValue(env, d);
+}
+
+/**
+ * A secret setting's value in `env`, for this file's own checks only (presence, shape, a pair, a
+ * rotation): never returned from this file, never in a message (TASK-241).
+ */
+function secretValue(env: EnvSource, name: string): string | undefined {
+  return settingValue(env, declaration(name));
 }
 
 export function getSupabaseUrl(env: EnvSource = process.env): string | undefined {
@@ -554,82 +677,8 @@ export function getAuthProviderSetting(env: EnvSource = process.env): string | u
   return resolveSetting("AUTH_PROVIDER", env);
 }
 
-/** TASK-215 (audit A-6): the key of the HMAC a record keeps instead of a value; undefined when not set. */
-export function getRecordHashKey(env: EnvSource = process.env): string | undefined {
-  return resolveSetting("RECORD_HASH_KEY", env);
-}
-
-/** The record-hash key before the current one (rotation, TASK-215); undefined when not set. */
-export function getPreviousRecordHashKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("RECORD_HASH_KEY_PREVIOUS", env);
-}
-
-/** The key of the address hash kept for an account erased while banned (review 7 L4). */
-export function getErasureHashKey(env: EnvSource = process.env): string | undefined {
-  return resolveSetting("ERASURE_HASH_KEY", env);
-}
-
-/** The erasure-hash key before the current one (rotation, review 8 L6); undefined when not set. */
-export function getPreviousErasureHashKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("ERASURE_HASH_KEY_PREVIOUS", env);
-}
-
-/** Review 17 M1: the key of the refresh cookie's HMAC; undefined when not set. */
-export function getRefreshCookieKey(env: EnvSource = process.env): string | undefined {
-  return resolveSetting("REFRESH_COOKIE_KEY", env);
-}
-
-/** The refresh-cookie key before the current one (rotation): verifies, never signs. */
-export function getPreviousRefreshCookieKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("REFRESH_COOKIE_KEY_PREVIOUS", env);
-}
-
-/** ADR-057 D2: the key a session's provider tokens are sealed with; undefined when not set. */
-export function getSessionEncryptionKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("SESSION_ENCRYPTION_KEY", env);
-}
-
-/** The session-encryption key before the current one (rotation): opens, never seals. */
-export function getPreviousSessionEncryptionKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("SESSION_ENCRYPTION_KEY_PREVIOUS", env);
-}
-
-/** ADR-050 D4: the guest-token signing secret. */
-export function getGuestTokenSecret(env: EnvSource = process.env): string | undefined {
-  return resolveSetting("GUEST_TOKEN_SECRET", env);
-}
-
-/**
- * ADR-056 D2: the secret the job tick is called with (Vercel Cron sends it as
- * `Authorization: Bearer $CRON_SECRET`; the CLI worker does the same). Unset: the tick refuses.
- */
-export function getCronSecret(env: EnvSource = process.env): string | undefined {
-  return resolveSetting("CRON_SECRET", env);
-}
-
-/** The provenance key before the current one: verifies, never signs (review 7 L6). */
-export function getPreviousProvenanceSigningKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("PROVENANCE_SIGNING_KEY_PREVIOUS", env);
-}
-
-/** The key that signs provenance credentials (audit X-18); undefined when not set. */
-export function getProvenanceSigningKey(
-  env: EnvSource = process.env
-): string | undefined {
-  return resolveSetting("PROVENANCE_SIGNING_KEY", env);
-}
+// TASK-241 (ADR-063 C2): the secret settings' getters (the hash, cookie, session, guest, cron and
+// provenance keys) are in platform/providers/secrets.ts, which returns each as a Secret.
 
 /** ADR-052: the rate-limit store selection (default "memory"; refused in production). */
 /** Single mode names its one tenant; in shared mode each request resolves its own. */
@@ -731,9 +780,11 @@ export function getTenantHostHeader(
   return v === "x-forwarded-host" || v === "host" ? v : undefined;
 }
 
+/**
+ * The database connections' limits and TLS. The connection URLs are secrets: getDatabaseUrl and
+ * getDatabaseOwnerUrl in platform/providers/secrets.ts (TASK-241).
+ */
 export interface DatabaseSettings {
-  readonly url: string | undefined;
-  readonly ownerUrl: string | undefined;
   readonly poolMax: number;
   readonly statementTimeoutMs: number;
   readonly ssl: "verify-full" | "disable";
@@ -748,8 +799,6 @@ export function getDatabaseSettings(env: EnvSource = process.env): DatabaseSetti
   const ssl = resolveSetting("DATABASE_SSL", env);
   const ca = resolveSetting("DATABASE_SSL_CA", env);
   return {
-    url: resolveSetting("DATABASE_URL", env),
-    ownerUrl: resolveSetting("DATABASE_OWNER_URL", env),
     poolMax: Number.isInteger(poolMax) && poolMax >= 1 && poolMax <= 50 ? poolMax : 3,
     statementTimeoutMs:
       Number.isInteger(timeout) && timeout >= 100 && timeout <= 600_000
@@ -784,7 +833,7 @@ function isLocalDatabaseHost(url: string): boolean {
  */
 export function databaseConnectionViolations(
   env: EnvSource,
-  name: "DATABASE_URL" | "DATABASE_OWNER_URL",
+  connection: "request" | "owner",
   options: {
     readonly shapes?: boolean;
     readonly sslDisable?: boolean;
@@ -792,7 +841,8 @@ export function databaseConnectionViolations(
   } = {}
 ): string[] {
   const violations: string[] = [];
-  const url = resolveSetting(name, env);
+  const name = connection === "owner" ? "DATABASE_OWNER_URL" : "DATABASE_URL";
+  const url = secretValue(env, name);
   const ssl = resolveSetting("DATABASE_SSL", env);
   const ca = resolveSetting("DATABASE_SSL_CA", env);
   if (options.shapes !== false) {
@@ -836,45 +886,11 @@ export function getTenantDirectoryStoreSetting(
   return resolveSetting("TENANT_DIRECTORY_STORE", env);
 }
 
-/**
- * Where the tenant directory is kept (TASK-206, N-103): as set; unset, Postgres whenever the
- * deployment has a database, memory only when it has none. The tenant lifecycle (an address
- * removed under the tenant's lock, a deletion, a purge, the overview) is SQL on the owner
- * connection (ADR-053 D7), so with a database the directory must be the same tables: a dedicated
- * deployment on the in-memory directory kept an operator's new tenant, rename or address in one
- * process while removing that address, or deleting the tenant, read `tenant_domains` and answered
- * 404. The contract refuses `memory` beside a DATABASE_URL.
- */
-export function getTenantDirectoryStore(
-  env: EnvSource = process.env
-): "postgres" | "memory" {
-  const set = getTenantDirectoryStoreSetting(env);
-  if (set === "postgres" || set === "memory") return set;
-  return getDatabaseSettings(env).url !== undefined ? "postgres" : "memory";
-}
+// Where the tenant directory is kept (TASK-206, N-103) depends on whether DATABASE_URL, a secret,
+// is set: getTenantDirectoryStore is in platform/providers/secrets.ts (TASK-241).
 
-export interface CognitoAdminCredentials {
-  readonly accessKeyId: string;
-  readonly secretAccessKey: string;
-  readonly sessionToken?: string;
-}
-
-/**
- * The Cognito administrative key (COGNITO_ADMIN_ACTIONS on the pool): erasure deletes identities
- * with it in every tenancy mode, and a shared deployment (ADR-053 D2) also sets each user's tenant
- * with it. Undefined when not configured — then no identity is ever erased, and readiness says so.
- */
-export function getCognitoAdminCredentials(
-  env: EnvSource = process.env
-): CognitoAdminCredentials | undefined {
-  const accessKeyId = resolveSetting("COGNITO_ADMIN_ACCESS_KEY_ID", env);
-  const secretAccessKey = resolveSetting("COGNITO_ADMIN_SECRET_ACCESS_KEY", env);
-  if (!accessKeyId || !secretAccessKey) return undefined;
-  const sessionToken = resolveSetting("COGNITO_ADMIN_SESSION_TOKEN", env);
-  return sessionToken
-    ? { accessKeyId, secretAccessKey, sessionToken }
-    : { accessKeyId, secretAccessKey };
-}
+// The Cognito administrative key is secret: getCognitoAdminCredentials is in
+// platform/providers/secrets.ts and returns each part as a Secret (TASK-241).
 
 export interface CognitoSettings {
   region: string;
@@ -882,8 +898,8 @@ export interface CognitoSettings {
   clientId: string;
   /** Hosted sign-in host name (SSO); undefined when not configured. */
   hostedUiDomain?: string;
-  /** The app client's secret (a confidential client, audit A-7); undefined when not set. */
-  clientSecret?: string;
+  // The app client's secret (a confidential client, audit A-7) is a secret: getCognitoClientSecret
+  // in platform/providers/secrets.ts (TASK-241).
 }
 
 /**
@@ -898,14 +914,7 @@ export function getCognitoSettings(env: EnvSource = process.env): CognitoSetting
     poolRegion(userPoolId) ??
     "us-east-1";
   const hostedUiDomain = resolveSetting("NEXT_PUBLIC_COGNITO_HOSTED_UI_DOMAIN", env);
-  const clientSecret = resolveSetting("COGNITO_CLIENT_SECRET", env);
-  return {
-    region,
-    userPoolId,
-    clientId,
-    hostedUiDomain,
-    ...(clientSecret ? { clientSecret } : {}),
-  };
+  return { region, userPoolId, clientId, hostedUiDomain };
 }
 
 /** SSO identity providers this deployment declares (TASK-101, ADR-050 D3). */
@@ -992,13 +1001,19 @@ function sessionKeyViolations(env: EnvSource, auth: string): string[] {
   // verifies the cookies of browsers signed in before ADR-057, once, to move them onto a
   // server-side session (POST /api/auth/session/migrate); it is optional — without it those
   // browsers sign in again — and is removed 30 days after the deploy.
-  const cookieKey = getRefreshCookieKey(env);
-  if (cookieKey !== undefined && cookieKey === getPreviousRefreshCookieKey(env)) {
+  const cookieKey = secretValue(env, "REFRESH_COOKIE_KEY");
+  if (
+    cookieKey !== undefined &&
+    cookieKey === secretValue(env, "REFRESH_COOKIE_KEY_PREVIOUS")
+  ) {
     violations.push(
       "REFRESH_COOKIE_KEY_PREVIOUS is the same as REFRESH_COOKIE_KEY — set it to the key before the current one, or unset it"
     );
   }
-  if (getPreviousRefreshCookieKey(env) !== undefined && cookieKey === undefined) {
+  if (
+    secretValue(env, "REFRESH_COOKIE_KEY_PREVIOUS") !== undefined &&
+    cookieKey === undefined
+  ) {
     violations.push(
       "REFRESH_COOKIE_KEY_PREVIOUS is set without REFRESH_COOKIE_KEY — rotation keeps the old key beside a new one"
     );
@@ -1006,18 +1021,24 @@ function sessionKeyViolations(env: EnvSource, auth: string): string[] {
 
   // ADR-057 D2: a session's provider tokens are stored encrypted under this key, and nothing is
   // stored without it. Required with a real auth provider, as the refresh-cookie key was.
-  const sessionKey = getSessionEncryptionKey(env);
+  const sessionKey = secretValue(env, "SESSION_ENCRYPTION_KEY");
   if (!TEST_DOUBLE_AUTH_PROVIDERS.has(auth) && sessionKey === undefined) {
     violations.push(
       `SESSION_ENCRYPTION_KEY is required by AUTH_PROVIDER=${auth} (a session's tokens are encrypted before they are stored)`
     );
   }
-  if (sessionKey !== undefined && sessionKey === getPreviousSessionEncryptionKey(env)) {
+  if (
+    sessionKey !== undefined &&
+    sessionKey === secretValue(env, "SESSION_ENCRYPTION_KEY_PREVIOUS")
+  ) {
     violations.push(
       "SESSION_ENCRYPTION_KEY_PREVIOUS is the same as SESSION_ENCRYPTION_KEY — set it to the key before the current one, or unset it"
     );
   }
-  if (getPreviousSessionEncryptionKey(env) !== undefined && sessionKey === undefined) {
+  if (
+    secretValue(env, "SESSION_ENCRYPTION_KEY_PREVIOUS") !== undefined &&
+    sessionKey === undefined
+  ) {
     violations.push(
       "SESSION_ENCRYPTION_KEY_PREVIOUS is set without SESSION_ENCRYPTION_KEY — rotation keeps the old key beside a new one"
     );
@@ -1030,6 +1051,38 @@ function sessionKeyViolations(env: EnvSource, auth: string): string[] {
  * whether the context is one the contract applies to (see assertEnvironmentContract).
  */
 /**
+ * The keys a real auth provider requires beside the session key: the guest-token secret, the
+ * record-hash key (and its rotation), and the erased-ban address key.
+ */
+function authKeyViolations(env: EnvSource, auth: string): string[] {
+  const out: string[] = [];
+  // D4: guest tokens are signed by the platform (/api/auth/guest) under this secret. Required with
+  // a real auth provider; a production-build test harness on the mock provider sets it only if it
+  // exercises guests (without it, starting a guest session is refused).
+  if (
+    !TEST_DOUBLE_AUTH_PROVIDERS.has(auth) &&
+    secretValue(env, "GUEST_TOKEN_SECRET") === undefined
+  ) {
+    out.push(
+      `GUEST_TOKEN_SECRET is required by AUTH_PROVIDER=${auth} (signed guest tokens)`
+    );
+  }
+  out.push(...recordHashKeyViolations(env, auth));
+  // Review 7 L4: an erased banned account's address is kept as an HMAC under this key, so the ban
+  // follows the address without the address being recoverable by a dictionary of addresses (an
+  // unsalted SHA-256 was). Required with a real auth provider, as the guest secret is.
+  if (
+    !TEST_DOUBLE_AUTH_PROVIDERS.has(auth) &&
+    secretValue(env, "ERASURE_HASH_KEY") === undefined
+  ) {
+    out.push(
+      `ERASURE_HASH_KEY is required by AUTH_PROVIDER=${auth} (the erased-ban address hash)`
+    );
+  }
+  return out;
+}
+
+/**
  * TASK-215 (audit A-6): a moderation decision keeps the screened text, and a re-link record the
  * identity's subject, as an HMAC under RECORD_HASH_KEY — an unkeyed hash of a short text is
  * confirmed by hashing a guess. Required with a real auth provider, as the erasure key is; the
@@ -1037,13 +1090,16 @@ function sessionKeyViolations(env: EnvSource, auth: string): string[] {
  */
 function recordHashKeyViolations(env: EnvSource, auth: string): string[] {
   const out: string[] = [];
-  const recordKey = getRecordHashKey(env);
+  const recordKey = secretValue(env, "RECORD_HASH_KEY");
   if (!TEST_DOUBLE_AUTH_PROVIDERS.has(auth) && recordKey === undefined) {
     out.push(
       `RECORD_HASH_KEY is required by AUTH_PROVIDER=${auth} (the keyed hash of screened text and re-link subjects)`
     );
   }
-  if (recordKey !== undefined && recordKey === getPreviousRecordHashKey(env)) {
+  if (
+    recordKey !== undefined &&
+    recordKey === secretValue(env, "RECORD_HASH_KEY_PREVIOUS")
+  ) {
     out.push(
       "RECORD_HASH_KEY_PREVIOUS is the same as RECORD_HASH_KEY — set it to the key before the current one, or unset it"
     );
@@ -1082,7 +1138,7 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
         );
       }
     }
-    const value = resolveSetting(d.name, env);
+    const value = settingValue(env, d);
     if (value !== undefined && !d.shape.test(value)) {
       violations.push(`${d.name} has the wrong shape — expected ${d.shapeHint}`);
     }
@@ -1139,24 +1195,7 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
     );
   }
 
-  // D4: guest tokens are signed by the platform (/api/auth/guest) under this secret. Required
-  // with a real auth provider; a production-build test harness on the mock provider sets it
-  // only if it exercises guests (without it, starting a guest session is refused).
-  if (!TEST_DOUBLE_AUTH_PROVIDERS.has(auth) && getGuestTokenSecret(env) === undefined) {
-    violations.push(
-      `GUEST_TOKEN_SECRET is required by AUTH_PROVIDER=${auth} (signed guest tokens)`
-    );
-  }
-  violations.push(...recordHashKeyViolations(env, auth));
-  // Review 7 L4: an erased banned account's address is kept as an HMAC under this key, so the
-  // ban follows the address without the address being recoverable by a dictionary of addresses
-  // (an unsalted SHA-256 was). Required with a real auth provider, as the guest secret is.
-  if (!TEST_DOUBLE_AUTH_PROVIDERS.has(auth) && getErasureHashKey(env) === undefined) {
-    violations.push(
-      `ERASURE_HASH_KEY is required by AUTH_PROVIDER=${auth} (the erased-ban address hash)`
-    );
-  }
-
+  violations.push(...authKeyViolations(env, auth));
   violations.push(...sessionKeyViolations(env, auth));
 
   // Provider-specific requirements.
@@ -1175,7 +1214,7 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
     // Audit A-7: a public app client lets anyone call the pool directly (sign-up, sign-in,
     // password reset) around the platform's password policy, rate limits and audit. With a
     // secret, every such call needs it, and only the server has it.
-    if (resolveSetting("COGNITO_CLIENT_SECRET", env) === undefined) {
+    if (secretValue(env, "COGNITO_CLIENT_SECRET") === undefined) {
       violations.push(
         "COGNITO_CLIENT_SECRET is required by AUTH_PROVIDER=cognito (a confidential app client)"
       );
@@ -1227,9 +1266,9 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
   // ADR-053 D2/D7: a shared deployment assigns each new user's tenant in Cognito (the attribute
   // is read-only to users), so it needs the administrative credentials; and it keeps its
   // tenants durably. Credentials come as a pair; a session token only with temporary ones.
-  const adminKey = resolveSetting("COGNITO_ADMIN_ACCESS_KEY_ID", env);
-  const adminSecret = resolveSetting("COGNITO_ADMIN_SECRET_ACCESS_KEY", env);
-  const adminToken = resolveSetting("COGNITO_ADMIN_SESSION_TOKEN", env);
+  const adminKey = secretValue(env, "COGNITO_ADMIN_ACCESS_KEY_ID");
+  const adminSecret = secretValue(env, "COGNITO_ADMIN_SECRET_ACCESS_KEY");
+  const adminToken = secretValue(env, "COGNITO_ADMIN_SESSION_TOKEN");
   if ((adminKey === undefined) !== (adminSecret === undefined)) {
     violations.push(
       "COGNITO_ADMIN_ACCESS_KEY_ID and COGNITO_ADMIN_SECRET_ACCESS_KEY are set together or not at all"
@@ -1254,7 +1293,10 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
   // request one never bypasses row-level security. The contract cannot see roles, but it can
   // refuse the same credentials for both, plaintext connections in a deployment, and a store
   // that needs Postgres without it.
-  const db = getDatabaseSettings(env);
+  const db = {
+    url: secretValue(env, "DATABASE_URL"),
+    ownerUrl: secretValue(env, "DATABASE_OWNER_URL"),
+  };
   if (db.url !== undefined && db.ownerUrl !== undefined) {
     const user = (u: string) => /^postgres(?:ql)?:\/\/([^:@/]+):/.exec(u)?.[1];
     if (user(db.url) === user(db.ownerUrl)) {
@@ -1264,8 +1306,8 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
     }
   }
   violations.push(
-    ...(["DATABASE_URL", "DATABASE_OWNER_URL"] as const).flatMap((name) =>
-      databaseConnectionViolations(env, name, { shapes: false, sslDisable: false })
+    ...(["request", "owner"] as const).flatMap((connection) =>
+      databaseConnectionViolations(env, connection, { shapes: false, sslDisable: false })
     )
   );
   if (resolveSetting("DATABASE_SSL", env) === "disable" && !harnessAllowed) {
@@ -1398,7 +1440,7 @@ export function checkEnvironmentContract(env: EnvSource): string[] {
   // admitted only with CRON_SECRET — on every host (Vercel Cron and the container's worker call
   // the same route). Without it a deployment would boot, report ready and run no duty at all, so
   // a deployment must set it. A local or CI run (DEPLOYMENT_HOST local/ci) need not.
-  if (getCronSecret(env) === undefined && !harnessAllowed) {
+  if (secretValue(env, "CRON_SECRET") === undefined && !harnessAllowed) {
     violations.push(
       "CRON_SECRET is required: the job tick (/api/internal/jobs/tick) refuses every call without it, so no timed duty — the escalation reaper, the GDPR purge, the tenant purge — would ever run (at least 32 random characters: openssl rand -hex 32)"
     );
@@ -1440,4 +1482,52 @@ export function assertEnvironmentContract(env: EnvSource = process.env): void {
   if (!isProductionContext(env)) return;
   const violations = checkEnvironmentContract(env);
   if (violations.length > 0) throw new EnvironmentContractError(violations);
+}
+
+/** The deployment-settings view's key in ADR-032's process-wide registry (one view per process). */
+export const DEPLOYMENT_SETTINGS_KEY = "platform.providers.secrets.deployment-settings";
+
+/** Whether `name` is a secret setting's name or alias (a symbol never is: no name is one). */
+function isSecretName(name: string | symbol): boolean {
+  return ENVIRONMENT_CONTRACT.some(
+    (d) => d.secret === true && (d.name === name || d.aliases.includes(name as string))
+  );
+}
+
+/** The view refuses every write: the deployment's settings are read, never changed, through it. */
+// Stryker disable next-line ArrowFunction: a trap's undefined refuses the write as false does
+const refuseWrite = (): boolean => false;
+
+/**
+ * The deployment's settings without its secrets (ADR-063 C3, round 3 M3): a live, read-only view of
+ * `process.env` in which every secret name and alias is absent — before the seal as after it. This
+ * is the only way the app's code reaches the environment whole (a default `env` parameter, a
+ * provider slot's settings): `process.env` itself may be used whole only here and in secrets.ts
+ * (__tests__/secret-one-reader.test.ts). It lives in the contract, not in secrets.ts, because
+ * modules a page also reaches take it (secrets.ts is server-only). So a module that copies "the
+ * environment" at load, before initProviders runs, copies no secret. A getter handed this view
+ * reads the deployment's secret from the store (or, before the seal, from the live environment), as
+ * with no `env` at all.
+ */
+export function deploymentSettings(): EnvSource {
+  return getSingleton<EnvSource>(DEPLOYMENT_SETTINGS_KEY, () => {
+    const live = () => process.env as Record<string, string | undefined>;
+    return new Proxy({} as Record<string, string | undefined>, {
+      get: (_, name) => (isSecretName(name) ? undefined : live()[name as string]),
+      has: (_, name) => !isSecretName(name) && name in live(),
+      ownKeys: () => Object.keys(live()).filter((n) => !isSecretName(n)),
+      getOwnPropertyDescriptor: (_, name) =>
+        isSecretName(name) || !(name in live())
+          ? undefined
+          : {
+              value: live()[name as string],
+              enumerable: true,
+              configurable: true,
+              writable: false,
+            },
+      set: refuseWrite,
+      defineProperty: refuseWrite,
+      deleteProperty: refuseWrite,
+    });
+  });
 }

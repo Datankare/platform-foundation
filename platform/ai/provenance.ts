@@ -12,10 +12,12 @@
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { getSingleton } from "@/platform/kernel/singleton";
+import type { Secret } from "@/platform/kernel/secret";
 import {
   getProvenanceSigningKey,
   getPreviousProvenanceSigningKey,
-} from "@/platform/providers/environment-contract";
+} from "@/platform/providers/secrets";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 export interface ImageBytes {
   readonly mediaType: string;
@@ -82,13 +84,16 @@ function canonical(manifest: Omit<ProvenanceCredential, "signature">): string {
 }
 
 /** A key's id: a fingerprint (the first 16 hex digits of a hash of it), never the key. */
-export function provenanceKeyId(key: string): string {
-  return `k-${createHash("sha256").update(`provenance-key-id|${key}`).digest("hex").slice(0, 16)}`;
+export function provenanceKeyId(key: Secret): string {
+  return `k-${createHash("sha256")
+    .update(`provenance-key-id|${revealSecret(key, "provenance.key-id")}`)
+    .digest("hex")
+    .slice(0, 16)}`;
 }
 
 /** The verification key ring: the current key, then the previous one (rotation), by id. */
-function keyRing(): ReadonlyMap<string, string> {
-  const ring = new Map<string, string>();
+function keyRing(): ReadonlyMap<string, Secret> {
+  const ring = new Map<string, Secret>();
   for (const key of [getProvenanceSigningKey(), getPreviousProvenanceSigningKey()]) {
     if (key && !ring.has(provenanceKeyId(key))) ring.set(provenanceKeyId(key), key);
   }
@@ -100,8 +105,10 @@ function keyRing(): ReadonlyMap<string, string> {
  * anyone could recompute — a forged claim "verified". A deployment can swap C2PA / asymmetric
  * signing in behind this same emit/verify contract.
  */
-function sign(manifest: Omit<ProvenanceCredential, "signature">, key: string): string {
-  return createHmac("sha256", key).update(canonical(manifest)).digest("hex");
+function sign(manifest: Omit<ProvenanceCredential, "signature">, key: Secret): string {
+  return createHmac("sha256", revealSecret(key, "provenance.hmac-key"))
+    .update(canonical(manifest))
+    .digest("hex");
 }
 
 /**

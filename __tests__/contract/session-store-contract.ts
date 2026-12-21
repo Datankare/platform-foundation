@@ -15,6 +15,8 @@
 
 import type { NewSession, SessionStore } from "@/platform/auth/session-store";
 import type { SealedTokens } from "@/platform/auth/session-vault";
+import { Secret } from "@/platform/kernel/secret";
+import { revealMaybe } from "../helpers/reveal";
 
 export interface SessionStoreContractFixtures {
   /** Fresh, empty store per test. */
@@ -22,7 +24,9 @@ export interface SessionStoreContractFixtures {
 }
 
 const hash = (c: string) => c.repeat(64);
-const sealed = (label: string) => `v1.${label}` as SealedTokens;
+const sealed = (label: string): SealedTokens => Secret.of(`v1.${label}`);
+/** A sealed value's text, to compare two by value (TASK-241: a Secret is opaque to `toBe`). */
+const text = (s: SealedTokens | undefined) => revealMaybe(s, "session-vault.sealed.open");
 const T0 = 1_800_000_000_000;
 
 function session(
@@ -35,7 +39,7 @@ function session(
     kind: "user",
     subject,
     method: "password",
-    csrfToken: "c".repeat(43),
+    csrfToken: Secret.of("c".repeat(43)),
     sealedTokens: sealed("first"),
     createdAt: T0,
     lastSeenAt: T0,
@@ -100,7 +104,7 @@ export function runSessionStoreContract(fx: SessionStoreContractFixtures): void 
     await expect(store.replaceTokens(hash("a"), 1, sealed("second"))).resolves.toBe(true);
     await expect(store.replaceTokens(hash("a"), 1, sealed("stale"))).resolves.toBe(false);
     const found = await store.find(hash("a"));
-    expect(found?.sealedTokens).toBe(sealed("second"));
+    expect(text(found?.sealedTokens)).toBe(text(sealed("second")));
     expect(found?.tokenVersion).toBe(2);
   });
 
@@ -114,14 +118,16 @@ export function runSessionStoreContract(fx: SessionStoreContractFixtures): void 
     expect(results.filter(Boolean)).toHaveLength(1);
     const found = await store.find(hash("a"));
     expect(found?.tokenVersion).toBe(2);
-    expect(found?.sealedTokens).toBe(sealed(`renewal-${results.indexOf(true)}`));
+    expect(text(found?.sealedTokens)).toBe(
+      text(sealed(`renewal-${results.indexOf(true)}`))
+    );
   });
 
   it("an ended session takes no renewed tokens", async () => {
     await store.open(session(hash("a")));
     await store.revoke(hash("a"), "sign_out", T0);
     await expect(store.replaceTokens(hash("a"), 1, sealed("late"))).resolves.toBe(false);
-    expect((await store.find(hash("a")))?.sealedTokens).toBe(sealed("first"));
+    expect(text((await store.find(hash("a")))?.sealedTokens)).toBe(text(sealed("first")));
   });
 
   it("ending one session leaves the subject's others", async () => {
@@ -140,7 +146,7 @@ export function runSessionStoreContract(fx: SessionStoreContractFixtures): void 
     const ended = await store.revokeSubject("user-a", "password_changed", T0 + 9000);
     expect(ended.map((s) => s.idHash)).toEqual([hash("a")]);
     expect(ended[0].revokedAt).toBeUndefined();
-    expect(ended[0].sealedTokens).toBe(sealed("first"));
+    expect(text(ended[0].sealedTokens)).toBe(text(sealed("first")));
     await expect(store.countLive("user-a")).resolves.toBe(0);
     await expect(store.countLive("user-b")).resolves.toBe(1);
     expect((await store.find(hash("a")))?.revokedReason).toBe("password_changed");

@@ -26,6 +26,7 @@ import {
   readFailureText,
 } from "@/platform/observability/external-failure";
 import { getGoogleApiKey } from "@/shared/config/apiKeys";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize";
 
@@ -117,18 +118,20 @@ export class GoogleTTSProvider implements TTSProvider {
     pitch: number,
     requestId: string
   ): Promise<string> {
-    const res = await fetchWithTimeout(TTS_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": getGoogleApiKey(),
-      },
-      body: JSON.stringify({
-        input: { text },
-        voice: { languageCode, name: voiceName },
-        audioConfig: { audioEncoding: encoding, speakingRate, pitch },
-      }),
-    });
+    const send = () =>
+      fetchWithTimeout(TTS_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": revealSecret(getGoogleApiKey(), "google.tts.x-goog-api-key"),
+        },
+        body: JSON.stringify({
+          input: { text },
+          voice: { languageCode, name: voiceName },
+          audioConfig: { audioEncoding: encoding, speakingRate, pitch },
+        }),
+      });
+    const res = await send();
 
     if (!res.ok) {
       logger.error("GoogleTTS.synthesizeChunk failed", {

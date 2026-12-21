@@ -10,7 +10,8 @@ import type { PoolClient, QueryResultRow } from "pg";
 import { getDatabaseSettings } from "@/platform/providers/environment-contract";
 import { currentTenant } from "@/platform/tenancy/context";
 import { getPool, type PoolRole } from "./pool";
-import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { refuseSecretValues, withSecretColumns } from "./secret-columns";
+import { globalSlot, recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 /** What a transaction offers: parameterised queries, nothing else. */
 export interface Tx {
@@ -143,11 +144,8 @@ export type RollbackHook = (outcome: TxEndOutcome) => Promise<void>;
 export const OWNER_SNAPSHOT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 const ACTIVE_KEY = Symbol.for("datankare.platform.data.activeTx.v1");
-type Holder = { [ACTIVE_KEY]?: AsyncLocalStorage<Active> };
 function active(): AsyncLocalStorage<Active> {
-  const g = globalThis as Holder;
-  g[ACTIVE_KEY] ??= new AsyncLocalStorage<Active>();
-  return g[ACTIVE_KEY];
+  return globalSlot(ACTIVE_KEY, () => new AsyncLocalStorage<Active>());
 }
 
 /** Postgres error classes that mean the connection, not the query, failed. */
@@ -233,9 +231,11 @@ async function run<T>(
           `This ${kind} transaction has ended; a query on it would run on a connection another transaction may hold`
         );
       }
+      // TASK-241: a Secret is never written as "[redacted]"; a secret column is read as a Secret.
+      refuseSecretValues(values);
       try {
         const r = await client.query(text, values as unknown[] | undefined);
-        return { rows: r.rows, rowCount: r.rowCount ?? 0 };
+        return { rows: withSecretColumns(r.rows), rowCount: r.rowCount ?? 0 };
       } catch (err) {
         if (isConnectionFailure(err)) {
           broken = true;

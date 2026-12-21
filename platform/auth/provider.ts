@@ -17,6 +17,7 @@
  * - Testable: interface enables mock implementations for testing
  */
 
+import type { Secret } from "@/platform/kernel/secret";
 import type { ShownText } from "@/platform/errors/shown-text";
 import type { ErrorCode } from "@/platform/errors/registry";
 import type { MessageValues } from "@/platform/errors/messages";
@@ -67,11 +68,12 @@ export interface AuthProvider {
   /**
    * End one sign-in at the provider (ADR-057 D6): revoke `refreshToken`, and with it every access
    * token it issued. The server-side session calls it with the refresh token it holds and no
-   * access token (`""`) — the user's other sign-ins are untouched; ending them all is
+   * access token (`undefined`) — the user's other sign-ins are untouched; ending them all is
    * signOutEverywhere. An `accessToken`, when given, is not sent to the provider. Throws when the
    * revocation could not be made: a sign-out that revoked nothing is not reported as one.
+   * Both tokens are Secrets (TASK-241, ADR-063 "The AuthProvider seam").
    */
-  signOut(accessToken: AuthToken, refreshToken?: AuthToken): Promise<void>;
+  signOut(accessToken: AuthToken | undefined, refreshToken?: Secret): Promise<void>;
 
   /**
    * End every token the provider issued `userId` (its subject), on every device — sign-out
@@ -110,7 +112,7 @@ export interface AuthProvider {
    * (the session ends) from the provider not answering (the session is kept). `subject` as for
    * refreshToken.
    */
-  renewSession(refreshToken: AuthToken, subject: AuthUserId): Promise<RenewalOutcome>;
+  renewSession(refreshToken: Secret, subject: AuthUserId): Promise<RenewalOutcome>;
 
   // ── Password Management ────────────────────────────────────────────
 
@@ -160,13 +162,13 @@ export interface AuthProvider {
    * own access token (ADR-057 D7): Cognito's AssociateSoftwareToken and VerifySoftwareToken take
    * a user token only — no administrative call exists for them (docs/SECURITY_DEBT.md SEC-018).
    */
-  setupMfa(accessToken: AuthToken): Promise<MfaSetupResult>;
+  setupMfa(accessToken: Secret): Promise<MfaSetupResult>;
 
   /**
    * Verify a TOTP code to complete MFA setup.
    * Called after the user scans the QR code and enters their first code.
    */
-  verifyMfaSetup(accessToken: AuthToken, totpCode: string): Promise<MfaVerifyResult>;
+  verifyMfaSetup(accessToken: Secret, totpCode: string): Promise<MfaVerifyResult>;
 
   /**
    * Complete MFA challenge during sign-in.

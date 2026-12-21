@@ -47,6 +47,8 @@ import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { getSingleton } from "@/platform/kernel/singleton";
 import { sameId } from "@/platform/auth/same-id";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import type { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /**
  * The longest one request waits for the signing keys, in all — the backoff and every fetch it
@@ -280,12 +282,15 @@ export type AccessTokenCheck =
  * Throws JwksUnavailableError when the pool's keys cannot be had.
  */
 export async function verifyAccessTokenSignature(
-  token: string,
+  token: Secret,
   expect: AccessTokenExpectations
 ): Promise<AccessTokenCheck> {
   let header;
   try {
-    header = decodeProtectedHeader(token);
+    // TASK-241: the token is a Secret, revealed only into jose's two calls.
+    const decodeHeader = () =>
+      decodeProtectedHeader(revealSecret(token, "jwt.access-token.verify"));
+    header = decodeHeader();
   } catch {
     return { ok: false, reason: "undecodable" };
   }
@@ -312,14 +317,16 @@ export async function verifyAccessTokenSignature(
 
   let claims: JWTPayload & Record<string, unknown>;
   try {
-    const verified = await jwtVerify(token, createLocalJWKSet(keys), {
-      algorithms: [ACCESS_TOKEN_ALGORITHM],
-      issuer: expect.issuer,
-      requiredClaims: ["exp"],
-      ...(expect.nowSeconds !== undefined
-        ? { currentDate: new Date(expect.nowSeconds * 1000) }
-        : {}),
-    });
+    const verifyWithKeys = () =>
+      jwtVerify(revealSecret(token, "jwt.access-token.verify"), createLocalJWKSet(keys), {
+        algorithms: [ACCESS_TOKEN_ALGORITHM],
+        issuer: expect.issuer,
+        requiredClaims: ["exp"],
+        ...(expect.nowSeconds !== undefined
+          ? { currentDate: new Date(expect.nowSeconds * 1000) }
+          : {}),
+      });
+    const verified = await verifyWithKeys();
     claims = verified.payload as JWTPayload & Record<string, unknown>;
   } catch (err) {
     const code = (err as { code?: string }).code;

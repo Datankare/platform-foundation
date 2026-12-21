@@ -5,6 +5,7 @@
  * createErrorReporter factory.
  */
 
+import { Secret } from "@/platform/kernel/secret";
 import {
   NoopErrorReporter,
   SentryErrorReporter,
@@ -60,7 +61,7 @@ describe("SentryErrorReporter (without SDK installed)", () => {
 
   beforeEach(() => {
     reporter = new SentryErrorReporter({
-      dsn: "https://fake@sentry.io/123",
+      dsn: Secret.of("https://fake@sentry.io/123"),
       environment: "test",
       version: "1.0.0",
     });
@@ -108,9 +109,9 @@ describe("createErrorReporter", () => {
     expect(reporter).toBeInstanceOf(NoopErrorReporter);
   });
 
-  it("returns NoopErrorReporter when DSN is empty string", () => {
+  it("returns NoopErrorReporter when DSN is empty string (a blank setting is no Secret)", () => {
     const reporter = createErrorReporter({
-      sentryDsn: "",
+      sentryDsn: Secret.maybe(""),
       environment: "test",
       version: "1.0.0",
     });
@@ -119,7 +120,7 @@ describe("createErrorReporter", () => {
 
   it("returns SentryErrorReporter when DSN is provided", () => {
     const reporter = createErrorReporter({
-      sentryDsn: "https://fake@sentry.io/123",
+      sentryDsn: Secret.of("https://fake@sentry.io/123"),
       environment: "test",
       version: "1.0.0",
     });
@@ -130,7 +131,7 @@ describe("createErrorReporter", () => {
 describe("SentryErrorReporter user (audit G-13)", () => {
   it("never sets a process-wide user: concurrent requests would share it", () => {
     const reporter = new SentryErrorReporter({
-      dsn: "https://fake@sentry.io/123",
+      dsn: Secret.of("https://fake@sentry.io/123"),
       environment: "test",
       version: "0",
     });

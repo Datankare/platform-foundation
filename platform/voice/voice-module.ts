@@ -34,8 +34,7 @@ import {
 
 /** A speech key is configured (GOOGLE_API_KEY, ignoring blanks; never a NEXT_PUBLIC_ one, G-13). */
 function googleSpeechReady(env: EnvSource): boolean {
-  const v = env.GOOGLE_API_KEY;
-  return typeof v === "string" && v.trim() !== "";
+  return getGoogleApiKeySetting(env) !== undefined;
 }
 
 /**

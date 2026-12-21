@@ -34,7 +34,7 @@ async function revokeAtProvider(record: SessionRecord): Promise<void> {
       "revocation"
     );
     if (!refreshToken) return;
-    await getAuthProvider().signOut("", refreshToken);
+    await getAuthProvider().signOut(undefined, refreshToken);
   } catch (err) {
     logger.warn("A session's refresh token was not revoked at the provider", {
       route: "platform/auth/session-revocation",

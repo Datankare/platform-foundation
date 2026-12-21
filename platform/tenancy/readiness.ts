@@ -34,12 +34,12 @@ import {
   type DualControlledAction,
 } from "@/platform/admin/dual-control-readiness";
 import { hasDatabase, withPlatformTx } from "@/platform/data";
+import { getTenancySettings } from "@/platform/providers/environment-contract";
 import {
   getCognitoAdminCredentials,
-  getDatabaseSettings,
-  getTenancySettings,
+  getDatabaseOwnerUrl,
   getTenantDirectoryStore,
-} from "@/platform/providers/environment-contract";
+} from "@/platform/providers/secrets";
 
 export type CheckState = "ready" | "not_ready" | "not_needed" | "unknown";
 
@@ -229,7 +229,7 @@ export async function checkTenancyReadiness(
   checks.push(await databaseCheck());
 
   checks.push(
-    getDatabaseSettings().ownerUrl
+    getDatabaseOwnerUrl()
       ? {
           name: "owner_connection",
           state: "ready",

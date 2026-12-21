@@ -42,6 +42,7 @@ import {
 } from "@/platform/providers/environment-contract";
 import type { TenancyMode, TenantContext } from "./context";
 import { getTenantDirectory, normaliseHost, type TenantDirectory } from "./directory";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 export type TenantRefusalCode = Extract<
   ErrorCode,
@@ -76,7 +77,9 @@ const MAX_HOST_HEADER_LENGTH = 1024;
  * that has not said where its address comes from cannot know a request's tenant (the request is
  * answered 503, and the environment contract refuses such a deployment at boot).
  */
-export function tenantHostHeader(env: EnvSource = process.env): TenantHostHeader {
+export function tenantHostHeader(
+  env: EnvSource = deploymentSettings()
+): TenantHostHeader {
   const header = getTenantHostHeader(env);
   if (!header) {
     throw new Error(
@@ -114,7 +117,7 @@ export function requestHost(
 
 /** requestHost with the options' (or the environment's) hops and header. */
 function hostOf(request: HeaderSource, options: ResolveOptions): string | null {
-  const env = options.env ?? process.env;
+  const env = options.env ?? deploymentSettings();
   return requestHost(
     request,
     options.hops ?? getTrustedProxyHops(env),
@@ -150,7 +153,7 @@ export async function resolveForIdentity(
   request: HeaderSource | undefined,
   options: ResolveOptions = {}
 ): Promise<TenantResolution> {
-  const env = options.env ?? process.env;
+  const env = options.env ?? deploymentSettings();
   const directory = options.directory ?? getTenantDirectory();
   const settings = getTenancySettings(env);
 
@@ -186,7 +189,7 @@ export async function resolveAnonymous(
   request: HeaderSource,
   options: ResolveOptions = {}
 ): Promise<TenantResolution> {
-  const env = options.env ?? process.env;
+  const env = options.env ?? deploymentSettings();
   const directory = options.directory ?? getTenantDirectory();
   const settings = getTenancySettings(env);
   if (settings.mode === "single")

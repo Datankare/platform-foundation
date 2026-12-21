@@ -6,9 +6,7 @@ import {
   EnvironmentContractError,
   assertEnvironmentContract,
   checkEnvironmentContract,
-  getTenantDirectoryStore,
   getAuthProviderSetting,
-  getCognitoAdminCredentials,
   getCognitoSettings,
   getTenancySettings,
   getTenantHostHeader,
@@ -20,6 +18,11 @@ import {
   resolveSetting,
   type EnvSource,
 } from "@/platform/providers/environment-contract";
+import {
+  getTenantDirectoryStore,
+  getCognitoAdminCredentials,
+} from "@/platform/providers/secrets";
+import { secretWith } from "@/__tests__/helpers/secret-match";
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.c2ln";
 /** A well-formed Supabase secret key (TASK-201), built at run time for the secret scan. */
@@ -268,7 +271,7 @@ describe("the cache is chosen, never inferred (TASK-139)", () => {
         valid({
           CACHE_PROVIDER: "upstash",
           UPSTASH_REDIS_REST_URL: "https://r.upstash.io",
-          UPSTASH_REDIS_REST_TOKEN: "t",
+          UPSTASH_REDIS_REST_TOKEN: "t".repeat(40),
         })
       )
     ).toEqual([]);
@@ -1004,8 +1007,14 @@ describe("tenancy is declared (ADR-053 D1)", () => {
 
   it("resolves the admin credentials only as a complete pair, never one half", () => {
     expect(getCognitoAdminCredentials(ADMIN)).toEqual({
-      accessKeyId: ADMIN.COGNITO_ADMIN_ACCESS_KEY_ID,
-      secretAccessKey: ADMIN.COGNITO_ADMIN_SECRET_ACCESS_KEY,
+      accessKeyId: secretWith(
+        ADMIN.COGNITO_ADMIN_ACCESS_KEY_ID!,
+        "aws.sigv4.access-key-id"
+      ),
+      secretAccessKey: secretWith(
+        ADMIN.COGNITO_ADMIN_SECRET_ACCESS_KEY!,
+        "aws.sigv4.signing-key"
+      ),
     });
     expect(
       getCognitoAdminCredentials({ COGNITO_ADMIN_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE" })

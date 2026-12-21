@@ -16,6 +16,8 @@
  *   HealthProbe    → built-in probes for the database, LLM provider
  */
 
+import type { Secret } from "@/platform/kernel/secret";
+
 // ---------------------------------------------------------------------------
 // Trace Context — flows through every request
 // ---------------------------------------------------------------------------
@@ -252,8 +254,11 @@ export interface HealthProbe {
 
 /** Configuration for the observability bootstrap. */
 export interface ObservabilityConfig {
-  /** Sentry DSN. When absent, error reporter operates as no-op. */
-  sentryDsn?: string;
+  /**
+   * Sentry DSN, as the secret store holds it (getSentryDsn, TASK-241). When absent, error reporter
+   * operates as no-op.
+   */
+  sentryDsn?: Secret;
   /** Application environment (e.g., "production", "staging", "development"). */
   environment: string;
   /** Application version — attached to all error reports and traces. */

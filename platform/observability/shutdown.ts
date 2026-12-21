@@ -47,6 +47,7 @@ import {
   type EnvSource,
   type ShutdownSettings,
 } from "@/platform/providers/environment-contract";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 export type { ShutdownSettings } from "@/platform/providers/environment-contract";
 
@@ -275,10 +276,19 @@ export interface SignalTarget {
 }
 
 /**
+ * The process's own signals and exit, as a SignalTarget: only these two members, never the process
+ * object itself (which would carry its whole environment, TASK-241 round 3).
+ */
+export const processSignals: SignalTarget = {
+  on: (signal, listener) => process.on(signal, listener),
+  exit: (code) => process.exit(code),
+};
+
+/**
  * Whether this process owns its signals: Next.js leaves SIGTERM and SIGINT to the app only when
  * NEXT_MANUAL_SIG_HANDLE is set (the image sets "true").
  */
-export function ownsSignals(env: EnvSource = process.env): boolean {
+export function ownsSignals(env: EnvSource = deploymentSettings()): boolean {
   return env.NEXT_MANUAL_SIG_HANDLE === "true";
 }
 
@@ -287,8 +297,8 @@ export function ownsSignals(env: EnvSource = process.env): boolean {
  * (false where Next.js keeps the signals).
  */
 export function installShutdownHandlers(
-  target: SignalTarget = process,
-  env: EnvSource = process.env
+  target: SignalTarget = processSignals,
+  env: EnvSource = deploymentSettings()
 ): boolean {
   if (!ownsSignals(env)) return false;
   const s = state();

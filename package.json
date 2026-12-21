@@ -21,7 +21,7 @@
     "test:canary": "CANARY_BUILD=1 jest --runInBand --testPathIgnorePatterns=/node_modules/ --testPathPatterns=__tests__/canary-build.outcome.test.ts",
     "test:db": "bash scripts/test-db.sh",
     "test:db-serial": "jest --testMatch \"<rootDir>/__tests__/db-serial/**/*.serial.ts\" --runInBand",
-    "test:mutation": "stryker run",
+    "test:mutation": "stryker run && stryker run stryker.secrets.config.mjs",
     "eval:live": "TEST_EVAL_LIVE_ANTHROPIC_KEY=\"$ANTHROPIC_API_KEY\" jest --testMatch \"<rootDir>/prompts/evals/live.run.ts\" --coverage=false --runInBand",
     "typecheck": "tsc --noEmit",
     "lint:fix": "eslint . --ext .ts,.tsx,.js,.jsx --fix",

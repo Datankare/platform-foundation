@@ -21,19 +21,20 @@ import {
   isClientSecretRejection,
 } from "@/platform/auth/cognito-provider";
 import { TEST_JWKS } from "./helpers/test-jwt";
+import { Secret } from "@/platform/kernel/secret";
 
 const provider = () =>
   new CognitoAuthProvider({
     region: "us-east-1",
     userPoolId: "us-east-1_TestPool",
     clientId: "test-client-id",
-    clientSecret: "rotated-elsewhere",
+    clientSecret: Secret.of("rotated-elsewhere"),
     timeoutMs: 5000,
     jwks: TEST_JWKS,
     // The step-up reads the session's user with the administrative key (ADR-057 D7).
     adminCredentials: {
-      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      accessKeyId: Secret.of("AKIAIOSFODNN7EXAMPLE"),
+      secretAccessKey: Secret.of("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
     },
   });
 
@@ -102,7 +103,7 @@ describe("Cognito: a refused client secret (TASK-197, audit D-4)", () => {
       region: "us-east-1",
       userPoolId: "us-east-1_TestPool",
       clientId: "test-client-id",
-      clientSecret: "rotated-elsewhere",
+      clientSecret: Secret.of("rotated-elsewhere"),
       hostedUiDomain: "auth.example.com",
       timeoutMs: 5000,
       jwks: TEST_JWKS,

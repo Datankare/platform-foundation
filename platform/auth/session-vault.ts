@@ -39,21 +39,27 @@ import {
   hkdfSync,
   randomBytes,
 } from "node:crypto";
+import { isProductionContext } from "@/platform/providers/environment-contract";
 import {
   getPreviousSessionEncryptionKey,
   getSessionEncryptionKey,
-  isProductionContext,
-} from "@/platform/providers/environment-contract";
-import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+} from "@/platform/providers/secrets";
+import { globalSlot, recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { Secret, isSecret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** What a session's tokens may be opened for. */
 export type TokenUse = "identity" | "renewal" | "revocation" | "totp_enrolment";
 
-/** A user's tokens as the provider issued them. */
+/**
+ * A user's tokens as the provider issued them: Secrets on both sides of the vault (TASK-241,
+ * ADR-063 "The AuthProvider seam"). They are revealed only into the sealed plaintext
+ * (`session-vault.seal`) and come out of `open` as Secrets again.
+ */
 export interface UserTokens {
-  readonly accessToken: string;
+  readonly accessToken: Secret;
   /** Absent when the provider issued none: the session then ends with its access token. */
-  readonly refreshToken?: string;
+  readonly refreshToken?: Secret;
   /** When the access token expires, seconds since the epoch. */
   readonly expiresAt: number;
 }
@@ -61,10 +67,23 @@ export interface UserTokens {
 /** What a session holds, before sealing. */
 export type SessionTokens =
   | ({ readonly kind: "user" } & UserTokens)
+  | { readonly kind: "guest"; readonly token: Secret; readonly expiresAt: number };
+
+/** The plaintext the cipher seals: the only place a session's tokens are strings. */
+type PlainTokens =
+  | {
+      readonly kind: "user";
+      readonly accessToken: string;
+      readonly refreshToken?: string;
+      readonly expiresAt: number;
+    }
   | { readonly kind: "guest"; readonly token: string; readonly expiresAt: number };
 
-/** The sealed form, as stored. Opaque outside this module. */
-export type SealedTokens = string & { readonly __sealed: unique symbol };
+/**
+ * The sealed form, as stored: a Secret (TASK-241) — the auth_sessions.sealed_tokens column is
+ * mapped to one on read (session-store.ts) and revealed only into its own insert or update.
+ */
+export type SealedTokens = Secret;
 
 /** The session's tokens cannot be sealed or opened: no key (production), or not this key's. */
 export class SessionVaultError extends Error {
@@ -91,8 +110,21 @@ interface VaultKey {
   readonly key: Buffer;
 }
 
-function derive(secret: string): VaultKey {
-  const key = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), KEY_LABEL, 32));
+/** The AES key derived from the vault's secret, which is revealed straight into the derivation. */
+function aesKeyOf(secret: Secret): Buffer {
+  return Buffer.from(
+    hkdfSync(
+      "sha256",
+      revealSecret(secret, "session-vault.aes-key"),
+      Buffer.alloc(0),
+      KEY_LABEL,
+      32
+    )
+  );
+}
+
+function derive(secret: Secret): VaultKey {
+  const key = aesKeyOf(secret);
   // The id names the key without revealing it: a hash of the derived key under its own label.
   const id = createHash("sha256")
     .update("pf_session_key_id.v1\0")
@@ -105,20 +137,65 @@ function derive(secret: string): VaultKey {
 function vaultKeys(): VaultKey[] {
   const current = getSessionEncryptionKey();
   if (current) {
+    // A previous key equal to the current one is refused at boot (the contract); were it set, it
+    // derives the same label and changes nothing.
     const previous = getPreviousSessionEncryptionKey();
-    return previous && previous !== current
-      ? [derive(current), derive(previous)]
-      : [derive(current)];
+    return previous ? [derive(current), derive(previous)] : [derive(current)];
   }
   if (isProductionContext()) return [];
-  const g = globalThis as unknown as Record<symbol, string | undefined>;
-  if (!g[EPHEMERAL_KEY]) g[EPHEMERAL_KEY] = randomBytes(32).toString("base64url");
-  return [derive(g[EPHEMERAL_KEY] as string)];
+  // Outside production, a key made for this process — a Secret too (TASK-241, ADR-063 §9).
+  return [
+    derive(
+      globalSlot(EPHEMERAL_KEY, () => Secret.of(randomBytes(32).toString("base64url")))
+    ),
+  ];
 }
 
 /** Whether a session's tokens can be sealed here (a key is configured, or this is not production). */
 export function vaultReady(): boolean {
   return vaultKeys().length > 0;
+}
+
+/**
+ * The tokens as the cipher's plaintext: each revealed (`session-vault.seal`) straight into the
+ * object `JSON.stringify` encrypts, and never kept.
+ */
+function plaintextOf(tokens: SessionTokens): string {
+  if (tokens.kind === "guest") {
+    return JSON.stringify({
+      kind: "guest",
+      token: revealSecret(genuine(tokens.token), "session-vault.seal"),
+      expiresAt: tokens.expiresAt,
+    } satisfies PlainTokens);
+  }
+  return JSON.stringify({
+    kind: "user",
+    accessToken: revealSecret(genuine(tokens.accessToken), "session-vault.seal"),
+    ...(tokens.refreshToken
+      ? { refreshToken: revealSecret(genuine(tokens.refreshToken), "session-vault.seal") }
+      : {}),
+    expiresAt: tokens.expiresAt,
+  } satisfies PlainTokens);
+}
+
+/** `token`, when a copy of the kernel made it: a string or a forged object is refused. */
+function genuine(token: Secret): Secret {
+  if (!isSecret(token)) throw new TypeError("a session's token is a Secret");
+  return token;
+}
+
+/** The opened plaintext as Secrets again: no session token leaves the vault as a string. */
+function secretsOf(plain: PlainTokens): SessionTokens {
+  if (plain.kind === "guest") {
+    return { kind: "guest", token: Secret.of(plain.token), expiresAt: plain.expiresAt };
+  }
+  const refreshToken = Secret.maybe(plain.refreshToken);
+  return {
+    kind: "user",
+    accessToken: Secret.of(plain.accessToken),
+    ...(refreshToken ? { refreshToken } : {}),
+    expiresAt: plain.expiresAt,
+  };
 }
 
 /** Seal `tokens` for the session whose id hash is `idHash`. */
@@ -131,14 +208,16 @@ export function sealTokens(tokens: SessionTokens, idHash: string): SealedTokens 
   });
   cipher.setAAD(Buffer.from(`${VERSION}\0${idHash}`, "utf8"));
   const body = Buffer.concat([
-    cipher.update(JSON.stringify(tokens), "utf8"),
+    cipher.update(plaintextOf(tokens), "utf8"),
     cipher.final(),
     cipher.getAuthTag(),
   ]);
-  return `${VERSION}.${key.label}.${nonce.toString("base64url")}.${body.toString("base64url")}` as SealedTokens;
+  return Secret.of(
+    `${VERSION}.${key.label}.${nonce.toString("base64url")}.${body.toString("base64url")}`
+  );
 }
 
-function isTokens(value: unknown): value is SessionTokens {
+function isTokens(value: unknown): value is PlainTokens {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   if (typeof v.expiresAt !== "number" || !Number.isFinite(v.expiresAt)) return false;
@@ -151,8 +230,17 @@ function isTokens(value: unknown): value is SessionTokens {
   );
 }
 
-function open(sealed: string, idHash: string): SessionTokens {
-  const m = SEALED.exec(sealed);
+function open(sealed: SealedTokens, idHash: string): SessionTokens {
+  return openText(revealSecret(sealed, "session-vault.sealed.open"), idHash);
+}
+
+/**
+ * The tokens of one sealed text (its parts: key label, nonce, cipher text with tag), the text
+ * handed straight in by `open`, which reveals it (round 4, R3-N2: no reveal's result is held in a
+ * local).
+ */
+function openText(sealedText: string, idHash: string): SessionTokens {
+  const m = SEALED.exec(sealedText);
   if (!m) throw new SessionVaultError("unreadable");
   const keys = vaultKeys();
   if (keys.length === 0) throw new SessionVaultError("no_key");
@@ -178,7 +266,7 @@ function open(sealed: string, idHash: string): SessionTokens {
     ]).toString("utf8");
     const parsed: unknown = JSON.parse(text);
     if (!isTokens(parsed)) throw new SessionVaultError("unreadable");
-    return parsed;
+    return secretsOf(parsed);
   } catch {
     throw new SessionVaultError("unreadable");
   }
@@ -187,8 +275,8 @@ function open(sealed: string, idHash: string): SessionTokens {
 /** What opening for a use hands back: only what that use needs. */
 export interface OpenedIdentity {
   readonly kind: "user" | "guest";
-  /** The user's access token, or the guest's token. */
-  readonly token: string;
+  /** The user's access token, or the guest's token: a Secret (TASK-241). */
+  readonly token: Secret;
   readonly expiresAt: number;
   /** Whether an expired access token can be renewed (a refresh token is held). */
   readonly renewable: boolean;
@@ -216,9 +304,10 @@ export function openForProvider(
   sealed: SealedTokens,
   idHash: string,
   use: Exclude<TokenUse, "identity">
-): string | null {
+): Secret | null {
   const t = open(sealed, idHash);
   if (t.kind !== "user") return null;
+  // TASK-241: a provider token leaves the vault as a Secret, revealed only into Cognito's call.
   if (use === "totp_enrolment") return t.accessToken;
   return t.refreshToken ?? null;
 }
@@ -255,8 +344,13 @@ export function resealFor(
 }
 
 /** Whether `sealed` was sealed under the current key (false: a rotation has not reached it yet). */
-export function sealedUnderCurrentKey(sealed: string): boolean {
-  const m = SEALED.exec(sealed);
+export function sealedUnderCurrentKey(sealed: SealedTokens): boolean {
+  return labelIsCurrent(revealSecret(sealed, "session-vault.sealed.open"));
+}
+
+/** Whether a sealed text names the current key (its label only is read from it). */
+function labelIsCurrent(sealedText: string): boolean {
+  const m = SEALED.exec(sealedText);
   const [key] = vaultKeys();
   return Boolean(m && key && m[1] === key.label);
 }

@@ -36,6 +36,7 @@ import {
   type SourceAudioFormat,
 } from "./audio-format-types";
 import { PassthroughConverter } from "./passthrough-converter";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 /** Test audio a kit target may need (the 56f-1 fixture set, by file name). */
 export type AudioFixtureSet = Readonly<Record<string, Uint8Array>>;
@@ -304,6 +305,8 @@ export function installAudioConverter(env: EnvSource): void {
 /** The slot's wrapped instance: the one way a route converts audio. */
 export function getAudioConverter(): AudioFormatConverter {
   return getSingleton<AudioFormatConverter>(AUDIO_CONVERTER_INSTANCE_KEY, () =>
-    wrapAudioConverter(selectedAudioConverter(process.env).create(process.env))
+    wrapAudioConverter(
+      selectedAudioConverter(deploymentSettings()).create(deploymentSettings())
+    )
   );
 }

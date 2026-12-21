@@ -35,11 +35,27 @@ import {
   randomToken,
   sameState,
   ssoRedirectUri,
+  type SsoAttempt,
 } from "@/platform/auth/sso";
 import { GET as start } from "@/app/api/auth/sso/[provider]/route";
 import { POST as callback } from "@/app/api/auth/sso/callback/route";
+import { secretWith } from "@/__tests__/helpers/secret-match";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "./helpers/reveal";
 
 const ORIGIN = "https://staging.example.com";
+
+/** A minted token's text, as the attempt cookie carries it (TASK-241: a Secret until then). */
+const text = (s: Secret): string => revealSecret(s, "sso.state.cookie");
+
+/** An attempt with its Secrets as text, to compare two attempts by value. */
+const plainAttempt = (a: SsoAttempt | null) =>
+  a && {
+    ...a,
+    state: text(a.state),
+    verifier: revealSecret(a.verifier, "sso.pkce.cookie"),
+  };
 const SSO_ENV = {
   AUTH_PROVIDER: "cognito",
   NEXT_PUBLIC_COGNITO_USER_POOL_ID: "us-east-1_AbC123",
@@ -70,14 +86,16 @@ function b64url(o: unknown): string {
 describe("sso helpers", () => {
   it("randomToken is 43 base64url characters and unique", () => {
     const a = randomToken();
-    expect(a).toMatch(/^[\w-]{43}$/);
-    expect(randomToken()).not.toBe(a);
+    expect(String(a)).toBe("[redacted]");
+    expect(JSON.stringify({ a })).toBe('{"a":"[redacted]"}');
+    expect(text(a)).toMatch(/^[\w-]{43}$/);
+    expect(text(randomToken())).not.toBe(text(a));
   });
 
   it("pkceChallenge is the RFC 7636 S256 transform (Appendix B vector)", async () => {
-    expect(await pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
-      "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-    );
+    expect(
+      await pkceChallenge(Secret.of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"))
+    ).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   });
 
   it("round-trips an attempt and rejects malformed cookies", () => {
@@ -86,14 +104,16 @@ describe("sso helpers", () => {
       state: randomToken(),
       verifier: randomToken(),
     };
-    expect(decodeSsoAttempt(encodeSsoAttempt(attempt))).toEqual(attempt);
+    expect(plainAttempt(decodeSsoAttempt(encodeSsoAttempt(attempt)))).toEqual(
+      plainAttempt(attempt)
+    );
     for (const bad of [
       undefined,
       "",
       "google.short.short",
-      `facebook.${randomToken()}.${randomToken()}`,
-      `google.${randomToken()}`,
-      `google.${randomToken()}.${randomToken()}.x`,
+      `facebook.${token()}.${token()}`,
+      `google.${token()}`,
+      `google.${token()}.${token()}.x`,
     ]) {
       expect(decodeSsoAttempt(bad)).toBeNull();
     }
@@ -101,9 +121,10 @@ describe("sso helpers", () => {
 
   it("sameState is exact", () => {
     const s = randomToken();
-    expect(sameState(s, s)).toBe(true);
-    expect(sameState(s, s.slice(0, -1) + (s.endsWith("A") ? "B" : "A"))).toBe(false);
-    expect(sameState(s, s + "x")).toBe(false);
+    const t = revealSecret(s, "sso.state.cookie");
+    expect(sameState(s, t)).toBe(true);
+    expect(sameState(s, t.slice(0, -1) + (t.endsWith("A") ? "B" : "A"))).toBe(false);
+    expect(sameState(s, t + "x")).toBe(false);
     expect(sameState(s, undefined)).toBe(false);
   });
 
@@ -116,13 +137,21 @@ describe("sso helpers", () => {
 
   it("idTokenIdentity reads the email claims, safely", () => {
     const tok = `h.${b64url({ email: "r@x.com", email_verified: "true" })}.s`;
-    expect(idTokenIdentity(tok)).toEqual({ email: "r@x.com", emailVerified: true });
-    expect(idTokenIdentity(`h.${b64url({ email_verified: false })}.s`)).toEqual({
+    expect(idTokenIdentity(Secret.of(tok))).toEqual({
+      email: "r@x.com",
+      emailVerified: true,
+    });
+    expect(
+      idTokenIdentity(Secret.of(`h.${b64url({ email_verified: false })}.s`))
+    ).toEqual({
       email: "",
       emailVerified: false,
     });
     expect(idTokenIdentity(undefined)).toEqual({ email: "", emailVerified: false });
-    expect(idTokenIdentity("not.a+jwt.x")).toEqual({ email: "", emailVerified: false });
+    expect(idTokenIdentity(Secret.of("not.a+jwt.x"))).toEqual({
+      email: "",
+      emailVerified: false,
+    });
   });
 });
 
@@ -151,15 +180,22 @@ describe("GET /api/auth/sso/[provider]", () => {
     const cookie = res.cookies.get(SSO_COOKIE);
     const attempt = decodeSsoAttempt(cookie?.value);
     expect(attempt).not.toBeNull();
-    expect(options.state).toBe(attempt?.state);
-    expect(options.codeChallenge).toBe(await pkceChallenge(attempt?.verifier as string));
-    expect(options.codeChallenge).not.toBe(attempt?.verifier);
+    // TASK-241 round 2: the state crosses the seam as a Secret, never its text.
+    expect(options.state).toEqual(
+      secretWith(revealSecret(attempt!.state, "sso.state.cookie"), "sso.state.redirect")
+    );
+    expect(options.codeChallenge).toBe(await pkceChallenge(attempt!.verifier));
+    expect(options.codeChallenge).not.toBe(
+      revealMaybe(attempt?.verifier, "sso.pkce.cookie")
+    );
     expect(cookie).toMatchObject({
       httpOnly: true,
       sameSite: "lax",
       path: "/api/auth/sso",
     });
-    expect(res.headers.get("location")).not.toContain(attempt?.verifier as string);
+    expect(res.headers.get("location")).not.toContain(
+      revealSecret(attempt!.verifier, "sso.pkce.cookie")
+    );
   });
 
   it("refuses an unconfigured or unknown provider without calling the provider", async () => {
@@ -206,9 +242,15 @@ function callbackReq(body: unknown, cookie?: string) {
   );
 }
 
+/** A fresh token's text (a forged cookie, a body field: what a browser would send). */
+function token(): string {
+  return text(randomToken());
+}
+
 function attemptCookie(state = randomToken(), verifier = randomToken()) {
   return {
-    state,
+    // The state as the browser sends it back in the callback's body.
+    state: text(state),
     verifier,
     cookie: encodeSsoAttempt({ provider: "google", state, verifier }),
   };
@@ -229,9 +271,9 @@ describe("POST /api/auth/sso/callback", () => {
     mockProvider.handleSsoCallback.mockResolvedValue({
       success: true,
       userId: "u-1",
-      accessToken: "access",
-      refreshToken: "refresh",
-      idToken: `h.${b64url({ email: "r@x.com", email_verified: true })}.s`,
+      accessToken: Secret.of("access"),
+      refreshToken: Secret.of("refresh"),
+      idToken: Secret.of(`h.${b64url({ email: "r@x.com", email_verified: true })}.s`),
       expiresIn: 3600,
     });
 
@@ -259,14 +301,19 @@ describe("POST /api/auth/sso/callback", () => {
       "google",
       "the-code",
       `${ORIGIN}/auth/callback`,
-      { codeVerifier: verifier }
+      {
+        codeVerifier: secretWith(
+          revealSecret(verifier, "sso.pkce.cookie"),
+          "sso.pkce.code-exchange"
+        ),
+      }
     );
     expect(cleared(res)).toBe(true);
   });
 
   it("refuses a state that doesn't match, and never exchanges", async () => {
     const { cookie } = attemptCookie();
-    const res = await callbackReq({ code: "c", state: randomToken() }, cookie);
+    const res = await callbackReq({ code: "c", state: token() }, cookie);
     expect(res.status).toBe(401);
     expect((await res.json()).code).toBe("auth.sso_failed");
     expect(mockProvider.handleSsoCallback).not.toHaveBeenCalled();
@@ -275,7 +322,7 @@ describe("POST /api/auth/sso/callback", () => {
 
   it("refuses when there is no attempt from this browser", async () => {
     for (const cookie of [undefined, "garbage"]) {
-      const res = await callbackReq({ code: "c", state: randomToken() }, cookie);
+      const res = await callbackReq({ code: "c", state: token() }, cookie);
       expect((await res.json()).code).toBe("auth.sso_failed");
     }
     expect(mockProvider.handleSsoCallback).not.toHaveBeenCalled();
@@ -334,9 +381,9 @@ describe("single sign-on returns to the page asked for (TASK-222, E-113)", () =>
     mockProvider.handleSsoCallback.mockResolvedValue({
       success: true,
       userId: "u-1",
-      accessToken: "access",
-      refreshToken: "refresh",
-      idToken: `h.${b64url({ email: "r@x.com", email_verified: true })}.s`,
+      accessToken: Secret.of("access"),
+      refreshToken: Secret.of("refresh"),
+      idToken: Secret.of(`h.${b64url({ email: "r@x.com", email_verified: true })}.s`),
       expiresIn: 3600,
     });
 
@@ -352,7 +399,7 @@ describe("single sign-on returns to the page asked for (TASK-222, E-113)", () =>
     expect(res.headers.get("location")).not.toContain("section");
     signedOn();
     const done = await callbackReq(
-      { code: "the-code", state: attempt!.state },
+      { code: "the-code", state: text(attempt!.state) },
       res.cookies.get(SSO_COOKIE)!.value
     );
     expect(await done.json()).toMatchObject({
@@ -381,8 +428,8 @@ describe("single sign-on returns to the page asked for (TASK-222, E-113)", () =>
   );
 
   it("hostile:forged-cookie — an attempt cookie naming another site is never answered", async () => {
-    const state = randomToken();
-    const forged = `google.${state}.${randomToken()}.${Buffer.from("//evil.example/").toString("base64url")}`;
+    const state = token();
+    const forged = `google.${state}.${token()}.${Buffer.from("//evil.example/").toString("base64url")}`;
     signedOn();
     const res = await callbackReq({ code: "the-code", state }, forged);
     expect(res.status).toBe(200);
@@ -404,10 +451,12 @@ describe("single sign-on returns to the page asked for (TASK-222, E-113)", () =>
       verifier: randomToken(),
       returnTo: "/a?b=c#d",
     };
-    expect(decodeSsoAttempt(encodeSsoAttempt(attempt))).toEqual(attempt);
+    expect(plainAttempt(decodeSsoAttempt(encodeSsoAttempt(attempt)))).toEqual(
+      plainAttempt(attempt)
+    );
     expect(
       decodeSsoAttempt(
-        `google.${randomToken()}.${randomToken()}.${Buffer.from("evil").toString("base64url")}`
+        `google.${token()}.${token()}.${Buffer.from("evil").toString("base64url")}`
       )
     ).toBeNull();
   });

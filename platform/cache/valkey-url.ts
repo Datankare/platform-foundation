@@ -18,6 +18,7 @@
  */
 
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { Secret } from "@/platform/kernel/secret";
 
 /** A VALKEY_URL the platform will not use; `code` names it for the boot report. */
 export class ValkeyUrlError extends Error {
@@ -42,8 +43,11 @@ export interface ValkeyEndpoint {
   readonly tls: boolean;
   readonly host: string;
   readonly port: number;
-  readonly username?: string;
-  readonly password?: string;
+  /**
+   * The URL's user and password, each a Secret (TASK-241): revealed only into the client's options.
+   */
+  readonly username?: Secret;
+  readonly password?: Secret;
   readonly db: number;
 }
 
@@ -95,8 +99,8 @@ export function parseValkeyUrl(url: string, allowPlaintext: boolean): ValkeyEndp
     // URL keeps IPv6 literals bracketed; the socket wants the bare address.
     host: parsed.hostname.replace(/^\[(.*)\]$/, "$1"),
     port: parsed.port ? Number(parsed.port) : 6379,
-    ...(username !== undefined ? { username } : {}),
-    ...(password !== undefined ? { password } : {}),
+    ...(username !== undefined ? { username: Secret.of(username) } : {}),
+    ...(password !== undefined ? { password: Secret.of(password) } : {}),
     db: path === "" ? 0 : Number(path),
   };
 }

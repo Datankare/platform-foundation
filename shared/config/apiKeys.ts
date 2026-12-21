@@ -1,23 +1,14 @@
-export function getGoogleApiKey(): string {
-  const key = process.env.GOOGLE_API_KEY;
-  if (!key) throw new Error("GOOGLE_API_KEY is not configured");
-  return key;
-}
-
-export function getAnthropicApiKey(): string {
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) throw new Error("ANTHROPIC_API_KEY is not configured");
-  return key;
-}
-
 /**
- * The Google API key as the translation and voice provider slots check it at boot:
- * GOOGLE_API_KEY, else "" (missing — the slot warns). NEXT_PUBLIC_GOOGLE_API_KEY is no longer
- * read: a NEXT_PUBLIC_ value is shipped to browsers, and the environment contract refuses it
- * (audit G-13).
+ * shared/config/apiKeys.ts — the provider keys' getters, kept at this path for their importers
+ *
+ * TASK-241 (ADR-063): each key is a secret, read only by platform/providers/secrets.ts
+ * (server-only) and handed out as a Secret, revealed by name inside the call that sends it. This
+ * file re-exports the getters so existing imports keep working; it reads nothing itself.
+ * getAnthropicApiKey returns undefined when unset (it threw before; it had no caller).
  */
-export function getGoogleApiKeySetting(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): string {
-  return env.GOOGLE_API_KEY ?? "";
-}
+
+export {
+  getAnthropicApiKey,
+  getGoogleApiKey,
+  getGoogleApiKeySetting,
+} from "@/platform/providers/secrets";

@@ -23,7 +23,8 @@
 
 import Redis, { type RedisOptions } from "ioredis";
 import { GuardedValkeyConnector } from "./valkey-connector";
-import { parseValkeyUrl } from "./valkey-url";
+import { parseValkeyUrl, type ValkeyEndpoint } from "./valkey-url";
+import type { Secret } from "@/platform/kernel/secret";
 import type {
   CacheGetOptions,
   CacheHealthStatus,
@@ -33,13 +34,15 @@ import type {
 import { PROBE_FAILED, logCaught } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
 import { boundedDefaultTtl, boundedTtl } from "./ttl";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 export interface ValkeyCacheConfig {
   /**
    * rediss://[user:password@]host:port[/db] — redis:// only with allowPlaintext. No query string
-   * or fragment (refused: ioredis would read it as options overriding TLS and timeouts).
+   * or fragment (refused: ioredis would read it as options overriding TLS and timeouts). A Secret
+   * (TASK-241): the URL carries the password.
    */
-  url: string;
+  url: Secret;
   /** PEM bundle of the CA that signed the server's certificate (a private CA). */
   caCert?: string;
   /** Allow redis:// (plain TCP) — a local or CI run only (the environment contract). */
@@ -64,15 +67,20 @@ export interface ValkeyCacheConfig {
  */
 export function valkeyConnectionOptions(config: ValkeyCacheConfig): {
   options: RedisOptions;
+  endpoint: ValkeyEndpoint;
 } {
   // The coded refusal (ValkeyUrlError, config.valkey_url_invalid) for any URL it will not use.
-  const endpoint = parseValkeyUrl(config.url, config.allowPlaintext === true);
+  const parseUrl = () =>
+    parseValkeyUrl(
+      revealSecret(config.url, "valkey.url.parse"),
+      config.allowPlaintext === true
+    );
+  const endpoint = parseUrl();
   const timeoutMs = config.timeoutMs ?? 5000;
   const options: RedisOptions = {
     host: endpoint.host,
     port: endpoint.port,
-    ...(endpoint.username !== undefined ? { username: endpoint.username } : {}),
-    ...(endpoint.password !== undefined ? { password: endpoint.password } : {}),
+    // The user and password (Secrets) are revealed only into the client's own call (TASK-241).
     db: endpoint.db,
     lazyConnect: true,
     connectTimeout: timeoutMs,
@@ -92,7 +100,7 @@ export function valkeyConnectionOptions(config: ValkeyCacheConfig): {
       ...(config.caCert ? { ca: [config.caCert] } : {}),
     };
   }
-  return { options };
+  return { options, endpoint };
 }
 
 /** A glob pattern matching exactly the keys that start with `prefix`. */
@@ -109,8 +117,18 @@ export class ValkeyCacheProvider implements CacheProvider {
 
   constructor(config: ValkeyCacheConfig) {
     // Options only, never the URL: nothing in VALKEY_URL can override them (review 10 M6).
-    const { options } = valkeyConnectionOptions(config);
-    this.client = new Redis(options);
+    const { options, endpoint } = valkeyConnectionOptions(config);
+    const connectClient = () =>
+      new Redis({
+        ...options,
+        ...(endpoint.username !== undefined
+          ? { username: revealSecret(endpoint.username, "valkey.ioredis.username") }
+          : {}),
+        ...(endpoint.password !== undefined
+          ? { password: revealSecret(endpoint.password, "valkey.ioredis.password") }
+          : {}),
+      });
+    this.client = connectClient();
     // Errors reach the caller through its command; the event is noted, never thrown.
     this.client.on("error", () => undefined);
     this.namespace = config.namespace ?? "pf:";

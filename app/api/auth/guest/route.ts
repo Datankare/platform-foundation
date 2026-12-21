@@ -122,6 +122,7 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
       kind: "guest",
       subject: guestId,
       method: "guest",
+      // TASK-241: the Secret goes to the vault whole, revealed only into its seal.
       tokens: { kind: "guest", token, expiresAt },
     });
   } catch (err) {

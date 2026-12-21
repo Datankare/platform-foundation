@@ -47,6 +47,7 @@ import { resolveAnonymous } from "@/platform/tenancy/resolve";
 import type { EnvSource } from "@/platform/providers/environment-contract";
 import { logger } from "@/lib/logger";
 import { readSongLimits, type SongLimits } from "./audio-request";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 export interface AudioOfferFlags {
   readonly musicIdentification: boolean;
@@ -61,7 +62,9 @@ export interface AudioOffer extends AudioOfferFlags {
 }
 
 /** The offer from the settings alone, read from the feature registry (pure). */
-export function audioOfferFromEnv(env: EnvSource = process.env): AudioOfferFlags {
+export function audioOfferFromEnv(
+  env: EnvSource = deploymentSettings()
+): AudioOfferFlags {
   const f = featureAvailability(env);
   const music = f.music_identification;
   const preview = music?.available === true && music.preview === true;
@@ -174,7 +177,7 @@ async function readOffer(
   forwardedHost: string | null,
   options: { readonly env?: EnvSource; readonly directory?: TenantDirectory }
 ): Promise<AudioOffer> {
-  const env = options.env ?? process.env;
+  const env = options.env ?? deploymentSettings();
   const flags = audioOfferFromEnv(env);
   const music = flags.musicIdentification || flags.musicPreview;
   if (!music && !flags.audioUpload) return Object.freeze({ ...flags, songLimits: null });

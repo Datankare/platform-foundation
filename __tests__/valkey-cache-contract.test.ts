@@ -32,6 +32,8 @@ import {
 } from "@/platform/auth/token-verification";
 import type { TokenPayload } from "@/platform/auth/types";
 import { startValkey, valkeyDescribe, type RunningValkey } from "./helpers/valkey-server";
+import { Secret } from "@/platform/kernel/secret";
+import { revealMaybe } from "./helpers/reveal";
 
 let server: RunningValkey;
 const open: ValkeyCacheProvider[] = [];
@@ -39,7 +41,7 @@ function provider(
   over: Partial<ConstructorParameters<typeof ValkeyCacheProvider>[0]> = {}
 ) {
   const p = new ValkeyCacheProvider({
-    url: server.url,
+    url: Secret.of(server.url),
     caCert: server.caPem,
     namespace: "contract:",
     timeoutMs: 2000,
@@ -52,7 +54,7 @@ function provider(
 describe("connection options (no server needed)", () => {
   it("rediss:// is TLS verify-full: the URL's host is the name checked, never unverified", () => {
     const { options } = valkeyConnectionOptions({
-      url: "rediss://:pw@cache.internal:6380",
+      url: Secret.of("rediss://:pw@cache.internal:6380"),
     });
     expect(options.tls).toEqual({ servername: "cache.internal" });
     expect(JSON.stringify(options)).not.toMatch(/rejectUnauthorized/);
@@ -60,7 +62,7 @@ describe("connection options (no server needed)", () => {
 
   it("a private CA is passed as the only trust anchor given", () => {
     const { options } = valkeyConnectionOptions({
-      url: "rediss://h:1",
+      url: Secret.of("rediss://h:1"),
       caCert: "-----BEGIN CERTIFICATE-----x",
     });
     expect(options.tls).toEqual({
@@ -70,14 +72,19 @@ describe("connection options (no server needed)", () => {
   });
 
   it("redis:// is refused unless allowed (local/CI); other schemes always", () => {
-    expect(() => valkeyConnectionOptions({ url: "redis://h:6379" })).toThrow(
+    expect(() => valkeyConnectionOptions({ url: Secret.of("redis://h:6379") })).toThrow(
       /rediss:\/\//
     );
     expect(
-      valkeyConnectionOptions({ url: "redis://h:6379", allowPlaintext: true }).options.tls
+      valkeyConnectionOptions({ url: Secret.of("redis://h:6379"), allowPlaintext: true })
+        .options.tls
     ).toBeUndefined();
-    expect(() => valkeyConnectionOptions({ url: "https://h" })).toThrow(/rediss:\/\//);
-    expect(() => valkeyConnectionOptions({ url: "not a url" })).toThrow(/not a URL/);
+    expect(() => valkeyConnectionOptions({ url: Secret.of("https://h") })).toThrow(
+      /rediss:\/\//
+    );
+    expect(() => valkeyConnectionOptions({ url: Secret.of("not a url") })).toThrow(
+      /not a URL/
+    );
   });
 
   // Review 10 M6: ioredis reads a connection URL's query parameters as options, overriding the
@@ -93,38 +100,47 @@ describe("connection options (no server needed)", () => {
     "rediss://cache.internal:6380/#frag",
     "rediss://cache.internal:6380/0?",
   ])("a query string or fragment is refused: %s", (url) => {
-    expect(() => valkeyConnectionOptions({ url })).toThrow(/query string or fragment/);
-    expect(() => new ValkeyCacheProvider({ url })).toThrow(/query string or fragment/);
+    expect(() => valkeyConnectionOptions({ url: Secret.of(url) })).toThrow(
+      /query string or fragment/
+    );
+    expect(() => new ValkeyCacheProvider({ url: Secret.of(url) })).toThrow(
+      /query string or fragment/
+    );
   });
 
   it("host, port, user, password and database are passed explicitly, with TLS and the timeout", () => {
-    const { options } = valkeyConnectionOptions({
-      url: "rediss://app%40x:p%3Aw@cache.internal:6380/3",
+    const { options, endpoint } = valkeyConnectionOptions({
+      url: Secret.of("rediss://app%40x:p%3Aw@cache.internal:6380/3"),
       timeoutMs: 1234,
     });
+    // TASK-241: the user and password stay Secrets until the client's own call reveals them.
+    expect(options).not.toHaveProperty("password");
+    expect(String(endpoint.password)).toBe("[redacted]");
+    expect(revealMaybe(endpoint.username, "valkey.ioredis.username")).toBe("app@x");
+    expect(revealMaybe(endpoint.password, "valkey.ioredis.password")).toBe("p:w");
     expect(options).toMatchObject({
       host: "cache.internal",
       port: 6380,
-      username: "app@x",
-      password: "p:w",
       db: 3,
       commandTimeout: 1234,
       connectTimeout: 1234,
       maxRetriesPerRequest: 1,
       tls: { servername: "cache.internal" },
     });
-    expect(valkeyConnectionOptions({ url: "rediss://h" }).options).toMatchObject({
+    expect(
+      valkeyConnectionOptions({ url: Secret.of("rediss://h") }).options
+    ).toMatchObject({
       port: 6379,
       db: 0,
     });
-    expect(() => valkeyConnectionOptions({ url: "rediss://h:1/x" })).toThrow(
+    expect(() => valkeyConnectionOptions({ url: Secret.of("rediss://h:1/x") })).toThrow(
       /database number/
     );
   });
 
   it("the client a provider builds keeps TLS and the command timeout (nothing in the URL overrides them)", async () => {
     const p = new ValkeyCacheProvider({
-      url: "rediss://cache.internal:6380/2",
+      url: Secret.of("rediss://cache.internal:6380/2"),
       caCert: "PEM",
       timeoutMs: 5000,
     });
@@ -200,7 +216,7 @@ valkeyDescribe("against a real server, over TLS", () => {
 
   it("a name the certificate does not carry is refused (verify-full)", async () => {
     const p = provider({
-      url: `rediss://:${server.password}@127.0.0.1:${server.port}`,
+      url: Secret.of(`rediss://:${server.password}@127.0.0.1:${server.port}`),
       timeoutMs: 1000,
     });
     expect((await p.health()).connected).toBe(false);
@@ -208,7 +224,7 @@ valkeyDescribe("against a real server, over TLS", () => {
 
   it("a wrong password is refused", async () => {
     const p = provider({
-      url: `rediss://:wrong@localhost:${server.port}`,
+      url: Secret.of(`rediss://:wrong@localhost:${server.port}`),
       timeoutMs: 1000,
     });
     await expect(p.get("x")).rejects.toThrow();
@@ -234,13 +250,13 @@ valkeyDescribe("against a real server, over TLS", () => {
       kind: "valid",
       payload,
     }));
-    await a.verify("tok", claims, ask);
+    await a.verify(Secret.of("tok"), claims, ask);
     // B, another instance, is answered from the shared entry: no second GetUser.
-    expect(await b.verify("tok", claims, ask)).toEqual(payload);
+    expect(await b.verify(Secret.of("tok"), claims, ask)).toEqual(payload);
     expect(ask).toHaveBeenCalledTimes(1);
     // Revoked on B; A's next request does not use the entry.
     await revokeTokenVerification("user-1", cacheB);
-    await a.verify("tok", claims, ask);
+    await a.verify(Secret.of("tok"), claims, ask);
     expect(ask).toHaveBeenCalledTimes(2);
   });
 });

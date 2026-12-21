@@ -16,6 +16,9 @@
 import type { Pool, PoolConfig } from "pg";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
 import { getDatabaseSettings } from "@/platform/providers/environment-contract";
+import { getDatabaseOwnerUrl, getDatabaseUrl } from "@/platform/providers/secrets";
+import type { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 export type PoolRole = "request" | "owner";
 
@@ -29,9 +32,12 @@ interface Pools {
   pools: Partial<Record<PoolRole, Promise<Pool>>>;
 }
 
-export function poolConfig(role: PoolRole): PoolConfig {
-  const s = getDatabaseSettings();
-  const url = role === "request" ? s.url : s.ownerUrl;
+/**
+ * The role's connection URL (a Secret, TASK-241): revealed only inside the driver's constructor
+ * call (defaultFactory). Throws, naming the setting, when it is not set.
+ */
+export function connectionUrl(role: PoolRole): Secret {
+  const url = role === "request" ? getDatabaseUrl() : getDatabaseOwnerUrl();
   if (!url) {
     throw new Error(
       role === "request"
@@ -39,6 +45,16 @@ export function poolConfig(role: PoolRole): PoolConfig {
         : "DATABASE_OWNER_URL is not set — operator paths need the owner connection"
     );
   }
+  return url;
+}
+
+/**
+ * The pool's options for a role, without the connection string (TASK-241: the URL is a Secret,
+ * added by defaultFactory inside the driver's call). Throws when the role's URL is not set.
+ */
+export function poolConfig(role: PoolRole): PoolConfig {
+  connectionUrl(role);
+  const s = getDatabaseSettings();
   // Encrypted and verified, or (local and CI only, refused elsewhere by the contract) plaintext.
   // Never encrypted-but-unverified: that is open to a man in the middle.
   const ssl =
@@ -46,7 +62,6 @@ export function poolConfig(role: PoolRole): PoolConfig {
       ? false
       : { rejectUnauthorized: true, ...(s.sslCa ? { ca: s.sslCa } : {}) };
   return {
-    connectionString: url,
     ssl,
     max: s.poolMax,
     // Serverless instances freeze between requests; idle connections are closed promptly so the
@@ -63,7 +78,16 @@ export function poolConfig(role: PoolRole): PoolConfig {
 // imported where no database is ever reached (and where Node's driver cannot load) without it.
 const defaultFactory: PoolFactory = async (role) => {
   const { Pool: PgPool } = await import("pg");
-  const pool = new PgPool(poolConfig(role));
+  const url = connectionUrl(role);
+  const createPool = () =>
+    new PgPool({
+      ...poolConfig(role),
+      connectionString:
+        role === "request"
+          ? revealSecret(url, "postgres.pool.connection-string")
+          : revealSecret(url, "postgres.owner-pool.connection-string"),
+    });
+  const pool = createPool();
   // An idle client's error (the server closed it) must not crash the process; the next checkout
   // gets a fresh connection.
   pool.on("error", () => undefined);
@@ -79,7 +103,7 @@ function state(): Pools {
  * without one (mock and CI runs) asks this, never whether a Supabase URL happens to be set.
  */
 export function hasDatabase(): boolean {
-  return getDatabaseSettings().url !== undefined;
+  return getDatabaseUrl() !== undefined;
 }
 
 export function getPool(role: PoolRole): Promise<Pool> {

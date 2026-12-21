@@ -5,6 +5,8 @@
  * and idempotent initialization.
  */
 
+import { secretWith } from "@/__tests__/helpers/secret-match";
+
 jest.mock("@/lib/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
@@ -149,9 +151,14 @@ describe("Provider Registry", () => {
         userPoolId: "us-east-1_TestPool",
         clientId: "test-client",
         hostedUiDomain: "pf.auth.us-east-1.amazoncognito.com",
-        clientSecret: "s".repeat(52),
-        adminCredentials: { accessKeyId: fakeKeyId },
+        clientSecret: secretWith("s".repeat(52), "cognito.secret-hash.hmac"),
+        adminCredentials: {
+          accessKeyId: secretWith(fakeKeyId, "aws.sigv4.access-key-id"),
+        },
       });
+      // TASK-241 (ADR-063 D3): the provider holds them; the environment no longer does.
+      expect(process.env.COGNITO_CLIENT_SECRET).toBeUndefined();
+      expect(process.env.COGNITO_ADMIN_ACCESS_KEY_ID).toBeUndefined();
     } finally {
       delete process.env.NEXT_PUBLIC_COGNITO_HOSTED_UI_DOMAIN;
       delete process.env.COGNITO_CLIENT_SECRET;
@@ -298,8 +305,16 @@ const realAuth = (): void => {
 const AUTH_COMPAT = "auth-init backward compat";
 
 describe(AUTH_COMPAT, () => {
+  // TASK-241: initProviders moves every secret setting out of process.env (ADR-063 D3), so a test
+  // must not lean on the settings an earlier test left behind: each starts from the same
+  // environment and sets what it needs.
+  let saved: NodeJS.ProcessEnv;
   beforeEach(() => {
     jest.resetModules();
+    saved = { ...process.env };
+  });
+  afterEach(() => {
+    process.env = saved;
   });
 
   it("initAuth delegates to initProviders", async () => {
@@ -514,8 +529,14 @@ describe(AUTH_COMPAT, () => {
 });
 
 describe(AUTH_COMPAT, () => {
+  // TASK-241: each test starts from the same environment (initProviders empties it of secrets).
+  let saved: NodeJS.ProcessEnv;
   beforeEach(() => {
     jest.resetModules();
+    saved = { ...process.env };
+  });
+  afterEach(() => {
+    process.env = saved;
   });
 
   // The social store (TASK-107) is the social module's durable slot: its refusals are tested

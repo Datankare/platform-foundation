@@ -14,6 +14,7 @@
 
 import { NextRequest } from "next/server";
 import { resetRateLimiter } from "@/platform/rate-limit";
+import { secretWith } from "@/__tests__/helpers/secret-match";
 
 // hostile:role n/a: the auth routes are called signed out and take no role, so there is none to forge
 // hostile:self n/a: each call is about the address it names; no account acts on another account here
@@ -202,7 +203,10 @@ describe("POST /api/auth/sign-out with a provider that throws", () => {
       })
     );
     expect(res.status).toBe(200);
-    expect(signOut).toHaveBeenCalledWith("", "refresh-1");
+    expect(signOut).toHaveBeenCalledWith(
+      undefined,
+      secretWith("refresh-1", "cognito.refresh-token")
+    );
     const record = await runWithTenant(
       { tenantId: DEFAULT_TENANT_ID, mode: "single" },
       () => getSessionStore().find(session.idHash)

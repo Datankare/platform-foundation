@@ -68,6 +68,8 @@ import {
   type TestTenant,
 } from "../helpers/db";
 import { insertUser, seededRoleId } from "../helpers/db-admin";
+import { tokenText } from "@/__tests__/helpers/secret-match";
+import { Secret } from "@/platform/kernel/secret";
 
 type Row = Record<string, unknown>;
 
@@ -251,7 +253,7 @@ if (DB_ENABLED) {
     const base = createMockAuthProvider();
     const provider: AuthProvider = {
       ...base,
-      verifyToken: async (t: string) => tokens.get(t) ?? null,
+      verifyToken: async (t: Secret) => tokens.get(tokenText(t)) ?? null,
       getUserTenant: async () => null,
     };
     registerAuthProvider(provider);

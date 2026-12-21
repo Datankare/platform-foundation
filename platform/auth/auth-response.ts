@@ -10,6 +10,7 @@
  * @module platform/auth
  */
 
+import { Secret } from "@/platform/kernel/secret";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import {
@@ -27,8 +28,9 @@ import { auditableAccountId } from "./account-identity";
 import {
   getPreviousRefreshCookieKey,
   getRefreshCookieKey,
-} from "@/platform/providers/environment-contract";
+} from "@/platform/providers/secrets";
 import { clearSessionCookie, startSession } from "@/platform/auth/session";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 export interface ProviderResult extends CodedFailure {
   success: boolean;
@@ -128,12 +130,15 @@ const SIGNED_COOKIE = /^([\w-]{1,128})\.([\w-]{43})\.(.+)$/;
 /** Domain separation: this key signed nothing else. */
 const COOKIE_MAC_LABEL = "pf_refresh.v1";
 
-/** The keys a legacy cookie may be verified with; none when the key is not configured. */
-function legacyCookieKeys(): string[] {
+/**
+ * The keys a legacy cookie may be verified with; none when the key is not configured. A previous
+ * key equal to the current one is refused at boot (the contract); were it set, it verifies alike.
+ */
+function legacyCookieKeys(): Secret[] {
   const current = getRefreshCookieKey();
   if (!current) return [];
   const previous = getPreviousRefreshCookieKey();
-  return previous && previous !== current ? [current, previous] : [current];
+  return previous ? [current, previous] : [current];
 }
 
 interface CookieWriter {
@@ -148,7 +153,7 @@ interface CookieWriter {
  */
 export function readLegacyRefreshCookie(
   value: string | undefined
-): { readonly userId: string; readonly refreshToken: string } | null {
+): { readonly userId: string; readonly refreshToken: Secret } | null {
   if (!value || value.length > 8192) return null;
   const m = SIGNED_COOKIE.exec(value);
   if (!m) return null;
@@ -156,10 +161,15 @@ export function readLegacyRefreshCookie(
   const given = Buffer.from(mac, "base64url");
   if (given.length !== 32) return null;
   for (const key of legacyCookieKeys()) {
-    const expected = createHmac("sha256", key)
-      .update(`${COOKIE_MAC_LABEL}\0${userId}\0${refreshToken}`)
-      .digest();
-    if (timingSafeEqual(given, expected)) return { userId, refreshToken };
+    const legacyMac = () =>
+      createHmac("sha256", revealSecret(key, "refresh-cookie.hmac-key"))
+        .update(`${COOKIE_MAC_LABEL}\0${userId}\0${refreshToken}`)
+        .digest();
+    const expected = legacyMac();
+    // TASK-241: the legacy refresh token is a Secret from the moment it is verified.
+    if (timingSafeEqual(given, expected)) {
+      return { userId, refreshToken: Secret.of(refreshToken) };
+    }
   }
   return null;
 }
@@ -191,9 +201,10 @@ export function clearSessionCookies(response: CookieWriter): void {
 /** A provider result that may end in a session. */
 export interface SessionResult extends ProviderResult {
   userId?: string;
-  accessToken?: string;
-  refreshToken?: string;
-  idToken?: string;
+  /** The provider's tokens: Secrets across the AuthProvider seam (TASK-241). */
+  accessToken?: Secret;
+  refreshToken?: Secret;
+  idToken?: Secret;
   expiresIn?: number;
 }
 
@@ -224,7 +235,7 @@ export async function sessionResponse(
   if (result.success && result.accessToken && result.userId) {
     const discard = async () => {
       try {
-        await getAuthProvider().signOut("", result.refreshToken);
+        await getAuthProvider().signOut(undefined, result.refreshToken);
       } catch {
         // The tokens were never handed out; they expire on their own.
       }

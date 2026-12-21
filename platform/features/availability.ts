@@ -26,6 +26,7 @@ import {
 } from "@/platform/providers/environment-contract";
 import { composeValues } from "@/platform/modules/compose";
 import type { FeatureRequirement, FeatureStatus } from "@/platform/modules/types";
+import { deploymentSettings } from "@/platform/providers/environment-contract";
 
 export type { FeatureRequirement, FeatureStatus } from "@/platform/modules/types";
 export type { EnvSource } from "@/platform/providers/environment-contract";
@@ -81,7 +82,7 @@ export function getFeatureRequirement(id: FeatureId): FeatureRequirement | undef
 
 /** Every registered feature's status, keyed by feature id — the body of GET /api/features. */
 export function featureAvailability(
-  env: EnvSource = process.env
+  env: EnvSource = deploymentSettings()
 ): Record<string, FeatureStatus> {
   const out: Record<string, FeatureStatus> = {};
   for (const feature of listFeatureRequirements()) {
@@ -94,6 +95,9 @@ export function featureAvailability(
  * Whether a feature is offered. A feature no registered module declares is not (fail closed):
  * its route refuses with feature.not_configured, as for a module whose settings are absent.
  */
-export function isFeatureAvailable(id: FeatureId, env: EnvSource = process.env): boolean {
+export function isFeatureAvailable(
+  id: FeatureId,
+  env: EnvSource = deploymentSettings()
+): boolean {
   return getFeatureRequirement(id)?.check(env).available ?? false;
 }

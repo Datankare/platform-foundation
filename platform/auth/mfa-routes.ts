@@ -39,6 +39,7 @@
  * @module platform/auth
  */
 
+import type { Secret } from "@/platform/kernel/secret";
 import { revokeTokenVerification } from "@/platform/auth/token-verification";
 import { NextRequest, NextResponse } from "next/server";
 import { callAuthProvider } from "@/platform/auth/auth-response";
@@ -57,6 +58,7 @@ import {
   type LiveSession,
 } from "@/platform/auth/session";
 import { DEFAULT_RULES, enforceRateLimit } from "@/platform/rate-limit";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 /** The body a step-up reads (TASK-203, N-31): read against its schema — any other key refused. */
 const STEP_UP_BODY_SCHEMA: InputSchemaNode = {
@@ -212,7 +214,7 @@ type Verified =
 function enrolmentToken(
   request: NextRequest,
   caller: { readonly session: LiveSession }
-): { readonly token: string } | { readonly response: NextResponse } {
+): { readonly token: Secret } | { readonly response: NextResponse } {
   // A single sign-on session cannot enrol (ADR-057 D7): its token is no longer issued the scope
   // enrolment needs, and the identity provider applies no factor of its own to a federated
   // sign-in — said plainly, never as an invalid session (which would sign the page out).
@@ -250,7 +252,13 @@ async function factorChanged(
   try {
     const carrier = NextResponse.json({});
     const rotated = await rotateSession(carrier, caller.session, "factor_changed");
-    const response = NextResponse.json({ ...body, csrfToken: rotated.csrfToken });
+    // TASK-241: the new forgery token, revealed once to the page that changed its factor.
+    const respond = () =>
+      NextResponse.json({
+        ...body,
+        csrfToken: revealSecret(rotated.csrfToken, "mfa.csrf.body"),
+      });
+    const response = respond();
     for (const cookie of carrier.cookies.getAll()) response.cookies.set(cookie);
     return noStore(response);
   } catch (err) {
@@ -284,10 +292,13 @@ export async function mfaSetup(
     return errorFromResult(result, { request, context: "MFA setup failed" });
   }
   return noStore(
+    // TASK-241: the authenticator's secret, shown once to the user enrolling it.
     NextResponse.json({
       success: true,
-      secretCode: result.secretCode,
-      qrCodeUri: result.qrCodeUri,
+      secretCode: revealSecret(result.secretCode, "totp.show-once"),
+      qrCodeUri: result.qrCodeUri
+        ? revealSecret(result.qrCodeUri, "totp.show-once")
+        : undefined,
     })
   );
 }

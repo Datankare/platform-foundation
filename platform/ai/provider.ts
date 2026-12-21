@@ -26,6 +26,9 @@ import {
   type ExternalFailureReason,
 } from "./provider-failure";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import type { Secret } from "@/platform/kernel/secret";
+import { getAnthropicApiKey } from "@/platform/providers/secrets";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 // ---------------------------------------------------------------------------
 // Anthropic provider
@@ -37,11 +40,12 @@ export class AnthropicProvider implements AIProvider {
     inputs: ["text", "image"] as const,
     outputs: ["text"] as const,
   };
-  private readonly apiKey: string;
+  /** The API key, a Secret (TASK-241): revealed only into each request's x-api-key header. */
+  private readonly apiKey: Secret | undefined;
   private readonly baseUrl: string;
 
-  constructor(apiKey?: string, baseUrl?: string) {
-    this.apiKey = apiKey || process.env.ANTHROPIC_API_KEY || "";
+  constructor(apiKey?: Secret, baseUrl?: string) {
+    this.apiKey = apiKey ?? getAnthropicApiKey();
     this.baseUrl = baseUrl || "https://api.anthropic.com";
   }
 
@@ -68,17 +72,20 @@ export class AnthropicProvider implements AIProvider {
       body.thinking = modelConfig.thinking;
     }
 
-    const response = await fetchWithTimeout(`${this.baseUrl}/v1/messages`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": this.apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify(body),
-      timeoutMs: 30_000,
-      maxRetries: 2,
-    });
+    const apiKey = this.apiKey;
+    const send = () =>
+      fetchWithTimeout(`${this.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": revealSecret(apiKey, "anthropic.messages.x-api-key"),
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify(body),
+        timeoutMs: 30_000,
+        maxRetries: 2,
+      });
+    const response = await send();
 
     if (!response.ok) {
       const errorBody = await response.text();
@@ -178,23 +185,26 @@ export class AnthropicProvider implements AIProvider {
       body.thinking = modelConfig.thinking;
     }
 
-    const response = await fetchWithTimeout(`${this.baseUrl}/v1/messages`, {
-      timeoutMs: 10_000,
-      // Retry is the caller's: reduceCommit loops on version conflict and the effect
-      // ledger owns at-most-once. A transport retrying a PATCH underneath either can
-      // double-apply a committed write (ADR-028 D5, ADR-031 D7).
-      maxRetries: 0,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": this.apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify(body),
-      signal: options?.abortSignal,
-      // A stream: the timeout covers the first byte; the caller's signal bounds the rest (G-9).
-      stream: true,
-    });
+    const apiKey = this.apiKey;
+    const send = () =>
+      fetchWithTimeout(`${this.baseUrl}/v1/messages`, {
+        timeoutMs: 10_000,
+        // Retry is the caller's: reduceCommit loops on version conflict and the effect ledger owns
+        // at-most-once. A transport retrying a PATCH underneath either can double-apply a committed
+        // write (ADR-028 D5, ADR-031 D7).
+        maxRetries: 0,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": revealSecret(apiKey, "anthropic.stream.x-api-key"),
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify(body),
+        signal: options?.abortSignal,
+        // A stream: the timeout covers the first byte; the caller's signal bounds the rest (G-9).
+        stream: true,
+      });
+    const response = await send();
 
     if (!response.ok) {
       const errorBody = await response.text();

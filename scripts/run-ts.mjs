@@ -7,7 +7,8 @@
  * Module customization hooks (Node.js documentation, "Module customization hooks" — OpenJS
  * Foundation): `resolve` maps the `@/` alias (the repository root, as tsconfig.json) and
  * extensionless relative imports to `.ts`/`.tsx` files; `load` transpiles each with the
- * repository's own `typescript` (`transpileModule`, which also drops type-only imports). No type
+ * repository's own `typescript` (`transpileModule`, which also drops type-only imports);
+ * `server-only` resolves to an empty module (a script is a server; TASK-241). No type
  * check and no bundling: what runs is exactly the source. Any Node the repository supports
  * (package.json engines) — it relies on no type stripping of Node's own.
  */
@@ -32,6 +33,13 @@ function file(base) {
 }
 
 export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "server-only") {
+    return {
+      url: "data:text/javascript,export%20%7B%7D%3B",
+      shortCircuit: true,
+      format: "module",
+    };
+  }
   let base = null;
   if (specifier.startsWith("@/")) base = join(ROOT, specifier.slice(2));
   else if (/^\.\.?\//.test(specifier) && context.parentURL?.startsWith("file:")) {

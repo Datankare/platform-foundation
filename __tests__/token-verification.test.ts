@@ -34,6 +34,7 @@ import {
 import { cognitoUnavailable, CognitoError } from "@/platform/auth/cognito-provider";
 import type { TokenPayload } from "@/platform/auth/types";
 import { fuzzParams } from "./helpers/fuzz";
+import { Secret } from "@/platform/kernel/secret";
 
 fc.configureGlobal(fuzzParams());
 
@@ -80,26 +81,28 @@ describe("remembering a verification", () => {
   it("answers a repeat within the fresh window from the cache: one GetUser", async () => {
     const v = instance();
     const ask = valid();
-    expect(await v.verify("tok", claims(), ask)).toMatchObject({ sub: SUB });
+    expect(await v.verify(Secret.of("tok"), claims(), ask)).toMatchObject({ sub: SUB });
     clock += 29_000;
-    expect(await v.verify("tok", claims(), ask)).toMatchObject({ sub: SUB });
+    expect(await v.verify(Secret.of("tok"), claims(), ask)).toMatchObject({ sub: SUB });
     expect(ask).toHaveBeenCalledTimes(1);
     clock += 2_000;
-    await v.verify("tok", claims(), ask);
+    await v.verify(Secret.of("tok"), claims(), ask);
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
   it("keys by a hash of the token, never the token", async () => {
-    await instance().verify("secret-token", claims(), valid());
-    expect(tokenKey("secret-token")).toMatch(/^auth:token:v1:[0-9a-f]{64}$/);
-    expect(tokenKey("secret-token")).not.toContain("secret-token");
-    expect(await shared.get(tokenKey("secret-token"))).not.toBeNull();
+    await instance().verify(Secret.of("secret-token"), claims(), valid());
+    expect(tokenKey(Secret.of("secret-token"))).toMatch(/^auth:token:v1:[0-9a-f]{64}$/);
+    expect(tokenKey(Secret.of("secret-token"))).not.toContain("secret-token");
+    expect(await shared.get(tokenKey(Secret.of("secret-token")))).not.toBeNull();
   });
 
   it("a second instance answers from what the first verified (the shared cache)", async () => {
-    await instance().verify("tok", claims(), valid());
+    await instance().verify(Secret.of("tok"), claims(), valid());
     const ask = valid();
-    expect(await instance().verify("tok", claims(), ask)).toMatchObject({ sub: SUB });
+    expect(await instance().verify(Secret.of("tok"), claims(), ask)).toMatchObject({
+      sub: SUB,
+    });
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -111,7 +114,9 @@ describe("remembering a verification", () => {
       return { kind: "valid", payload: payload() };
     });
     const v = instance();
-    const all = Promise.all([1, 2, 3, 4, 5].map(() => v.verify("tok", claims(), ask)));
+    const all = Promise.all(
+      [1, 2, 3, 4, 5].map(() => v.verify(Secret.of("tok"), claims(), ask))
+    );
     await new Promise((r) => setTimeout(r, 5));
     release();
     const verified = await all;
@@ -131,7 +136,7 @@ describe("remembering a verification", () => {
           settings.freshSeconds = fresh;
           settings.graceSeconds = grace;
           const set = jest.spyOn(shared, "set");
-          await instance().verify("tok", claims(T0 / 1000 + expIn), valid());
+          await instance().verify(Secret.of("tok"), claims(T0 / 1000 + expIn), valid());
           const call = set.mock.calls.find((c) =>
             String(c[0]).startsWith("auth:token:v1:")
           );
@@ -144,39 +149,47 @@ describe("remembering a verification", () => {
 
   it("refuses an expired token without asking", async () => {
     const ask = valid();
-    expect(await instance().verify("tok", claims(T0 / 1000 - 1), ask)).toBeNull();
+    expect(
+      await instance().verify(Secret.of("tok"), claims(T0 / 1000 - 1), ask)
+    ).toBeNull();
     expect(ask).not.toHaveBeenCalled();
   });
 
   it("an entry past the token's expiry is never served", async () => {
     const v = instance();
-    await v.verify("tok", claims(T0 / 1000 + 10), valid());
+    await v.verify(Secret.of("tok"), claims(T0 / 1000 + 10), valid());
     clock += 11_000;
-    expect(await v.verify("tok", claims(T0 / 1000 + 10), valid())).toBeNull();
+    expect(await v.verify(Secret.of("tok"), claims(T0 / 1000 + 10), valid())).toBeNull();
   });
 
   it("with the window set to 0, always asks and remembers nothing", async () => {
     settings.freshSeconds = 0;
     const v = instance();
     const ask = valid();
-    await v.verify("tok", claims(), ask);
-    await v.verify("tok", claims(), ask);
+    await v.verify(Secret.of("tok"), claims(), ask);
+    await v.verify(Secret.of("tok"), claims(), ask);
     expect(ask).toHaveBeenCalledTimes(2);
-    expect(await shared.get(tokenKey("tok"))).toBeNull();
+    expect(await shared.get(tokenKey(Secret.of("tok")))).toBeNull();
   });
 
   it("forgets a token the provider no longer accepts", async () => {
     const v = instance();
-    await v.verify("tok", claims(), valid());
+    await v.verify(Secret.of("tok"), claims(), valid());
     clock += 31_000;
-    expect(await v.verify("tok", claims(), async () => ({ kind: "invalid" }))).toBeNull();
-    expect(await shared.get(tokenKey("tok"))).toBeNull();
+    expect(
+      await v.verify(Secret.of("tok"), claims(), async () => ({ kind: "invalid" }))
+    ).toBeNull();
+    expect(await shared.get(tokenKey(Secret.of("tok")))).toBeNull();
   });
 
   it("does not serve an entry for another subject than the token names", async () => {
-    await instance().verify("tok", claims(), valid());
+    await instance().verify(Secret.of("tok"), claims(), valid());
     const ask = valid(payload({ sub: "user-2" }));
-    await instance().verify("tok", { exp: claims().exp, subject: "user-2" }, ask);
+    await instance().verify(
+      Secret.of("tok"),
+      { exp: claims().exp, subject: "user-2" },
+      ask
+    );
     expect(ask).toHaveBeenCalledTimes(1);
   });
 });
@@ -185,10 +198,10 @@ describe("revocation reaches every instance at once", () => {
   it("a sign-out on one instance voids the other's next answer", async () => {
     const a = instance();
     const b = instance();
-    await a.verify("tok", claims(), valid());
+    await a.verify(Secret.of("tok"), claims(), valid());
     await revokeTokenVerification(SUB, shared);
     const ask = valid();
-    await b.verify("tok", claims(), ask);
+    await b.verify(Secret.of("tok"), claims(), ask);
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
@@ -198,16 +211,16 @@ describe("revocation reaches every instance at once", () => {
       await revokeTokenVerification(SUB, shared);
       return { kind: "valid", payload: payload() };
     });
-    await v.verify("tok", claims(), ask);
+    await v.verify(Secret.of("tok"), claims(), ask);
     const again = valid();
-    await v.verify("tok", claims(), again);
+    await v.verify(Secret.of("tok"), claims(), again);
     expect(again).toHaveBeenCalledTimes(1);
   });
 
   it("forgetting one token removes it", async () => {
-    await instance().verify("tok", claims(), valid());
-    await forgetTokenVerification("tok", shared);
-    expect(await shared.get(tokenKey("tok"))).toBeNull();
+    await instance().verify(Secret.of("tok"), claims(), valid());
+    await forgetTokenVerification(Secret.of("tok"), shared);
+    expect(await shared.get(tokenKey(Secret.of("tok")))).toBeNull();
   });
 
   it("an unreadable cache is a miss: GetUser is asked", async () => {
@@ -227,8 +240,8 @@ describe("revocation reaches every instance at once", () => {
       now: () => clock,
     });
     const ask = valid();
-    expect(await v.verify("tok", claims(), ask)).toMatchObject({ sub: SUB });
-    expect(await v.verify("tok", claims(), ask)).toMatchObject({ sub: SUB });
+    expect(await v.verify(Secret.of("tok"), claims(), ask)).toMatchObject({ sub: SUB });
+    expect(await v.verify(Secret.of("tok"), claims(), ask)).toMatchObject({ sub: SUB });
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
@@ -236,58 +249,64 @@ describe("revocation reaches every instance at once", () => {
     const jwt = (c: object) =>
       `h.${Buffer.from(JSON.stringify(c)).toString("base64url")}.s`;
     // TASK-177: the sub, never the username (a federated user's is Google_…).
-    expect(tokenSubject(jwt({ username: "Google_1093", sub: "u-sub" }))).toBe("u-sub");
-    expect(tokenSubject(jwt({ sub: "u-sub" }))).toBe("u-sub");
-    expect(tokenSubject(jwt({ username: "u-name" }))).toBeUndefined();
-    expect(tokenSubject("not a token")).toBeUndefined();
+    expect(tokenSubject(Secret.of(jwt({ username: "Google_1093", sub: "u-sub" })))).toBe(
+      "u-sub"
+    );
+    expect(tokenSubject(Secret.of(jwt({ sub: "u-sub" })))).toBe("u-sub");
+    expect(tokenSubject(Secret.of(jwt({ username: "u-name" })))).toBeUndefined();
+    expect(tokenSubject(Secret.of("not a token"))).toBeUndefined();
   });
 });
 
 describe("when the identity provider cannot answer (the quota, an outage)", () => {
   it("a privileged route fails closed, even on a fresh-expired recent entry", async () => {
     const v = instance();
-    await v.verify("tok", claims(), valid());
+    await v.verify(Secret.of("tok"), claims(), valid());
     clock += 31_000;
     await expect(
-      v.verify("tok", claims(), unavailable(), { privileged: true })
+      v.verify(Secret.of("tok"), claims(), unavailable(), { privileged: true })
     ).rejects.toBeInstanceOf(TokenVerificationUnavailableError);
   });
 
   it("an ordinary route stands on a recent verification within the grace", async () => {
     const v = instance();
-    await v.verify("tok", claims(), valid());
+    await v.verify(Secret.of("tok"), claims(), valid());
     clock += 200_000;
-    expect(await v.verify("tok", claims(), unavailable())).toMatchObject({ sub: SUB });
+    expect(await v.verify(Secret.of("tok"), claims(), unavailable())).toMatchObject({
+      sub: SUB,
+    });
   });
 
   it("not past the grace, not past the token's expiry, not after a revocation", async () => {
     const v = instance();
-    await v.verify("tok", claims(), valid());
+    await v.verify(Secret.of("tok"), claims(), valid());
     clock += 331_000;
-    await expect(v.verify("tok", claims(), unavailable())).rejects.toBeInstanceOf(
-      TokenVerificationUnavailableError
-    );
+    await expect(
+      v.verify(Secret.of("tok"), claims(), unavailable())
+    ).rejects.toBeInstanceOf(TokenVerificationUnavailableError);
 
     clock = T0;
-    await v.verify("tok2", claims(T0 / 1000 + 60), valid());
+    await v.verify(Secret.of("tok2"), claims(T0 / 1000 + 60), valid());
     clock += 61_000;
-    expect(await v.verify("tok2", claims(T0 / 1000 + 60), unavailable())).toBeNull();
+    expect(
+      await v.verify(Secret.of("tok2"), claims(T0 / 1000 + 60), unavailable())
+    ).toBeNull();
 
     clock = T0;
-    await v.verify("tok3", claims(), valid());
+    await v.verify(Secret.of("tok3"), claims(), valid());
     await revokeTokenVerification(SUB, shared);
     clock += 40_000;
-    await expect(v.verify("tok3", claims(), unavailable())).rejects.toBeInstanceOf(
-      TokenVerificationUnavailableError
-    );
+    await expect(
+      v.verify(Secret.of("tok3"), claims(), unavailable())
+    ).rejects.toBeInstanceOf(TokenVerificationUnavailableError);
   });
 
   it("with no recent verification, every route fails closed", async () => {
     await expect(
-      instance().verify("tok", claims(), unavailable())
+      instance().verify(Secret.of("tok"), claims(), unavailable())
     ).rejects.toBeInstanceOf(TokenVerificationUnavailableError);
     await expect(
-      instance().verify("tok", claims(), async () => {
+      instance().verify(Secret.of("tok"), claims(), async () => {
         throw new Error("socket hang up");
       })
     ).rejects.toBeInstanceOf(TokenVerificationUnavailableError);
@@ -425,28 +444,36 @@ describe("addressFresh: only the provider's own answer to this request", () => {
   it("a GetUser answer is marked fresh; the same token answered from memory is not", async () => {
     const v = instance();
     const ask = valid();
-    expect(await v.verify("tok", claims(), ask)).toMatchObject({ addressFresh: true });
+    expect(await v.verify(Secret.of("tok"), claims(), ask)).toMatchObject({
+      addressFresh: true,
+    });
     clock += 1_000;
-    const again = await v.verify("tok", claims(), ask);
+    const again = await v.verify(Secret.of("tok"), claims(), ask);
     expect(ask).toHaveBeenCalledTimes(1);
     expect(again).not.toHaveProperty("addressFresh");
   });
 
   it("the flag is never stored, even when the provider itself set one", async () => {
-    await instance().verify("tok", claims(), valid(payload({ addressFresh: true })));
-    const stored = await shared.get<{ payload: TokenPayload }>(tokenKey("tok"));
+    await instance().verify(
+      Secret.of("tok"),
+      claims(),
+      valid(payload({ addressFresh: true }))
+    );
+    const stored = await shared.get<{ payload: TokenPayload }>(
+      tokenKey(Secret.of("tok"))
+    );
     expect(stored?.payload).not.toHaveProperty("addressFresh");
     // Another instance, sharing the cache, answers from memory: not fresh.
-    expect(await instance().verify("tok", claims(), valid())).not.toHaveProperty(
-      "addressFresh"
-    );
+    expect(
+      await instance().verify(Secret.of("tok"), claims(), valid())
+    ).not.toHaveProperty("addressFresh");
   });
 
   it("a stand-in while the provider cannot answer is not fresh", async () => {
     const v = instance();
-    await v.verify("tok", claims(), valid());
+    await v.verify(Secret.of("tok"), claims(), valid());
     clock += 60_000; // past fresh, within grace
-    const standIn = await v.verify("tok", claims(), unavailable());
+    const standIn = await v.verify(Secret.of("tok"), claims(), unavailable());
     expect(standIn).toMatchObject({ sub: SUB });
     expect(standIn).not.toHaveProperty("addressFresh");
   });
@@ -454,10 +481,10 @@ describe("addressFresh: only the provider's own answer to this request", () => {
   it("with remembering off, every answer is the provider's own: fresh", async () => {
     settings.freshSeconds = 0;
     const v = instance();
-    expect(await v.verify("tok", claims(), valid())).toMatchObject({
+    expect(await v.verify(Secret.of("tok"), claims(), valid())).toMatchObject({
       addressFresh: true,
     });
-    expect(await v.verify("tok", claims(), valid())).toMatchObject({
+    expect(await v.verify(Secret.of("tok"), claims(), valid())).toMatchObject({
       addressFresh: true,
     });
   });

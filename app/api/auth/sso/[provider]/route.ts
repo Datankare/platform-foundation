@@ -80,6 +80,8 @@ export const GET = tenantRoute(async function GET(
     result = await getAuthProvider().initiateSso(
       provider,
       ssoRedirectUri(request.nextUrl.origin),
+      // TASK-241: the state is a Secret across the seam; the provider reveals it only into the
+      // identity provider's redirect.
       { state, codeChallenge: await pkceChallenge(verifier) }
     );
   } catch (err) {

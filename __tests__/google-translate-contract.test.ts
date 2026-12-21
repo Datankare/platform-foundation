@@ -12,7 +12,8 @@ jest.mock("@/lib/logger", () => ({
   generateRequestId: () => "contract-req",
 }));
 jest.mock("@/shared/config/apiKeys", () => ({
-  getGoogleApiKey: () => "test-google-key",
+  getGoogleApiKey: () =>
+    jest.requireActual("@/platform/kernel/secret").Secret.of("test-google-key"),
 }));
 
 import { runTranslationProviderContract } from "./contract/translation-provider-contract";

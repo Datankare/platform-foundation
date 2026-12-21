@@ -15,7 +15,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DEFAULT_TENANT_ID, isTenantId } from "@/platform/providers/environment-contract";
 import { sameId } from "@/platform/auth/same-id";
-import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { globalSlot, recogniseAcrossCopies } from "@/platform/kernel/identity";
 
 export { DEFAULT_TENANT_ID, isTenantId };
 
@@ -53,12 +53,8 @@ interface Cell {
 }
 
 const KEY = Symbol.for("datankare.platform.tenancy.storage.v2");
-type Holder = { [KEY]?: AsyncLocalStorage<Cell> };
-
 function storage(): AsyncLocalStorage<Cell> {
-  const g = globalThis as Holder;
-  g[KEY] ??= new AsyncLocalStorage<Cell>();
-  return g[KEY];
+  return globalSlot(KEY, () => new AsyncLocalStorage<Cell>());
 }
 
 function checked(ctx: TenantContext): TenantContext {

@@ -70,6 +70,7 @@ const CONSUMER_SEAMS = [
   "messages/app",
   "docs/APP_API_ERRORS.md",
   "docs/APP_ENV_REFERENCE.md",
+  "docs/APP_SECRET_USES.md",
   ".gitleaksignore",
   "coverage-baseline.json",
   "screen-literal-baseline.json",

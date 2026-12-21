@@ -13,6 +13,8 @@
  * @see ROADMAP.md Phase 2 Sprint 4
  */
 
+import type { Secret } from "@/platform/kernel/secret";
+
 /** Time-to-live options for cache entries */
 export interface CacheTTLOptions {
   /**
@@ -99,12 +101,12 @@ export interface CacheConfig {
   namespace?: string;
   /** Default TTL in seconds for all entries. Default: 3600 (1 hour). */
   defaultTTLSeconds?: number;
-  /** Redis connection URL (required for provider: "redis"). */
-  redisUrl?: string;
-  /** Redis auth token (required for Upstash). */
-  redisToken?: string;
-  /** rediss:// URL (required for provider: "valkey"). */
-  valkeyUrl?: string;
+  /** Upstash REST URL (required for provider: "redis"): a Secret (TASK-241). */
+  redisUrl?: Secret;
+  /** Upstash REST token (required for Upstash): a Secret (TASK-241). */
+  redisToken?: Secret;
+  /** rediss:// URL (required for provider: "valkey"): a Secret, it carries the password. */
+  valkeyUrl?: Secret;
   /** PEM CA bundle for a Valkey server whose certificate a private CA signed. */
   valkeyCaCert?: string;
   /** Allow redis:// (plain TCP) for Valkey — a local or CI run only. */

@@ -11,7 +11,6 @@ import { createHash } from "node:crypto";
 import { runSessionStoreContract } from "../contract/session-store-contract";
 import { runTenantIsolationContract } from "../contract/tenant-isolation-contract";
 import { PostgresSessionStore, type NewSession } from "@/platform/auth/session-store";
-import type { SealedTokens } from "@/platform/auth/session-vault";
 import { withOwnerTx } from "@/platform/data";
 import {
   connectTestDatabase,
@@ -21,6 +20,7 @@ import {
   dropTestTenants,
   inTenant,
 } from "../helpers/db";
+import { Secret } from "@/platform/kernel/secret";
 
 const idHashFor = (key: string) => createHash("sha256").update(key).digest("hex");
 const record = (key: string, over: Partial<NewSession> = {}): NewSession => ({
@@ -28,8 +28,8 @@ const record = (key: string, over: Partial<NewSession> = {}): NewSession => ({
   kind: "user",
   subject: "user-a",
   method: "password",
-  csrfToken: "c".repeat(43),
-  sealedTokens: "v1.kit" as SealedTokens,
+  csrfToken: Secret.of("c".repeat(43)),
+  sealedTokens: Secret.of("v1.kit"),
   createdAt: 1_800_000_000_000,
   lastSeenAt: 1_800_000_000_000,
   ...over,

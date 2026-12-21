@@ -9,7 +9,8 @@
  *                  shape: an instance without them cannot serve, so it is unready.
  *   degraded-only  realtime, the job schedules, every module's probes (song identification, the
  *                  Google key and voices), the AI provider with the deployed key and models, an
- *                  external rate-limit store and the CA bundles' expiry: their failure reports
+ *                  external rate-limit store, the CA bundles' expiry and the secret scrub
+ *                  (TASK-241): their failure reports
  *                  "degraded" — still serving — so one provider's outage cannot take every
  *                  instance out of rotation, and readiness reports the failure to the error
  *                  reporter when it changes.
@@ -37,6 +38,7 @@ import {
   checkCertificatesAtBoot,
   createCertificateExpiryProbe,
 } from "@/platform/observability/certificate-expiry";
+import { createSecretScrubProbe, deploymentSettings } from "./secrets";
 import {
   getAuthProviderSetting,
   getRateLimitStoreSetting,
@@ -49,7 +51,7 @@ export interface ReadinessProbes {
 }
 
 export function buildReadinessProbes(
-  env: Readonly<Record<string, string | undefined>> = process.env
+  env: Readonly<Record<string, string | undefined>> = deploymentSettings()
 ): ReadinessProbes {
   // TASK-197 (audit D-6): a CA bundle past or near its notAfter is alerted at boot, once.
   checkCertificatesAtBoot(env);
@@ -80,6 +82,9 @@ export function buildReadinessProbes(
     ...(getRateLimitStoreSetting(env) === "upstash" ? [createRateLimitStoreProbe()] : []),
     // TASK-197 (audit D-6): the CA bundles' expiry (degraded within 30 days, unhealthy expired).
     createCertificateExpiryProbe(env),
+    // TASK-241 (ADR-063 D3): every secret setting is in the secret store and none is left in the
+    // process environment (degraded, naming the names, when one is).
+    createSecretScrubProbe(env),
   ];
   return { required, degradedOnly };
 }

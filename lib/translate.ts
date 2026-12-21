@@ -7,6 +7,7 @@ import {
   readFailureText,
 } from "@/platform/observability/external-failure";
 import { getGoogleApiKey } from "@/shared/config/apiKeys";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const TRANSLATE_URL = "https://translation.googleapis.com/language/translate/v2";
 
@@ -23,15 +24,20 @@ export async function translateText(
   const requestId = generateRequestId();
   const safeLang = sanitizeLanguageCode(targetLanguage);
 
-  const res = await fetchWithTimeout(TRANSLATE_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // OWASP A02: API key in header, never in URL query parameter
-      "X-Goog-Api-Key": getGoogleApiKey(),
-    },
-    body: JSON.stringify({ q: text, target: safeLang, format: "text" }),
-  });
+  const send = () =>
+    fetchWithTimeout(TRANSLATE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // OWASP A02: API key in header, never in URL query parameter
+        "X-Goog-Api-Key": revealSecret(
+          getGoogleApiKey(),
+          "google.lib-translate.x-goog-api-key"
+        ),
+      },
+      body: JSON.stringify({ q: text, target: safeLang, format: "text" }),
+    });
+  const res = await send();
 
   if (!res.ok) {
     logger.error("Google Translate API failed", {

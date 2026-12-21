@@ -52,6 +52,8 @@ const EXEMPT: Record<string, string> = {
     "Observability is initialised by instrumentation.ts, not by initProviders(). It has its own resetObservability().",
   "platform.providers.initialized":
     "The registry's own flag. resetProviders() clears it directly, before clearing the slots.",
+  "platform.providers.secrets":
+    "The secret store (TASK-241, ADR-063). Not a provider slot: initProviders() fills it once and empties process.env; resetProviders() clears it directly (resetSecretStore()).",
   "platform.adaptive.registry":
     "The adaptive behavior registry (ADR-036). Cleared by resetAdaptiveBehaviors(), not by initProviders() — it is not a provider slot.",
   "platform.adaptive.memory":

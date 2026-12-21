@@ -47,6 +47,8 @@ import { createMockAuthProvider } from "@/platform/auth/mock-provider";
 import type { AuthProvider } from "@/platform/auth/provider";
 import { runWithTenant } from "@/platform/tenancy/context";
 import { assignCurrentTenant, ensureIdentityTenant, signupsOpen } from "../identity";
+import { Secret } from "@/platform/kernel/secret";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -64,13 +66,15 @@ beforeEach(async () => {
   provider = createMockAuthProvider();
   registerAuthProvider(provider);
   const s = await provider.signIn("a@b.c", "x");
-  token = s.accessToken as string;
+  token = revealSecret(s.accessToken!, "mock-provider.token");
   sub = s.userId as string;
 });
 
 it("a single deployment needs nothing", async () => {
   await expect(
-    runWithTenant({ tenantId: A, mode: "single" }, () => ensureIdentityTenant("anything"))
+    runWithTenant({ tenantId: A, mode: "single" }, () =>
+      ensureIdentityTenant(Secret.of("anything"))
+    )
   ).resolves.toEqual({ ok: true });
   await expect(
     runWithTenant({ tenantId: A, mode: "single" }, () => assignCurrentTenant("u"))
@@ -78,24 +82,24 @@ it("a single deployment needs nothing", async () => {
 });
 
 it("a new identity is assigned the tenant of the address it signed in at", async () => {
-  await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+  await expect(shared(A, () => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
     ok: true,
   });
   await expect(provider.getUserTenant!(sub)).resolves.toBe(A);
   // From then on it is A's: at B's address it is refused, and keeps A.
-  await expect(shared(B, () => ensureIdentityTenant(token))).resolves.toEqual({
+  await expect(shared(B, () => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
     ok: false,
     code: "tenant.mismatch",
   });
   await expect(provider.getUserTenant!(sub)).resolves.toBe(A);
-  await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+  await expect(shared(A, () => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
     ok: true,
   });
 });
 
 it("a tenant that accepts no new accounts refuses a new identity", async () => {
   config.signups_enabled = false;
-  await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+  await expect(shared(A, () => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
     ok: false,
     code: "auth.signups_closed",
   });
@@ -123,7 +127,9 @@ describe("signupsOpen — fail closed", () => {
     await expect(signupsOpen()).resolves.toBe(false);
     // And a new identity is then refused, never assigned.
     config.signups_enabled = new Error("connection refused");
-    await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+    await expect(
+      shared(A, () => ensureIdentityTenant(Secret.of(token)))
+    ).resolves.toEqual({
       ok: false,
       code: "auth.signups_closed",
     });
@@ -140,7 +146,9 @@ describe("signupsOpen — fail closed", () => {
 });
 
 it("a token that does not verify, or an assignment that fails, is unavailable — never a session", async () => {
-  await expect(shared(A, () => ensureIdentityTenant("bogus"))).resolves.toEqual({
+  await expect(
+    shared(A, () => ensureIdentityTenant(Secret.of("bogus")))
+  ).resolves.toEqual({
     ok: false,
     code: "service.unavailable",
   });
@@ -149,7 +157,7 @@ it("a token that does not verify, or an assignment that fails, is unavailable �
       assignTenant: async () => ({ success: false, error: "cognito down" }),
     })
   );
-  await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+  await expect(shared(A, () => ensureIdentityTenant(Secret.of(token)))).resolves.toEqual({
     ok: false,
     code: "service.unavailable",
   });
@@ -161,7 +169,9 @@ describe("an existing account (from before the deployment was shared)", () => {
   it("keeps its own tenant, even where sign-ups are closed", async () => {
     accounts = [A];
     config.signups_enabled = false;
-    await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+    await expect(
+      shared(A, () => ensureIdentityTenant(Secret.of(token)))
+    ).resolves.toEqual({
       ok: true,
     });
     await expect(provider.getUserTenant!(sub)).resolves.toBe(A);
@@ -169,7 +179,9 @@ describe("an existing account (from before the deployment was shared)", () => {
 
   it("is refused at another tenant's address, and is not assigned there", async () => {
     accounts = [A];
-    await expect(shared(B, () => ensureIdentityTenant(token))).resolves.toEqual({
+    await expect(
+      shared(B, () => ensureIdentityTenant(Secret.of(token)))
+    ).resolves.toEqual({
       ok: false,
       code: "tenant.mismatch",
     });
@@ -178,7 +190,9 @@ describe("an existing account (from before the deployment was shared)", () => {
 
   it("when the lookup fails, nothing is assigned: unavailable", async () => {
     accounts = new Error("database down");
-    await expect(shared(A, () => ensureIdentityTenant(token))).resolves.toEqual({
+    await expect(
+      shared(A, () => ensureIdentityTenant(Secret.of(token)))
+    ).resolves.toEqual({
       ok: false,
       code: "service.unavailable",
     });
@@ -198,7 +212,7 @@ describe("review 8 M1: a verification remembered before the tenant was assigned"
     let asked = 0;
     const cached: AuthProvider = {
       ...createMockAuthProvider(),
-      verifyToken: (t: string) =>
+      verifyToken: (t: Secret) =>
         verifier.verify(
           t,
           { exp: Math.floor(Date.now() / 1000) + 3600, subject: "u-1" },
@@ -224,14 +238,16 @@ describe("review 8 M1: a verification remembered before the tenant was assigned"
       },
     };
     registerAuthProvider(cached);
-    await expect(shared(A, () => ensureIdentityTenant("tok-new-user"))).resolves.toEqual({
+    await expect(
+      shared(A, () => ensureIdentityTenant(Secret.of("tok-new-user")))
+    ).resolves.toEqual({
       ok: true,
     });
     // The very next request: the tenant is there — asked again, not served from the cache.
-    expect((await cached.verifyToken("tok-new-user"))?.tenantId).toBe(A);
+    expect((await cached.verifyToken(Secret.of("tok-new-user")))?.tenantId).toBe(A);
     expect(asked).toBe(2);
     // And then remembered as usual.
-    expect((await cached.verifyToken("tok-new-user"))?.tenantId).toBe(A);
+    expect((await cached.verifyToken(Secret.of("tok-new-user")))?.tenantId).toBe(A);
     expect(asked).toBe(2);
   });
 
@@ -247,7 +263,7 @@ describe("review 8 M1: a verification remembered before the tenant was assigned"
       }),
       assignTenant: async () => ({ success: false, error: "down" }),
     });
-    await expect(shared(A, () => ensureIdentityTenant("t"))).resolves.toEqual({
+    await expect(shared(A, () => ensureIdentityTenant(Secret.of("t")))).resolves.toEqual({
       ok: false,
       code: "service.unavailable",
     });

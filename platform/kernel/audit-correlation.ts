@@ -12,6 +12,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { globalSlot } from "./identity";
 
 /** The ids an audit record names when written within an approved run. */
 export interface AuditCorrelation {
@@ -22,11 +23,8 @@ export interface AuditCorrelation {
 }
 
 const KEY = Symbol.for("datankare.platform.kernel.auditCorrelation.v1");
-type Holder = { [KEY]?: AsyncLocalStorage<AuditCorrelation> };
 function storage(): AsyncLocalStorage<AuditCorrelation> {
-  const g = globalThis as Holder;
-  g[KEY] ??= new AsyncLocalStorage<AuditCorrelation>();
-  return g[KEY];
+  return globalSlot(KEY, () => new AsyncLocalStorage<AuditCorrelation>());
 }
 
 /** Run `fn` with `correlation` named on every audit record written within it. */

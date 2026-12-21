@@ -187,7 +187,8 @@ describe("GoogleTranslateProvider", () => {
       fetchWithTimeout: mockFetch,
     }));
     jest.doMock("@/shared/config/apiKeys", () => ({
-      getGoogleApiKey: () => "test-key",
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("test-key"),
     }));
     jest.doMock("@/lib/sanitize", () => ({
       sanitizeLanguageCode: (c: string) => c,
@@ -225,7 +226,8 @@ describe("GoogleTranslateProvider", () => {
       fetchWithTimeout: mockFetch,
     }));
     jest.doMock("@/shared/config/apiKeys", () => ({
-      getGoogleApiKey: () => "test-key",
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("test-key"),
     }));
     jest.doMock("@/lib/sanitize", () => ({
       sanitizeLanguageCode: (c: string) => c,
@@ -250,7 +252,8 @@ describe("GoogleTranslateProvider", () => {
       fetchWithTimeout: mockFetch,
     }));
     jest.doMock("@/shared/config/apiKeys", () => ({
-      getGoogleApiKey: () => "test-key",
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("test-key"),
     }));
     jest.doMock("@/lib/sanitize", () => ({
       sanitizeLanguageCode: (c: string) => c,
@@ -280,7 +283,8 @@ describe("GoogleTranslateProvider", () => {
       fetchWithTimeout: mockFetch,
     }));
     jest.doMock("@/shared/config/apiKeys", () => ({
-      getGoogleApiKey: () => "test-key",
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("test-key"),
     }));
     jest.doMock("@/lib/sanitize", () => ({
       sanitizeLanguageCode: (c: string) => c,
@@ -302,7 +306,8 @@ describe("GoogleTranslateProvider", () => {
       fetchWithTimeout: jest.fn(),
     }));
     jest.doMock("@/shared/config/apiKeys", () => ({
-      getGoogleApiKey: () => "test-key",
+      getGoogleApiKey: () =>
+        jest.requireActual("@/platform/kernel/secret").Secret.of("test-key"),
     }));
     jest.doMock("@/lib/sanitize", () => ({
       sanitizeLanguageCode: (c: string) => c,

@@ -13,6 +13,8 @@ import { checkOutputSafety, checkSafety } from "@/lib/safety";
 import { textToSpeech } from "@/lib/tts";
 import { getConfig } from "@/platform/auth/platform-config";
 import { InMemoryRateLimiter, setRateLimiter } from "@/platform/rate-limit";
+import { revealSecret } from "@/platform/kernel/secret-reveal";
+import { revealMaybe } from "./helpers/reveal";
 
 jest.mock("@/lib/safety", () => ({
   checkSafety: jest.fn().mockResolvedValue({ safe: true }),
@@ -62,7 +64,9 @@ let userToken = "";
 beforeAll(async () => {
   const mock = createMockAuthProvider();
   registerAuthProvider(mock);
-  userToken = (await mock.signIn("a@b.c", "x")).accessToken ?? "";
+  userToken =
+    revealMaybe((await mock.signIn("a@b.c", "x")).accessToken, "mock-provider.token") ??
+    "";
 });
 
 beforeEach(() => {
@@ -224,7 +228,7 @@ describe("POST /api/process — actors and the guest allowance (ADR-050 D4)", ()
 
   it("serves a guest up to the allowance, then asks them to sign in", async () => {
     settings(2);
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
 
     const first = await POST(await makeRequest({ text: "hello" }, token));
     expect(first.status).toBe(200);
@@ -248,14 +252,14 @@ describe("POST /api/process — actors and the guest allowance (ADR-050 D4)", ()
 
   it("an invalid request does not spend the allowance", async () => {
     settings(1);
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     expect((await POST(await makeRequest({ text: "   " }, token))).status).toBe(400);
     expect((await POST(await makeRequest({ text: "hello" }, token))).status).toBe(200);
   });
 
   it("clamps a governed value outside 1–10", async () => {
     settings(0);
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     expect((await POST(await makeRequest({ text: "hello" }, token))).status).toBe(200);
     expect((await POST(await makeRequest({ text: "hello" }, token))).status).toBe(403);
   });
@@ -274,7 +278,7 @@ describe("POST /api/process — actors and the guest allowance (ADR-050 D4)", ()
       reset: jest.fn(),
     };
     setGuestUsageStore(broken);
-    const { token } = await mintGuestToken();
+    const token = revealSecret((await mintGuestToken()).token, "guest-token.verify");
     const res = await POST(await makeRequest({ text: "hello" }, token));
     expect(res.status).toBe(500);
     expect((await res.json()).code).toBe("internal.error");
