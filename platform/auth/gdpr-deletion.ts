@@ -6,23 +6,37 @@
  * it holds for a user, and the manifest coordinates deletion
  * across all registered modules.
  *
- * Two-phase approach:
- * 1. Soft delete — mark user as deleted_at, anonymize PII
- * 2. Hard purge — removes all data after the retention period (purgeDueErasures, run for every
- *    active tenant by the gdpr.retention-purge job, platform/jobs/duties.ts)
+ * One stage (platform TASK-231, ADR-060): every entry point — a person deleting their own account,
+ * an administrator's erasure (a single sign-on person's request is answered through it), the
+ * command bar's purge, a child's account past its consent period, and the reconciliation of an
+ * account marked deleted without its record — calls eraseAccount, which in ONE call closes the
+ * account (recorded, anonymised, sessions ended, the app's modules, the stores outside the
+ * database), purges every table of the register (platform/auth/user-data.ts) and erases its
+ * mentions in other tenants. Nothing waits for a retention period: there is none (it was 30 days, a
+ * second stage run by a daily job).
  *
- * The user row is anonymized and removed in the request's tenant (platform/data, ADR-053 D4).
+ * The gdpr.retention-purge job is a retry, not a stage, and runs on every tick: whatever an erasure
+ * could not finish (a store down, the request's time up) is resumed by resumeErasures, through
+ * eraseAccount again — every statement is idempotent, so a cut-off run simply resumes — and an
+ * erasure is recorded complete (user_deletions.settled_at) only once the register has run once more
+ * at least SETTLE_AFTER_SECONDS after the purge (settleErasures): a request already running when
+ * the erasure began could still write a row under the erased id. A watched deadline
+ * (checkErasureDeadlines) alerts any erasure not complete 24 hours after it was asked for, and
+ * escalates at 72.
  *
- * Each erasure is recorded in user_deletions (migration 049): when the account was anonymized,
- * when it may be purged (30 days), which modules took part, and when it was purged. The record
- * outlives the account. (It used to be written to deletion_manifest — the platform's registry of
- * deletion modules, with no per-user columns — so it never was.)
+ * The user row is anonymised and removed in the request's tenant (platform/data, ADR-053 D4).
+ *
+ * Each erasure is recorded in user_deletions (migration 049; requested_at and settled_at from 078):
+ * when it was asked for, when the account was anonymised, which modules took part, when it was
+ * purged, when its mentions in other tenants were erased and when it was settled. The record
+ * outlives the account.
  *
  * Sprint 5, Tasks 5.1 + 5.2
  */
 
 import { endSubjectSessions } from "@/platform/auth/session-revocation";
-import { withOwnerTx, withTenantTx } from "@/platform/data";
+import { withOwnerTx, withTenantTx, type Tx } from "@/platform/data";
+import { REQUEST_LIFETIME_SECONDS } from "@/platform/tenancy/context";
 import { AuditWriteError, audited } from "@/platform/auth/audit";
 import { ErasureRefused, refusedErasure } from "@/platform/auth/erasure-refusal";
 import {
@@ -45,18 +59,12 @@ import { invalidatePermissions } from "@/platform/auth/permissions-cache";
 import {
   CROSS_TENANT_ERASURE,
   CROSS_TENANT_ERASURE_PAGES,
+  DEPLOYMENT_ERASURE,
   eraseUserData,
-  stepUpdateLockingTrajectories,
   type ErasureStep,
+  USER_DATA_TABLES,
 } from "@/platform/auth/user-data";
 import { raiseAlert } from "@/platform/observability/alert";
-import {
-  ERASURE_SCHEMA_MISSING,
-  ErasureSchemaMissing,
-  alertErasureSchemaMissing,
-  missingErasureFunctions,
-  requireErasureFunctions,
-} from "@/platform/auth/erasure-schema";
 import {
   EXTERNAL_ERASURE_ALERT_ATTEMPTS,
   provenIdentityPool,
@@ -66,6 +74,11 @@ import {
   type RecordedExternalErasure,
 } from "@/platform/gdpr/external-erasure";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import {
+  ADDRESS_BOUNDS,
+  mapJsonText,
+  storedFreeJson,
+} from "@/platform/auth/stored-free-text";
 import { getSingleton } from "@/platform/kernel/singleton";
 
 export interface DeletionModule {
@@ -88,36 +101,6 @@ const registeredModules: DeletionModule[] = getSingleton(
 );
 
 /**
- * Where an account's address can stand for the account, replaced by its id at the soft delete:
- * only whole JSON strings equal to the address ($1, ignoring case) — values and object keys —
- * become the id ($2) (public.jsonb_erase_address_text, migration 074 — 052's
- * jsonb_replace_text_value with its two faults removed: keys are compared by the text's length,
- * so a string beginning ": " can no longer make it lose a value or put a stand-in in place of a
- * whole document, and a key that would merge with another is numbered, never dropped — reviews
- * A-2, platform TASK-229; review 9 L7 added keys).
- * An address inside a longer text — a note quoting it — is free text, another person's writing,
- * and stays; a near miss (joann@ for ann@, a plus or sub-domain variant) is another address and
- * stays. The function is non-recursive; every stored value is at most 128 levels deep (074's
- * bound), so no document can reach the server's stack limit. It raises only where keys would
- * still merge once numbered (never reached in the fuzz: design 56e-3a §2.4); the statement then
- * fails loudly (runbook "An erasure refused a key collision"). jsonb_may_mention_text is its
- * cheap, sound pre-filter (false only where nothing can be replaced).
- */
-export const ADDRESS_REPLACEMENTS: readonly string[] = [
-  "update proposals set payload = jsonb_erase_address_text(payload, $1::text, $2::text), effects = jsonb_erase_address_text(effects, $1::text, $2::text) where jsonb_may_mention_text(payload, $1::text) or jsonb_may_mention_text(effects, $1::text)",
-  // A trajectory's steps are rows (TASK-230, ADR-059): rewritten each as a value, their
-  // trajectories locked first, in key order (stepUpdateLockingTrajectories). A key numbered for a
-  // collision is numbered within its step now, not within the whole run.
-  stepUpdateLockingTrajectories(
-    "jsonb_may_mention_text(s.step, $1::text)",
-    "jsonb_erase_address_text(s.step, $1::text, $2::text)"
-  ),
-  "update audit_log set details = jsonb_erase_address_text(details, $1::text, $2::text) where jsonb_may_mention_text(details, $1::text)",
-  "update review_queue set moderation_result = jsonb_erase_address_text(moderation_result, $1::text, $2::text), explanation_chain = jsonb_erase_address_text(explanation_chain, $1::text, $2::text) where jsonb_may_mention_text(moderation_result, $1::text) or jsonb_may_mention_text(explanation_chain, $1::text)",
-  "update app_sessions set state = jsonb_erase_address_text(state, $1::text, $2::text) where jsonb_may_mention_text(state, $1::text)",
-];
-
-/**
  * The soft delete found no account with the id.
  *
  * @internal exported for __tests__/kernel-identity.test.ts only (TASK-240): not an API; thrown and
@@ -127,6 +110,70 @@ export class NoSuchUser extends Error {
   static {
     recogniseAcrossCopies(this, "datankare.platform.auth.NoSuchUser.v1");
   }
+}
+
+/**
+ * The one address rewrite kept (TASK-231, ADR-060 E4; review M-2): a held action's operands are not
+ * all free text — its other values run as typed when it is approved (a setting's proposed value may
+ * be an address) — so storedFreeJson rewrites its text keys only, at write (HELD_INPUT_TEXT_KEYS).
+ * At the account's erasure its own address, anywhere in a held action's input or effects — a whole
+ * value or key, or inside a sentence — becomes its id, which the purge then erases. Case is folded
+ * for A–Z only, the platform's own rule for addresses (storedEmail). JavaScript over the rows that
+ * may mention it: no SQL function is needed (review L-4: 074's jsonb_erase_address_text and
+ * jsonb_may_mention_text are no longer called).
+ */
+export const HELD_ACTION_MENTIONS_SQL = `select id::text as id, payload, effects from proposals
+  where strpos(lower(payload::text collate "C"), lower($1::text collate "C")) > 0
+     or strpos(lower(effects::text collate "C"), lower($1::text collate "C")) > 0
+  for update`;
+
+/**
+ * `address` as a pattern of itself, A–Z in either case, as a whole address only: never the tail of
+ * a longer local part (`joann@…` is not `ann@…`) or the head of a longer domain (ADDRESS_BOUNDS).
+ */
+export function addressAnywhere(address: string): RegExp {
+  const parts = [...address].map((c) =>
+    /^[a-z]$/i.test(c)
+      ? `[${c.toLowerCase()}${c.toUpperCase()}]`
+      : c.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
+  );
+  return new RegExp(
+    `${ADDRESS_BOUNDS.before}${parts.join("")}${ADDRESS_BOUNDS.after}`,
+    "gu"
+  );
+}
+
+/** Every held action of the tenant naming `address`: the address becomes `userId`. */
+export async function rewriteHeldAddress(
+  tx: Tx,
+  address: string,
+  userId: string
+): Promise<number> {
+  // The address as JSON prints it (an escaped character stays escaped), for the prefilter.
+  const printed = JSON.stringify(address).slice(1, -1);
+  const pattern = addressAnywhere(address);
+  const swap = (text: string) => text.replace(pattern, userId);
+  const { rows } = await tx.query<{ id: string; payload: unknown; effects: unknown }>(
+    HELD_ACTION_MENTIONS_SQL,
+    [printed]
+  );
+  let n = 0;
+  for (const row of rows) {
+    const payload = mapJsonText(row.payload, swap);
+    const effects = mapJsonText(row.effects, swap);
+    if (
+      JSON.stringify(payload) === JSON.stringify(row.payload) &&
+      JSON.stringify(effects) === JSON.stringify(row.effects)
+    )
+      continue;
+    await tx.query(
+      // free-text-writer: an erasure's rewrite: the erased account's address becomes its id
+      "update proposals set payload = $2::jsonb, effects = $3::jsonb where id = $1::uuid",
+      [row.id, JSON.stringify(payload), JSON.stringify(effects)]
+    );
+    n++;
+  }
+  return n;
 }
 
 /** What failure() says for NoSuchUser. */
@@ -159,20 +206,6 @@ async function failure(
     if (isFloorRefusal(err)) return `refused: ${LAST_ERASURE_APPROVERS}`;
     // A guard of the caller's refused it (its own words; nothing was written).
     if (err instanceof ErasureRefused) return `refused: ${err.reason}`;
-    // The erasure's functions are not 074's (TASK-229): said in this module's words, and logged
-    // as an error for the operator (alerted by requireErasureFunctions; readiness says it too).
-    if (err instanceof ErasureSchemaMissing) {
-      logger.error(
-        "Erasure refused: the database's erasure functions are not migration 074's",
-        {
-          step,
-          error: ERASURE_SCHEMA_MISSING,
-          what: err.missing.slice(0, 10),
-          route: "platform/auth/gdpr-deletion",
-        }
-      );
-      return ERASURE_SCHEMA_MISSING;
-    }
     // Who approves cannot be read: 077's functions are not as it makes them (alerted by
     // requireFloorReadings; readiness says it too). Said as such, never a generic write failure
     // (review R9-B L-1).
@@ -238,9 +271,6 @@ export function getDeletionModules(): DeletionModule[] {
   return [...registeredModules];
 }
 
-/** Days from the soft delete to the purge (the retention period). */
-export const ERASURE_RETENTION_DAYS = 30;
-
 /** How the soft delete is asked for. */
 export interface SoftDeleteOptions {
   /**
@@ -248,8 +278,6 @@ export interface SoftDeleteOptions {
    * audit record's agent (a person's request names their users.id, the actor).
    */
   readonly system?: boolean;
-  /** Days until the purge (default ERASURE_RETENTION_DAYS); 0 purges at the next run. */
-  readonly purgeAfterDays?: number;
   /** Why, for the audit record (e.g. "parental_consent_expired"). */
   readonly trigger?: string;
 }
@@ -270,6 +298,12 @@ export interface SoftDeleteResult {
   };
   /** The external stores (platform/gdpr/external-erasure.ts) not yet erased; retried by the job. */
   readonly externalPending?: readonly string[];
+  /**
+   * The account was closed and its erasure recorded (user_deletions) — the rest of the erasure can
+   * run, and is resumed by the job until it is done. False: nothing was written (refused at the
+   * floor, no such account, the audit or the store unavailable).
+   */
+  readonly recorded?: boolean;
 }
 
 /**
@@ -304,24 +338,68 @@ export const SOFT_DELETE_KEPT: Readonly<Record<string, string>> = {
     "the staff member's id on a standing change (their record, not this account's)",
 };
 
+/** The alert raised when an erasure's close fails (review L-4; docs/runbooks/jobs.md §6). */
+export const ERASURE_CLOSE_FAILED_ALERT = "gdpr.erasure_close_failed";
+
 /**
- * Phase 1: Soft delete a user — recorded, anonymised, and the erasure scheduled, as ONE
- * transaction (TASK-193, audit B-6/D-10: the record was written in a later transaction, after the
- * modules ran, so a failure in between left an account marked deleted — refused at sign-in, so
- * the user could not retry — that no purge would ever select; a banned address's hash, written
- * from the address the first attempt had already cleared, was lost on any retry). Then the app's
- * modules' soft deletes, and the stores outside the database (the sign-in identity first),
- * whose outcomes are recorded on the erasure and retried by the job until done.
+ * Record an erasure asked for whose close failed (review L-4): a user_deletions row with
+ * close_pending, its purge never due (`infinity`: a build before 078 never purges an account not
+ * closed), retried by resumeErasures after a growing interval like a purge (5 minutes, doubling, at
+ * most an hour), its deadline counted from its first ask (requested_at), and alerted
+ * (gdpr.erasure_close_failed). A row already there — the account closed, or pending — keeps what it
+ * has, but a pending one counts the attempt. Never throws: what it cannot write is logged.
+ */
+async function recordClosePending(userId: string, requestedBy: string): Promise<void> {
+  raiseAlert({
+    name: ERASURE_CLOSE_FAILED_ALERT,
+    message:
+      "An account's erasure could not close the account (the database, or a function it calls not as its migration made it); it is recorded as pending and retried every tick. Readiness json-bound names a changed function (docs/runbooks/jobs.md §6).",
+    count: 1,
+  });
+  const writeError = await failure("an erasure's pending close", () =>
+    withTenantTx((tx) =>
+      tx.query(
+        `insert into user_deletions (user_id, requested_by, purge_after, close_pending, purge_attempts, purge_retry_at, last_purge_error)
+         values ($1::uuid, $2, 'infinity', true, 1, now() + interval '5 minutes', 'close')
+         on conflict (tenant_id, user_id) do update
+           set purge_attempts = user_deletions.purge_attempts + 1,
+               purge_retry_at = now() + least(interval '1 hour', interval '5 minutes' * power(2, least(user_deletions.purge_attempts, 8))),
+               last_purge_error = 'close'
+         where user_deletions.close_pending`,
+        [userId, requestedBy]
+      )
+    )
+  );
+  if (writeError) {
+    logger.error("An erasure's failed close could not be recorded; it is alerted", {
+      userId,
+      error: writeError,
+      route: "platform/auth/gdpr-deletion",
+    });
+  }
+}
+
+/**
+ * eraseAccount's first part — close the account: recorded, anonymised, and its purge due now, as
+ * ONE transaction (TASK-193, audit B-6/D-10: the record was written in a later transaction, after
+ * the modules ran, so a failure in between left an account marked deleted — refused at sign-in, so
+ * the user could not retry — that no purge would ever select; a banned address's hash, written from
+ * the address the first attempt had already cleared, was lost on any retry). Then the app's
+ * modules' soft deletes, and the stores outside the database (the sign-in identity first), whose
+ * outcomes are recorded on the erasure and retried by the job until done.
  *
  * reconcileErasures (the gdpr.retention-purge job) records any account marked deleted without an
  * erasure record — one left by the code before this change — so every erasure completes.
+ *
+ * @internal Not an entry point (TASK-231): every erasure starts at eraseAccount, which runs this
+ * and then the purge in the same call. __tests__/erasure-entry-points.test.ts fails on any caller
+ * outside this module (tests apart, which drive the parts one by one).
  */
 export async function softDeleteUser(
   userId: string,
   requestedBy: string,
   options: SoftDeleteOptions = {}
 ): Promise<SoftDeleteResult> {
-  const purgeAfterDays = Math.max(0, options.purgeAfterDays ?? ERASURE_RETENTION_DAYS);
   try {
     // Recorded before anything is deleted; no record, no deletion (Adversarial Validation, 6).
     // A partial deletion reports failure, which audited() records as a follow-up. The record is
@@ -366,9 +444,6 @@ export async function softDeleteUser(
                 attemptFailed = err;
                 throw err;
               }
-              // The rewrites below call 074's jsonb_erase_address_text: refused before anything is
-              // written when it is missing or not as 074 made it (TASK-229, erasure-schema.ts).
-              await requireErasureFunctions(tx, "Account erasure (soft delete)");
               const before = await tx.query<{
                 email: string | null;
                 status: string;
@@ -383,17 +458,12 @@ export async function softDeleteUser(
               const email = before.rows[0]?.email;
               const addressHash =
                 standing === "banned" && email ? emailHash(email) : null;
-              // A held action or a run may name the account by its address (change_user_role takes
-              // an email or an id): the address becomes the id here, while it is still known, so
-              // the hard purge finds every mention by the id (review 7 M4). Only a JSON string
-              // value equal to the address (ignoring case) is replaced — review 8 H-C: a substring
-              // replace corrupted another account's "joann@…" into "jo<id>", which the purge then
-              // deleted. The prefilter looks for the address as a JSON string (quoted, escaped as
-              // jsonb prints it), so it selects exactly the documents that hold such a value.
-              if (email) {
-                for (const text of ADDRESS_REPLACEMENTS)
-                  await tx.query(text, [email, userId]);
-              }
+              // No address is searched for in free text (TASK-231, ADR-060): none is stored there
+              // (storedFreeText, platform/auth/stored-free-text.ts). A held action is the one store
+              // whose operands run as typed — a setting's proposed value may be an address — so the
+              // account's own address, as a whole value or key, becomes its id there, and the purge
+              // then finds it by its id (ADR-060 E4, "the held action's operands").
+              if (email) await rewriteHeldAddress(tx, email, userId);
               await tx.query(
                 `update users
                   set email = null, display_name = '[deleted]', real_name = null,
@@ -404,16 +474,22 @@ export async function softDeleteUser(
                 where id = $1::uuid and deleted_at is null`,
                 [userId]
               );
-              // The record the hard purge works from — in the same transaction: no anonymised
-              // account without it, and no record of an erasure that did not happen.
+              // The record the purge works from — in the same transaction: no anonymised account
+              // without it, and no record of an erasure that did not happen. Its purge is due now
+              // (TASK-231: there is no retention period); requested_at is when it was asked for,
+              // the start of its deadline (checkErasureDeadlines).
               await tx.query(
                 `insert into user_deletions (user_id, requested_by, modules, standing, email_hash, email_hash_key, email_hash_scheme, cognito_sub, purge_after)
-               values ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8, now() + make_interval(days => $9::int))
+               values ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8, now())
                on conflict (tenant_id, user_id) do update
-                 set requested_by = excluded.requested_by, modules = excluded.modules,
+                 set requested_by = case when user_deletions.close_pending then user_deletions.requested_by else excluded.requested_by end,
+                     modules = excluded.modules,
+                     -- A close that failed before (close_pending, review L-4) is done now; who
+                     -- asked for it stays who asked, not the job that retried it.
+                     close_pending = false,
                      cognito_sub = coalesce(excluded.cognito_sub, user_deletions.cognito_sub),
-                     -- Asked again (round 1): the erasure keeps its schedule and its attempts —
-                     -- only ever brought forward (a consent expiry purges at once).
+                     -- Asked again (round 1): the erasure keeps its attempts and its deadline; its
+                     -- purge is due now.
                      purge_after = least(user_deletions.purge_after, excluded.purge_after),
                      standing = coalesce(excluded.standing, user_deletions.standing),
                      email_hash_key = case when excluded.email_hash is null then user_deletions.email_hash_key else excluded.email_hash_key end,
@@ -430,7 +506,6 @@ export async function softDeleteUser(
                   // The identity, so it is never given a fresh account — kept for an account
                   // re-linked to a new pool, whose subject is not its id (TASK-174, migration 054).
                   subject,
-                  purgeAfterDays,
                 ]
               );
             }).catch((err: unknown) => {
@@ -439,8 +514,12 @@ export async function softDeleteUser(
             })
           )
         );
-        // The attempt could not be recorded: no record, no deletion (and nothing was written).
-        if (attemptFailed) throw attemptFailed;
+        // The attempt could not be recorded: no record, no deletion (and nothing was written). The
+        // request is recorded as pending all the same (review L-4), so the job tries it again.
+        if (attemptFailed) {
+          await recordClosePending(userId, requestedBy);
+          throw attemptFailed;
+        }
         if (floor) {
           return {
             success: false,
@@ -450,7 +529,10 @@ export async function softDeleteUser(
         }
 
         if (userError) {
-          // Nothing to erase is not an erasure; an erasure not recorded did not happen.
+          // Nothing to erase is not an erasure; an erasure not recorded did not happen. A close
+          // that failed — the database, or a function it calls not as its migration made it — is
+          // recorded as pending (review L-4): retried by the job, counted by the deadline, alerted.
+          if (userError !== NO_SUCH_USER) await recordClosePending(userId, requestedBy);
           return {
             success: false,
             errors: [
@@ -489,6 +571,7 @@ export async function softDeleteUser(
         return {
           success: errors.length === 0,
           errors,
+          recorded: true,
           ...(external.pending.length > 0 ? { externalPending: external.pending } : {}),
         };
       },
@@ -557,13 +640,25 @@ export const ERASURE_RECONCILE_ACTOR = "system:erasure-reconcile";
 /**
  * Record every account of the current tenant marked deleted that has no erasure record (TASK-193,
  * audit B-6): left by the soft delete before it wrote both in one transaction, or by anything that
- * sets deleted_at alone. Each is given its record — the purge due a retention period after it was
- * deleted, its identity kept for the external erasure — so it is purged like any other, and the
- * system's recording of it is audited; an alert says how many were found. At most `limit` per run.
+ * sets deleted_at alone. Each is given its record — its purge due now (TASK-231: no retention
+ * period), its identity kept for the external erasure — and the system's recording of it is
+ * audited; an alert says how many were found. The same run's resumeErasures then completes each
+ * through eraseAccount, like any other erasure. At most `limit` per run.
+ *
+ * The audit record is written in the same statement as the erasure record (all or nothing), its
+ * details built here and passed through the stored-text rule (storedFreeJson, TASK-231 E4: every
+ * direct audit_log insert goes through recordAudit or the rule).
  *
  * @scheduled gdpr.retention-purge
  */
 export async function reconcileErasures(agent: string, limit = 500): Promise<number> {
+  const details = storedFreeJson({
+    phase: "erasure_recorded",
+    trigger: "reconcile",
+    agent: ERASURE_RECONCILE_ACTOR,
+    by: agent,
+    outcome: "succeeded",
+  });
   const { rows } = await withTenantTx((tx) =>
     tx.query<{ user_id: string }>(
       `with orphan as (
@@ -576,17 +671,14 @@ export async function reconcileErasures(agent: string, limit = 500): Promise<num
        ),
        recorded as (
          insert into user_deletions (user_id, requested_by, modules, standing, cognito_sub, soft_deleted_at, purge_after)
-         select o.id, $1, $2::jsonb, o.standing, o.cognito_sub, o.deleted_at,
-                o.deleted_at + make_interval(days => $4::int)
+         select o.id, $1, $2::jsonb, o.standing, o.cognito_sub, o.deleted_at, now()
            from orphan o
          on conflict (tenant_id, user_id) do nothing
          returning user_id
        ),
        audit as (
          insert into audit_log (action, target_id, details)
-         select 'account_deleted'::audit_action, r.user_id,
-                jsonb_build_object('phase', 'erasure_recorded', 'trigger', 'reconcile',
-                                   'agent', $1::text, 'by', $5::text, 'outcome', 'succeeded')
+         select 'account_deleted'::audit_action, r.user_id, $4::jsonb
            from recorded r
        )
        select user_id from recorded`,
@@ -594,15 +686,14 @@ export async function reconcileErasures(agent: string, limit = 500): Promise<num
         ERASURE_RECONCILE_ACTOR,
         JSON.stringify(registeredModules.map((m) => m.moduleName)),
         limit,
-        ERASURE_RETENTION_DAYS,
-        agent,
+        JSON.stringify(details),
       ]
     )
   );
   if (rows.length > 0) {
     raiseAlert({
       name: "gdpr.erasure_unrecorded",
-      message: `${rows.length} account(s) marked deleted had no erasure record; each is now recorded and will be purged on schedule. Find what deleted them without the erasure pipeline (docs/runbooks/jobs.md).`,
+      message: `${rows.length} account(s) marked deleted had no erasure record; each is now recorded and erased in this run. Find what deleted them without eraseAccount (docs/runbooks/jobs.md).`,
       count: rows.length,
     });
   }
@@ -768,8 +859,9 @@ export async function retryExternalErasures(
 }
 
 /**
- * Phase 2: Hard purge a user's data. Permanently removes all data across all modules. Called for
- * each account whose retention period has passed by purgeDueErasures, and by the admin purge.
+ * eraseAccount's second part — purge the account's data: permanently removes all data across all
+ * modules, in the same call that closed the account (TASK-231), and again whenever the job resumes
+ * an erasure that did not finish, and once more in the settling pass.
  *
  * The app's modules run first; then the platform's register (platform/auth/user-data.ts) erases
  * every platform table that holds the user's data, user row last, in one transaction — all of
@@ -777,6 +869,9 @@ export async function retryExternalErasures(
  * complete only when every store outside the database is erased too (TASK-193, B-8/D-9): one
  * still pending is tried again here, and while it stays pending the purge reports failure and is
  * retried.
+ *
+ * @internal Not an entry point (TASK-231): run by eraseAccount and settleErasures only
+ * (__tests__/erasure-entry-points.test.ts fails on any other caller outside tests).
  */
 export async function hardPurgeUser(
   userId: string
@@ -847,66 +942,236 @@ export async function hardPurgeUser(
   return { success: errors.length === 0, errors, ...(steps ? { steps } : {}) };
 }
 
-/** What one retention run did. */
-export interface ErasureRunResult {
-  /** Accounts whose retention period had passed (at most the run's limit). */
-  readonly due: number;
-  readonly purged: number;
-  /** Erasures that could not complete; they stay due and are tried again later (backoff). */
-  readonly failed: number;
-  /** Erasures that have failed PURGE_ALERT_ATTEMPTS times or more (alerted). */
-  readonly stuck: number;
-  /** The run was told to stop (its signal) before every due account was handled. */
-  readonly stopped: boolean;
-  /**
-   * True: the erasure's functions are not as migration 074 makes them (TASK-229) — no account was
-   * tried and none counted as an attempt; alerted as gdpr.erasure_schema_missing.
-   */
-  readonly refused?: boolean;
-}
-
 /** After this many failed purges an erasure is alerted (gdpr.erasure_stuck). */
 export const PURGE_ALERT_ATTEMPTS = 5;
 
 /**
- * Erase every account of the current tenant whose retention period has passed (user_deletions
- * purge_after), at most `limit` per run — those tried fewest times first, then oldest. Each
- * erasure is recorded before it runs (gdpr_purge_executed, by `agent`). One that cannot be
- * recorded or does not complete is counted as failed and tried again after a growing interval
- * (purge_attempts, purge_retry_at: 1 hour, doubling, at most 7 days), with the steps that failed
- * (last_purge_error) — so erasures that always fail never hold the others back (TASK-193, audit
- * B-7: the oldest 100 were retried first, every run, for ever). One that has failed
- * PURGE_ALERT_ATTEMPTS times is alerted. `signal` (the job's): checked between accounts —
- * aborted, the run stops with `stopped` and the rest stay due.
+ * The longest a request can run (seconds), enforced on any host (review L-1): no transaction of a
+ * request begins after REQUEST_LIFETIME_SECONDS from its start, and the database ends one that
+ * would outlive it (transaction_timeout; platform/data/tx.ts, platform/tenancy/context.ts —
+ * __tests__/request-lifetime.test.ts and __tests__/db/request-lifetime.db.test.ts hold it). A
+ * request already running when an erasure began — its sessions are ended first — could still write
+ * a row under the erased id until then, and not after.
+ */
+export const LONGEST_REQUEST_SECONDS = REQUEST_LIFETIME_SECONDS;
+
+/**
+ * How long after the purge the register runs once more before the erasure is recorded complete
+ * (settleErasures): at least the longest a request can run.
+ */
+export const SETTLE_AFTER_SECONDS = LONGEST_REQUEST_SECONDS;
+
+/** An erasure not complete this long after it was asked for raises gdpr.erasure_overdue. */
+export const ERASURE_DEADLINE_HOURS = 24;
+/** …and this long after, gdpr.erasure_overdue_escalated. */
+export const ERASURE_ESCALATION_HOURS = 72;
+
+/** The alerts the erasure's deadline raises (docs/runbooks/jobs.md §6, the operators' view). */
+export const ERASURE_DEADLINE_ALERTS = {
+  overdue: "gdpr.erasure_overdue",
+  escalated: "gdpr.erasure_overdue_escalated",
+} as const;
+
+/** How eraseAccount is asked. */
+export interface EraseAccountOptions extends SoftDeleteOptions {
+  /** Checked between the erasure's steps: aborted, the rest is left to the job (resumed). */
+  readonly signal?: AbortSignal;
+}
+
+/** What one eraseAccount call did. */
+export interface AccountErasure {
+  /**
+   * Closing the account (anonymised, recorded, sessions ended, the stores outside the database);
+   * undefined when the account was already closed and this call resumed its erasure.
+   */
+  readonly closed?: SoftDeleteResult;
+  /** The erasure is recorded (user_deletions): what is not done now, the job resumes. */
+  readonly recorded: boolean;
+  /** Every table of the register purged and the stores outside the database erased. */
+  readonly purged: boolean;
+  /** Its mentions in other tenants, and its attribution across the deployment, erased. */
+  readonly mentionsErased: boolean;
+  /** What the purge did, entry by entry (the admin purge's count). */
+  readonly steps?: readonly ErasureStep[];
+  /** The steps not done, by name (never a store's text): resumed by the job. */
+  readonly pending: readonly string[];
+}
+
+interface ErasureState {
+  readonly purged: boolean;
+  readonly mentionsErased: boolean;
+}
+
+/** The erasure record's state, or null when the account has none or its close is pending. */
+async function erasureState(userId: string): Promise<ErasureState | null> {
+  const { rows } = await withTenantTx((tx) =>
+    tx.query<{ purged: boolean; mentions: boolean; pending: boolean }>(
+      "select purged_at is not null as purged, mentions_erased_at is not null as mentions, close_pending as pending from user_deletions where user_id = $1::uuid",
+      [userId]
+    )
+  );
+  // A close still pending (review L-4) is closed first, as if nothing were recorded.
+  return rows.length && !rows[0].pending
+    ? { purged: rows[0].purged, mentionsErased: rows[0].mentions }
+    : null;
+}
+
+/**
+ * Erase an account — the one function every entry point calls (platform TASK-231, ADR-060 E1): a
+ * person deleting their own account, an administrator's erasure and the command bar's purge
+ * (platform/gdpr/account-erasure.ts; a single sign-on person's request is answered through it), a
+ * child's account past its consent period (coppa.ts), and the job resuming what an erasure could
+ * not finish (resumeErasures; an account reconciled without its record among them).
+ *
+ * In one call: the account is closed (softDeleteUser: the two-approver floor, the record, the
+ * anonymised row, sessions ended, the app's modules, the stores outside the database), its data
+ * purged (hardPurgeUser: the app's modules, the register in one transaction, the stores outside the
+ * database), and its mentions in other tenants and its attribution across the deployment erased
+ * (eraseMentionsOf). An account already closed — its erasure recorded — is not closed
+ * again: the call resumes where it stopped. A step that fails is recorded on the erasure and
+ * resumed by the job on its next tick; nothing is ever waited for.
+ *
+ * `requestedBy`: the person asking (their users.id), or with `system` the agent's name.
+ *
+ * @external Runs the registered modules' erasure hooks and the stores outside the database: an
+ * audited act that runs it passes `{ external: true }`.
+ */
+export async function eraseAccount(
+  userId: string,
+  requestedBy: string,
+  options: EraseAccountOptions = {}
+): Promise<AccountErasure> {
+  let closed: SoftDeleteResult | undefined;
+  let state = await erasureState(userId);
+  if (!state) {
+    closed = await softDeleteUser(userId, requestedBy, options);
+    if (!closed.recorded) {
+      return {
+        closed,
+        recorded: false,
+        purged: false,
+        mentionsErased: false,
+        pending: [],
+      };
+    }
+    state = { purged: false, mentionsErased: false };
+  }
+  const pending: string[] = [];
+  let steps: readonly ErasureStep[] | undefined;
+  let purged = state.purged;
+  if (!purged) {
+    if (options.signal?.aborted) pending.push("purge");
+    else {
+      const run = await purgeRecorded(userId, requestedBy, options);
+      purged = run.purged;
+      steps = run.steps;
+      if (!purged) pending.push(...run.failed);
+    }
+  }
+  let mentionsErased = state.mentionsErased;
+  if (purged && !mentionsErased) {
+    if (options.signal?.aborted) pending.push("mentions");
+    else {
+      mentionsErased = await eraseMentionsOf(userId, options.signal);
+      if (!mentionsErased) pending.push("mentions");
+    }
+  }
+  return {
+    ...(closed ? { closed } : {}),
+    recorded: true,
+    purged,
+    mentionsErased,
+    ...(steps ? { steps } : {}),
+    pending,
+  };
+}
+
+/**
+ * Purge a recorded erasure, audited (gdpr_purge_executed: by the person, or the system's agent),
+ * and on failure record it and when it is tried again (deferPurge). `failed`: the failing steps'
+ * names.
+ */
+async function purgeRecorded(
+  userId: string,
+  requestedBy: string,
+  options: EraseAccountOptions
+): Promise<{ purged: boolean; steps?: readonly ErasureStep[]; failed: string[] }> {
+  let failedSteps: string | undefined;
+  let steps: readonly ErasureStep[] | undefined;
+  let purged = false;
+  try {
+    const result = await audited(
+      {
+        action: "gdpr_purge_executed",
+        ...(options.system ? { agent: requestedBy } : { actorId: requestedBy }),
+        targetId: userId,
+        details: {
+          phase: "hard_purge",
+          ...(options.trigger ? { trigger: options.trigger } : {}),
+        },
+      },
+      async () => {
+        const r = await hardPurgeUser(userId);
+        steps = r.steps;
+        if (!r.success) failedSteps = failingSteps(r.errors);
+        return r.success
+          ? { success: true as const }
+          : { success: false as const, error: r.errors.join("; ") };
+      },
+      // The modules' hard purge may reach outside the database (review 13 L5).
+      { external: true }
+    );
+    purged = result.success;
+  } catch (err) {
+    if (!(err instanceof AuditWriteError)) throw err;
+    failedSteps = "audit";
+  }
+  if (failedSteps !== undefined) await deferPurge(userId, failedSteps);
+  return {
+    purged,
+    ...(steps ? { steps } : {}),
+    failed: failedSteps ? failedSteps.split(", ") : purged ? [] : ["purge"],
+  };
+}
+
+/** What one run of the erasure's retry did. */
+export interface ErasureRunResult {
+  /** Erasures not finished whose retry was due (at most the run's limit). */
+  readonly due: number;
+  /** …of which now purged and their mentions erased. */
+  readonly purged: number;
+  /** Erasures that could not finish; they are tried again at a later tick (backoff ≤ 1 hour). */
+  readonly failed: number;
+  /** Erasures that have failed PURGE_ALERT_ATTEMPTS times or more (alerted). */
+  readonly stuck: number;
+  /** The run was told to stop (its signal) before every due erasure was handled. */
+  readonly stopped: boolean;
+}
+
+/**
+ * Resume every erasure of the current tenant an eraseAccount call could not finish (TASK-231,
+ * ADR-060 E2: the job is a retry, not a stage): its purge not done and due (purge_after passed, its
+ * retry due), or purged with its mentions in other tenants not yet erased — at most `limit` per
+ * run, those tried fewest times first, then oldest. Each goes through eraseAccount again, which
+ * resumes where it stopped. A failure is recorded with its steps and tried again after a growing
+ * interval (5 minutes, doubling, at most 1 hour: deferPurge), so erasures that always fail never
+ * hold the others back (TASK-193, audit B-7). One that has failed PURGE_ALERT_ATTEMPTS times is
+ * alerted (gdpr.erasure_stuck). `signal` (the job's): checked between accounts.
  *
  * @scheduled gdpr.retention-purge
  */
-export async function purgeDueErasures(
+export async function resumeErasures(
   agent: string,
   limit = 100,
   signal?: AbortSignal
 ): Promise<ErasureRunResult> {
-  // The erasure's functions not 074's (TASK-229): no account is tried and none is counted as an
-  // attempt — every erasure stays due as it was (review B-13: a refusal counted against each
-  // account would back it off up to 7 days and raise a false gdpr.erasure_stuck).
-  const missing = await withTenantTx((tx) => missingErasureFunctions(tx));
-  if (missing.length > 0) {
-    alertErasureSchemaMissing("Retention purge", missing);
-    logger.error(
-      "Erasures not run: the database's erasure functions are not migration 074's",
-      {
-        error: ERASURE_SCHEMA_MISSING,
-        what: missing.slice(0, 10),
-        route: "platform/auth/gdpr-deletion",
-      }
-    );
-    return { due: 0, purged: 0, failed: 0, stuck: 0, stopped: false, refused: true };
-  }
   const { rows } = await withTenantTx((tx) =>
     tx.query<{ user_id: string }>(
       `select user_id from user_deletions
-        where purged_at is null and purge_after <= now()
-          and (purge_retry_at is null or purge_retry_at <= now())
+        where (purged_at is null and purge_after <= now()
+               and (purge_retry_at is null or purge_retry_at <= now()))
+           or (close_pending and (purge_retry_at is null or purge_retry_at <= now()))
+           or (purged_at is not null and mentions_erased_at is null)
         order by purge_attempts, purge_after, user_id
         limit $1::int`,
       [limit]
@@ -922,33 +1187,13 @@ export async function purgeDueErasures(
       stopped = true;
       break;
     }
-    let failedSteps: string | undefined;
-    try {
-      const result = await audited(
-        {
-          action: "gdpr_purge_executed",
-          agent,
-          targetId: userId,
-          details: { phase: "hard_purge", trigger: "retention_period_passed" },
-        },
-        async () => {
-          const r = await hardPurgeUser(userId);
-          if (!r.success) failedSteps = failingSteps(r.errors);
-          return r.success
-            ? { success: true as const }
-            : { success: false as const, error: r.errors.join("; ") };
-        },
-        // The modules' hard purge may reach outside the database (review 13 L5).
-        { external: true }
-      );
-      if (result.success) purged++;
-      else failed++;
-    } catch (err) {
-      if (!(err instanceof AuditWriteError)) throw err;
-      failedSteps = "audit";
-      failed++;
-    }
-    if (failedSteps !== undefined) await deferPurge(userId, failedSteps);
+    const r = await eraseAccount(userId, agent, {
+      system: true,
+      trigger: "retry",
+      signal,
+    });
+    if (r.purged && r.mentionsErased) purged++;
+    else failed++;
   }
   const { rows: stuck } = await withTenantTx((tx) =>
     tx.query<{ n: number }>(
@@ -962,7 +1207,7 @@ export async function purgeDueErasures(
   if (stuckCount > 0) {
     raiseAlert({
       name: "gdpr.erasure_stuck",
-      message: `${stuckCount} erasure(s) have failed ${PURGE_ALERT_ATTEMPTS} or more times; each is retried with a growing interval. user_deletions.last_purge_error names the steps that failed (docs/runbooks/jobs.md).`,
+      message: `${stuckCount} erasure(s) have failed ${PURGE_ALERT_ATTEMPTS} or more times; each is retried at most an hour apart. user_deletions.last_purge_error names the steps that failed (docs/runbooks/jobs.md).`,
       count: stuckCount,
     });
   }
@@ -977,14 +1222,17 @@ function failingSteps(errors: readonly string[]): string {
     .slice(0, 500);
 }
 
-/** Record a failed purge and when it is tried again (1 h, doubling, at most 7 days). */
+/**
+ * Record a failed purge and when it is tried again: 5 minutes (one tick), doubling, at most an hour
+ * (TASK-231 E5: it was 1 hour doubling to 7 days, past any deadline).
+ */
 async function deferPurge(userId: string, steps: string): Promise<void> {
   const writeError = await failure("a deferred purge's record", () =>
     withTenantTx((tx) =>
       tx.query(
         `update user_deletions
             set purge_attempts = purge_attempts + 1,
-                purge_retry_at = now() + least(interval '7 days', interval '1 hour' * power(2, least(purge_attempts, 8))),
+                purge_retry_at = now() + least(interval '1 hour', interval '5 minutes' * power(2, least(purge_attempts, 8))),
                 last_purge_error = $2
           where user_id = $1::uuid and purged_at is null`,
         [userId, steps]
@@ -1000,98 +1248,254 @@ async function deferPurge(userId: string, steps: string): Promise<void> {
   }
 }
 
+/** The most a request's call spends on the pass over other tenants; the job finishes the rest. */
+const MENTIONS_BUDGET_MS = 20_000;
+
 /**
- * For every erasure of the current tenant that is complete and whose mentions in other tenants
- * are not yet erased (user_deletions.mentions_erased_at), run CROSS_TENANT_ERASURE on the owner
- * connection (TASK-193, audit A-3): an operator's act about the account is recorded in the
- * operator's own tenant, which the account's erasure — in its own tenant — never reached. A job
- * step, never a request's (the admin purge's mentions are erased by the next run). At most
- * `limit` per run; `signal` is checked between accounts.
+ * Erase the account's mentions in other tenants' audit records and its attribution across the
+ * deployment (TASK-193 A-3; TASK-231 E2, E3), on the owner connection (purpose "erasure"): an
+ * operator's act about the account is recorded in the operator's own tenant, and a staff member's
+ * id stands on records of every tenant and of the deployment (a setting's history, a role grant, a
+ * tenant's lifecycle), which the account's own tenant's erasure never reached. Run in
+ * eraseAccount's own call, after the purge — never a later stage — and again by the job for one cut
+ * off. Then mentions_erased_at is set. True when done.
+ *
+ * Cost (review round 1, item 6): no index serves a match inside details, so it reads the whole
+ * audit_log, every tenant's, in page ranges of CROSS_TENANT_ERASURE_PAGES, each its own
+ * transaction. A request gives it at most MENTIONS_BUDGET_MS; past that, or told to stop, it stops
+ * between ranges and the job runs it again from the start (idempotent).
+ */
+async function eraseMentionsOf(userId: string, signal?: AbortSignal): Promise<boolean> {
+  const id = userId.toLowerCase();
+  const until = Date.now() + MENTIONS_BUDGET_MS;
+  const stop = () => signal?.aborted === true || (!signal && Date.now() > until);
+  let aborted = false;
+  const error = await failure("mentions in other tenants", async () => {
+    // The attribution across the deployment first (one transaction: the columns are few and indexed
+    // by nothing larger than their tables).
+    await withOwnerTx("erasure", async (tx) => {
+      for (const text of DEPLOYMENT_ERASURE) await tx.query(text, [id]);
+    });
+    const { rows: size } = await withOwnerTx("erasure", (tx) =>
+      tx.query<{ pages: number }>(
+        "select (pg_relation_size('public.audit_log') / current_setting('block_size')::int)::int as pages"
+      )
+    );
+    const pages = size[0]?.pages ?? 0;
+    for (let from = 0; from <= pages; from += CROSS_TENANT_ERASURE_PAGES) {
+      if (stop()) {
+        aborted = true;
+        return;
+      }
+      const range = [id, `(${from},0)`, `(${from + CROSS_TENANT_ERASURE_PAGES},0)`];
+      await withOwnerTx("erasure", async (tx) => {
+        for (const text of CROSS_TENANT_ERASURE) await tx.query(text, range);
+      });
+    }
+    await withTenantTx((tx) =>
+      tx.query(
+        "update user_deletions set mentions_erased_at = coalesce(mentions_erased_at, now()) where user_id = $1::uuid",
+        [userId]
+      )
+    );
+  });
+  if (aborted) return false;
+  if (error) {
+    logger.error("An erased account's mentions in other tenants could not be erased", {
+      userId,
+      error,
+      route: "platform/auth/gdpr-deletion",
+    });
+    return false;
+  }
+  return true;
+}
+
+/**
+ * How many rows of the deployment's attribution name the account (ADR-060 E3): what eraseMentionsOf
+ * would rewrite there — a dry run's count, on the owner connection (the register's own count
+ * statements; nothing is written).
+ */
+export async function countDeploymentAttribution(userId: string): Promise<number> {
+  return withOwnerTx("erasure", async (tx) => {
+    let n = 0;
+    for (const entry of USER_DATA_TABLES) {
+      if (!entry.deployment) continue;
+      const { rows } = await tx.query<{ n: number }>(entry.count, [userId.toLowerCase()]);
+      n += Number(rows[0]?.n ?? 0);
+    }
+    return n;
+  });
+}
+
+/** What one settling pass did. */
+export interface SettleRunResult {
+  readonly due: number;
+  readonly settled: number;
+  readonly failed: number;
+  readonly stopped: boolean;
+}
+
+/**
+ * The settling pass (TASK-231, ADR-060 E2): a request already running when an erasure began
+ * (sessions are ended first; a request runs at most LONGEST_REQUEST_SECONDS) could still write a
+ * row under the erased id to a table without a foreign key. So an erasure is recorded complete
+ * (user_deletions.settled_at) only after the register has run once more — the app's modules, every
+ * table of the register, the mentions and attribution across tenants — at least
+ * SETTLE_AFTER_SECONDS after its purge. Every statement is idempotent; one that fails is tried
+ * again at the next tick (and the deadline alerts it). At most `limit` per run, oldest purge first;
+ * `signal` checked between accounts. `at`: the time it reads as now (a test's injected clock).
  *
  * @scheduled gdpr.retention-purge
  */
-export async function eraseMentionsInOtherTenants(
+export async function settleErasures(
+  agent: string,
   limit = 100,
-  signal?: AbortSignal
-): Promise<{
-  readonly due: number;
-  readonly erased: number;
-  readonly stopped: boolean;
-  /** True: the erasure's functions are not 074's (TASK-229); nothing was tried. */
-  readonly refused?: boolean;
-}> {
-  // CROSS_TENANT_ERASURE calls 074's jsonb_erase_id_text (review A-6: without it each account
-  // failed on "function does not exist" instead): refused up front, every account stays due.
-  const missing = await withOwnerTx("platform-job", (tx) => missingErasureFunctions(tx));
-  if (missing.length > 0) {
-    alertErasureSchemaMissing("Mentions in other tenants", missing);
-    logger.error(
-      "Mentions in other tenants not erased: the erasure functions are not 074's",
-      {
-        error: ERASURE_SCHEMA_MISSING,
-        what: missing.slice(0, 10),
-        route: "platform/auth/gdpr-deletion",
-      }
-    );
-    return { due: 0, erased: 0, stopped: false, refused: true };
-  }
+  signal?: AbortSignal,
+  at: Date = new Date()
+): Promise<SettleRunResult> {
   const { rows } = await withTenantTx((tx) =>
     tx.query<{ user_id: string }>(
       `select user_id from user_deletions
-        where purged_at is not null and mentions_erased_at is null
+        where settled_at is null and purged_at is not null and mentions_erased_at is not null
+          and purged_at <= $2::timestamptz - make_interval(secs => $3::int)
         order by purged_at, user_id
         limit $1::int`,
-      [limit]
+      [limit, at.toISOString(), SETTLE_AFTER_SECONDS]
     )
   );
-  let erased = 0;
+  let settled = 0;
+  let failed = 0;
   let stopped = false;
   for (const { user_id: userId } of rows) {
     if (signal?.aborted) {
       stopped = true;
       break;
     }
-    const id = userId.toLowerCase();
-    let aborted = false;
-    const error = await failure("mentions in other tenants", async () => {
-      // In page ranges, one transaction each (review round 1, item 6: one statement read the
-      // whole audit log, every tenant's, in one transaction). Records written after the size is
-      // read are new — none names an account erased before them.
-      const { rows: size } = await withOwnerTx("platform-job", (tx) =>
-        tx.query<{ pages: number }>(
-          "select (pg_relation_size('public.audit_log') / current_setting('block_size')::int)::int as pages"
-        )
+    let ok = false;
+    try {
+      const result = await audited(
+        {
+          action: "gdpr_purge_executed",
+          agent,
+          targetId: userId,
+          details: { phase: "settle", trigger: "settle" },
+        },
+        async () => {
+          const r = await hardPurgeUser(userId);
+          const mentions = r.success ? await eraseMentionsOf(userId, signal) : false;
+          return r.success && mentions
+            ? { success: true as const }
+            : {
+                success: false as const,
+                error: r.success ? "mentions" : r.errors.join("; "),
+              };
+        },
+        { external: true }
       );
-      const pages = size[0]?.pages ?? 0;
-      for (let from = 0; from <= pages; from += CROSS_TENANT_ERASURE_PAGES) {
-        if (signal?.aborted) {
-          aborted = true;
-          return;
-        }
-        const range = [id, `(${from},0)`, `(${from + CROSS_TENANT_ERASURE_PAGES},0)`];
-        await withOwnerTx("platform-job", async (tx) => {
-          for (const text of CROSS_TENANT_ERASURE) await tx.query(text, range);
-        });
-      }
-      await withTenantTx((tx) =>
-        tx.query(
-          "update user_deletions set mentions_erased_at = now() where user_id = $1::uuid",
-          [userId]
-        )
-      );
-    });
-    if (aborted) {
-      // Not marked: the next run erases its mentions again from the start (idempotent).
-      stopped = true;
-      break;
+      ok = result.success;
+    } catch (err) {
+      if (!(err instanceof AuditWriteError)) throw err;
     }
-    if (error) {
-      logger.error("An erased account's mentions in other tenants could not be erased", {
-        userId,
-        error,
-        route: "platform/auth/gdpr-deletion",
-      });
-    } else erased++;
+    if (ok) {
+      const writeError = await failure("an erasure's settling record", () =>
+        withTenantTx((tx) =>
+          tx.query(
+            "update user_deletions set settled_at = now() where user_id = $1::uuid and settled_at is null",
+            [userId]
+          )
+        )
+      );
+      if (writeError) ok = false;
+    }
+    if (ok) settled++;
+    else failed++;
   }
-  return { due: rows.length, erased, stopped };
+  return { due: rows.length, settled, failed, stopped };
+}
+
+/** One overdue erasure's failing step, as checkErasureDeadlines names it. */
+export type ErasureStepName = "close" | "purge" | "external" | "mentions" | "settle";
+
+/** What the deadline check found in the current tenant. */
+export interface DeadlineCheckResult {
+  /** Erasures not complete ERASURE_DEADLINE_HOURS after they were asked for. */
+  readonly overdue: number;
+  /** …of which ERASURE_ESCALATION_HOURS or more. */
+  readonly escalated: number;
+  /** How many are held at each step. */
+  readonly byStep: Readonly<Partial<Record<ErasureStepName, number>>>;
+}
+
+/**
+ * The step an incomplete erasure is held at, in SQL over user_deletions `d`: its close (a close
+ * that
+ * failed: review L-4), its purge (an external store when that is all the purge waits for), its
+ * mentions, or its settling pass.
+ */
+export const ERASURE_STEP_SQL = `case when d.close_pending then 'close'
+            when d.purged_at is null and coalesce(d.last_purge_error, '') = 'external' then 'external'
+            when d.purged_at is null then 'purge'
+            when d.mentions_erased_at is null then 'mentions'
+            else 'settle' end`;
+
+/** The deadline check's count, per step and escalation ($1 now, $2 and $3 the hours). */
+const DEADLINE_SQL = `select ${ERASURE_STEP_SQL} as step,
+              d.requested_at <= $1::timestamptz - make_interval(hours => $3::int) as escalated,
+              count(*)::int as n
+         from user_deletions d
+        where d.settled_at is null
+          and d.requested_at <= $1::timestamptz - make_interval(hours => $2::int)
+        group by 1, 2`;
+
+/**
+ * The watched deadline (TASK-231, ADR-060 E5), on every tick: every erasure of the current tenant
+ * not complete — settled_at not set, which needs its purge (and with it every store outside the
+ * database closed or attested), its mentions erased and its settling pass — ERASURE_DEADLINE_HOURS
+ * after it was asked for (requested_at; a row written before 078 has none and is never counted:
+ * review N-6) raises gdpr.erasure_overdue, and ERASURE_ESCALATION_HOURS after,
+ * gdpr.erasure_overdue_escalated, each naming the steps they are held at. Completion clears both
+ * (the erasure is no longer counted). `at`: the time it reads as now (a test's injected clock;
+ * never slept).
+ *
+ * @scheduled gdpr.retention-purge
+ */
+export async function checkErasureDeadlines(
+  at: Date = new Date()
+): Promise<DeadlineCheckResult> {
+  const { rows } = await withTenantTx((tx) =>
+    tx.query<{ step: ErasureStepName; escalated: boolean; n: number }>(DEADLINE_SQL, [
+      at.toISOString(),
+      ERASURE_DEADLINE_HOURS,
+      ERASURE_ESCALATION_HOURS,
+    ])
+  );
+  const byStep: Partial<Record<ErasureStepName, number>> = {};
+  let overdue = 0;
+  let escalated = 0;
+  for (const r of rows) {
+    byStep[r.step] = (byStep[r.step] ?? 0) + r.n;
+    overdue += r.n;
+    if (r.escalated) escalated += r.n;
+  }
+  const steps = Object.entries(byStep)
+    .map(([step, n]) => `${step} ${n}`)
+    .join(", ");
+  if (overdue > 0) {
+    raiseAlert({
+      name: ERASURE_DEADLINE_ALERTS.overdue,
+      message: `${overdue} erasure(s) are not complete ${ERASURE_DEADLINE_HOURS} hours after they were asked for, held at: ${steps}. The operators' Erasures view names each; docs/runbooks/jobs.md §6 says what to do for each step.`,
+      count: overdue,
+      tags: { steps: Object.keys(byStep).join(",") },
+    });
+  }
+  if (escalated > 0) {
+    raiseAlert({
+      name: ERASURE_DEADLINE_ALERTS.escalated,
+      message: `${escalated} erasure(s) are still not complete ${ERASURE_ESCALATION_HOURS} hours after they were asked for. Act now: docs/runbooks/jobs.md §6, "An erasure overdue".`,
+      count: escalated,
+      tags: { steps: Object.keys(byStep).join(",") },
+    });
+  }
+  return { overdue, escalated, byStep };
 }

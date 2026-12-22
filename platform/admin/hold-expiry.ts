@@ -46,6 +46,7 @@
  * @module platform/admin
  */
 
+import { storedFreeJson } from "@/platform/auth/stored-free-text";
 import { getConfigNumber } from "@/platform/auth/platform-config";
 import type { Tx } from "@/platform/data";
 import type { ProposalRecord } from "@/platform/kernel/types";
@@ -155,12 +156,19 @@ export async function expireLapsedApprovedHolds(
      )
      insert into audit_log (tenant_id, action, details)
      select w.tenant_id, 'admin_action'::audit_action,
-            jsonb_build_object('type', 'approval_withdrawn', 'reason', 'expired',
-                               'holdId', w.id, 'source', 'runtime', 'label', w.label,
-                               'approvedBy', w.decided_by, 'approvedAt', w.decided_at,
-                               'agent', $2::text, 'outcome', 'succeeded')
+            -- Through the stored-text rule (078's public.stored_free_json, TASK-231 E4).
+            public.stored_free_json(
+              jsonb_build_object('type', 'approval_withdrawn', 'reason', 'expired',
+                                 'holdId', w.id, 'source', 'runtime', 'label', w.label,
+                                 'approvedBy', w.decided_by, 'approvedAt', w.decided_at,
+                                 'agent', $2::text, 'outcome', 'succeeded'))
        from withdrawn w`,
-    [days, HOLD_EXPIRY_ACTOR, JSON.stringify(lapsedNote(days)), scope.tenantIds ?? null]
+    [
+      days,
+      HOLD_EXPIRY_ACTOR,
+      JSON.stringify(storedFreeJson(lapsedNote(days))),
+      scope.tenantIds ?? null,
+    ]
   );
   return rowCount;
 }
@@ -223,15 +231,17 @@ export async function expireUndecidedHolds(
      )
      insert into audit_log (tenant_id, action, details)
      select w.tenant_id, 'admin_action'::audit_action,
-            jsonb_build_object('type', 'approval_withdrawn', 'reason', 'expired',
-                               'decision', 'undecided', 'holdId', w.id, 'source', 'runtime',
-                               'label', w.label, 'requestedAt', w.created_at,
-                               'agent', $2::text, 'outcome', 'succeeded')
+            -- Through the stored-text rule (078's public.stored_free_json, TASK-231 E4).
+            public.stored_free_json(
+              jsonb_build_object('type', 'approval_withdrawn', 'reason', 'expired',
+                                 'decision', 'undecided', 'holdId', w.id, 'source', 'runtime',
+                                 'label', w.label, 'requestedAt', w.created_at,
+                                 'agent', $2::text, 'outcome', 'succeeded'))
        from withdrawn w`,
     [
       days,
       HOLD_EXPIRY_ACTOR,
-      JSON.stringify(undecidedNote(days)),
+      JSON.stringify(storedFreeJson(undecidedNote(days))),
       scope.tenantIds ?? null,
     ]
   );
@@ -351,11 +361,13 @@ export async function recoverStaleRuns(
      audit as (
        insert into audit_log (tenant_id, action, details)
        select r.tenant_id, 'admin_action'::audit_action,
-              jsonb_build_object('type', 'approval_run_recovered', 'holdId', r.id,
-                                 'label', r.label, 'status', r.status,
-                                 'trajectoryId', m.id, 'trajectoryFrom', m.from_status,
-                                 'trajectoryStatus', m.status,
-                                 'agent', $2::text, 'outcome', 'succeeded')
+              -- Through the stored-text rule (078's public.stored_free_json, TASK-231 E4).
+              public.stored_free_json(
+                jsonb_build_object('type', 'approval_run_recovered', 'holdId', r.id,
+                                   'label', r.label, 'status', r.status,
+                                   'trajectoryId', m.id, 'trajectoryFrom', m.from_status,
+                                   'trajectoryStatus', m.status,
+                                   'agent', $2::text, 'outcome', 'succeeded'))
          from recovered r
          left join moved m on m.tenant_id = r.tenant_id and m.hold_id = r.id
      )

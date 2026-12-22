@@ -8,7 +8,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { PoolClient, QueryResultRow } from "pg";
 import { getDatabaseSettings } from "@/platform/providers/environment-contract";
-import { currentTenant } from "@/platform/tenancy/context";
+import { currentTenant, requestDeadline } from "@/platform/tenancy/context";
 import { getPool, type PoolRole } from "./pool";
 import { refuseSecretValues, withSecretColumns } from "./secret-columns";
 import { globalSlot, recogniseAcrossCopies } from "@/platform/kernel/identity";
@@ -57,6 +57,27 @@ export class CommitOutcomeUnknownError extends DataUnavailableError {
   }
 }
 
+/**
+ * A request's transaction asked for after the request's lifetime (REQUEST_LIFETIME_SECONDS,
+ * platform/tenancy/context.ts; review L-1): refused before any connection is taken, or ended by the
+ * database when it reaches that lifetime (transaction_timeout, SQLSTATE 25P04, which also closes
+ * the connection). A DataUnavailableError, so a route answers 503 as for any database it cannot
+ * reach.
+ */
+export class RequestLifetimeExceeded extends DataUnavailableError {
+  static {
+    recogniseAcrossCopies(this, "datankare.platform.data.RequestLifetimeExceeded.v1");
+  }
+
+  constructor(options?: { cause?: unknown }) {
+    super("This request has run past its lifetime: its transaction is not kept", options);
+    this.name = "RequestLifetimeExceeded";
+  }
+}
+
+/** SQLSTATE of transaction_timeout: the transaction outlived its request (review L-1). */
+const TRANSACTION_TIMEOUT = "25P04";
+
 /** Whether `err` says a commit's outcome is unknown (CommitOutcomeUnknownError). */
 export function isCommitOutcomeUnknown(err: unknown): boolean {
   return (
@@ -97,6 +118,12 @@ export const OWNER_PURPOSES = [
    * such as expiring stale approvals and pruning job history. Never a request (ADR-056 D3).
    */
   "platform-job",
+  /**
+   * An account's erasure, in its own call (a request's or the job's): its mentions in other
+   * tenants' audit records and its attribution across the deployment (platform TASK-231, ADR-060
+   * E2, E3) — fixed statements with the erased account's id alone, after its own tenant's purge.
+   */
+  "erasure",
 ] as const;
 export type OwnerPurpose = (typeof OWNER_PURPOSES)[number];
 
@@ -198,6 +225,12 @@ async function run<T>(
     return fn(outer.tx); // join: one connection per unit of work
   }
 
+  // A request's transaction never begins past the request's lifetime, and never outlives it: the
+  // database ends it then (transaction_timeout, PostgreSQL 17; review L-1).
+  const deadline = requestDeadline();
+  if (deadline !== undefined && deadline - Date.now() <= 0)
+    throw new RequestLifetimeExceeded();
+
   let client: PoolClient;
   try {
     client = await (await getPool(role)).connect();
@@ -237,6 +270,10 @@ async function run<T>(
         const r = await client.query(text, values as unknown[] | undefined);
         return { rows: withSecretColumns(r.rows), rowCount: r.rowCount ?? 0 };
       } catch (err) {
+        if ((err as { code?: unknown })?.code === TRANSACTION_TIMEOUT) {
+          broken = true;
+          throw new RequestLifetimeExceeded({ cause: err });
+        }
         if (isConnectionFailure(err)) {
           broken = true;
           throw new DataUnavailableError("The database connection failed", {
@@ -259,6 +296,12 @@ async function run<T>(
     // TimeZone is UTC in every transaction (TASK-159): `now() + interval '30 days'` and date_trunc
     // are calendar arithmetic in the session's time zone, so a database or role set to
     // America/New_York made a 30-day purge window 30 days and an hour across a DST change.
+    if (deadline !== undefined) {
+      // What is left of the request's lifetime once connected (at least 1 ms: 0 would mean none).
+      await tx.query("select set_config('transaction_timeout', $1, true)", [
+        String(Math.max(1, deadline - Date.now())),
+      ]);
+    }
     if (tenantId !== undefined) {
       await tx.query(
         "select set_config('app.tenant_id', $1, true), set_config('statement_timeout', $2, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('TimeZone', 'UTC', true)",

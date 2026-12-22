@@ -174,6 +174,7 @@ are consumer-side (see AGENT_DELEGATION_GUIDE)
 | ADR-057 | Server-Side Sessions — the Browser Holds No Token              |
 | ADR-058 | One Bound on Every Stored JSON Value, Enforced by the Database |
 | ADR-059 | An Agent Trajectory's Steps as Rows                            |
+| ADR-060 | An Account Is Erased in One Stage, Completely, by Construction |
 | ADR-061 | Audio in the Browser — One Strictly Checked WAV                |
 | ADR-062 | Class Identity Across Module Copies                            |
 | ADR-063 | No Secret Reaches a Browser, by Construction                   |

@@ -19,6 +19,8 @@
  * @module platform/agents
  */
 
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
+import { HELD_INPUT_TEXT_KEYS } from "@/platform/auth/free-text-columns";
 import type {
   AgentIdentity,
   CreateProposalArgs,
@@ -37,13 +39,17 @@ import { sameId } from "@/platform/auth/same-id";
 import { isRecordedText, VERIFIED_APPLIED } from "@/platform/errors/recorded-text";
 import { decisionFields } from "./proposal-store";
 
-/** A note's two parameters: a person's text (as written), the platform's key and values (JSON). */
-function noteArgs(note: DecisionNote | undefined): [string | null, string | null] {
-  const f = decisionFields(note);
-  return [
-    f.decisionNote ?? null,
-    f.decisionShown ? JSON.stringify(f.decisionShown) : null,
-  ];
+/** A note's first parameter: a person's text, as written but for any address. */
+function noteText(note: DecisionNote | undefined): string | null {
+  // A person's note: no address is stored in it (TASK-231, E4).
+  return storedFreeText(decisionFields(note).decisionNote ?? null);
+}
+
+/** A note's second parameter: the platform's key and values (JSON). */
+function noteShown(note: DecisionNote | undefined): string | null {
+  // The platform's note: a catalog key and values, a value may quote a person (TASK-231, E4).
+  const shown = decisionFields(note).decisionShown;
+  return shown ? JSON.stringify(storedFreeJson(shown)) : null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -168,13 +174,15 @@ export class PostgresProposalStore implements ProposalStore {
           args.operationId,
           args.sessionId,
           args.trajectoryId,
-          args.label,
+          storedFreeText(args.label),
           args.actor.actorId,
           args.actor.agentRole,
           JSON.stringify(args.actor),
-          JSON.stringify(args.effects),
+          JSON.stringify(storedFreeJson(args.effects)),
           args.effectiveRisk,
-          JSON.stringify(args.payload ?? {}),
+          // Its text keys through the stored-text rule; its other values are what runs once it is
+          // approved (a setting's value may be an address), kept as given (TASK-231, E4).
+          JSON.stringify(storedFreeJson(args.payload ?? {}, HELD_INPUT_TEXT_KEYS)),
           args.observedVersion ?? null,
         ]
       )
@@ -207,7 +215,8 @@ export class PostgresProposalStore implements ProposalStore {
     note?: DecisionNote
   ): Promise<ProposalRecord | undefined> {
     if (!UUID_RE.test(proposalId)) return undefined;
-    const [text, shown] = noteArgs(note);
+    const text = noteText(note);
+    const shown = noteShown(note);
     // status = 'proposed' is the guard: a second decision matches no row. A person's note in
     // decision_note, the platform's own (a catalog key and values) in decision_shown (TASK-209).
     const { rows } = await withTenantTx((tx) =>
@@ -299,7 +308,7 @@ export class PostgresProposalStore implements ProposalStore {
       `update proposals set status = 'approved', last_run_error = $3, run_token = null, run_atomic = null, updated_at = now()
           where id = $1::uuid and run_token = $2::uuid and status in ('executing', 'indeterminate')
           returning id, operation_id, session_id, trajectory_id, label, status, actor_id, actor_role, actor_identity, effects, effective_risk, payload, observed_version, decided_by, decided_at, decision_note, decision_shown, last_run_error, run_token, run_atomic, created_at, updated_at`,
-      [runToken, code.slice(0, 1000)]
+      [runToken, storedFreeText(code).slice(0, 1000)]
     );
   }
 
@@ -309,7 +318,8 @@ export class PostgresProposalStore implements ProposalStore {
     decidedBy: string,
     note: DecisionNote
   ): Promise<ProposalRecord | undefined> {
-    const [text, shown] = noteArgs(note);
+    const text = noteText(note);
+    const shown = noteShown(note);
     if (resolution === "rejected") {
       // Withdrawn without running, verified not applied (TASK-194 round 5): the note keeps who had
       // approved it and when — a catalog key and values (TASK-208, N-110), as the in-memory store —
@@ -370,7 +380,8 @@ export class PostgresProposalStore implements ProposalStore {
     note: DecisionNote
   ): Promise<ProposalRecord | undefined> {
     if (!UUID_RE.test(proposalId)) return undefined;
-    const [text, shown] = noteArgs(note);
+    const text = noteText(note);
+    const shown = noteShown(note);
     // status = 'approved' is the guard: a concurrent consume or withdrawal matches no row. The
     // record keeps who had approved it and when (a catalog key and values, as the in-memory store;
     // TASK-208), and the platform's why when it gave one (TASK-209); a person's why is the note.
@@ -400,7 +411,8 @@ export class PostgresProposalStore implements ProposalStore {
   ): Promise<readonly string[]> {
     const ids = [...new Set(proposalIds)].filter((id) => UUID_RE.test(id));
     if (!ids.length) return [];
-    const [text, shown] = noteArgs(note);
+    const text = noteText(note);
+    const shown = noteShown(note);
     // One statement (review 13 L7). Each row moves only from proposed or approved (the guard, as
     // decide and withdraw); an approved one's record keeps who had approved it and when — the
     // right-hand side reads the row as it was.

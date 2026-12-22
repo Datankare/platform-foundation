@@ -23,7 +23,7 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { withTenantTx } from "@/platform/data";
-import { ADDRESS_REPLACEMENTS } from "@/platform/auth/gdpr-deletion";
+import { RETIRED_STEP_ADDRESS_REWRITE } from "../helpers/retired-address-rewrite";
 import { USER_DATA_TABLES } from "@/platform/auth/user-data";
 import { AUDIT_TEXT_KEYS } from "@/platform/auth/audit-details";
 import { PURGE_REASONS } from "@/platform/gdpr/types";
@@ -55,7 +55,7 @@ const DOC = {
 };
 
 const entry = (name: string) => USER_DATA_TABLES.find((e) => e.name === name)!.erase;
-const ROWS_SOFT = ADDRESS_REPLACEMENTS.find((s) => s.includes("agent_trajectory_steps"))!;
+const ROWS_SOFT = RETIRED_STEP_ADDRESS_REWRITE;
 
 /** A value with every object's keys stripped of their `#n` / `-<12 hex>` suffixes, as a multiset. */
 function canon(v: unknown): unknown {

@@ -145,7 +145,7 @@ See [GenAI-Native Roadmap](docs/GENAI_ROADMAP.md) for the complete capability ma
 
 ### Database (Supabase)
 
-- ✅ 78 migrations (001–077), tracked in `applied_migrations`; new databases start from the schema
+- ✅ 79 migrations (001–078), tracked in `applied_migrations`; new databases start from the schema
   baseline
 - ✅ Social (groups/memberships/invites), pgvector embeddings, review queue + appeals tables
 - ✅ Forced row-level security on every tenant-owned table; every server query runs through `platform/data` as `app_tenant`, which cannot bypass it (ADR-053)
@@ -155,7 +155,7 @@ See [GenAI-Native Roadmap](docs/GENAI_ROADMAP.md) for the complete capability ma
 
 | Document                                      | Purpose                                                                                   |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `docs/adr/ADR-001–063`                        | 62 Architecture Decision Records                                                          |
+| `docs/adr/ADR-001–063`                        | 63 Architecture Decision Records                                                          |
 | `docs/TAD.md`                                 | Technical Architecture Document                                                           |
 | `docs/ROADMAP.md`                             | 10-phase product roadmap with versioned changelog                                         |
 | `docs/GENAI_ROADMAP.md`                       | GenAI-native capability map — accomplished and forthcoming                                |
@@ -217,8 +217,8 @@ platform-foundation/
 ├── hooks/                  ← React hooks (the assistant's stream)
 ├── app/api/                ← API routes (admin, auth, health, process, stream, review)
 ├── __tests__/contract/     ← Conformance kits (TCK) for all 26 abstractions (ADR-027)
-├── supabase/migrations/    ← 78 database migrations
-├── docs/adr/               ← 62 ADRs
+├── supabase/migrations/    ← 79 database migrations
+├── docs/adr/               ← 63 ADRs
 ├── k6/                     ← Load test scripts
 └── shared/                 ← Shared components, types, utils
 ```
@@ -287,7 +287,7 @@ See [Engineering Learnings](docs/ENGINEERING_LEARNINGS.md) for adopted principle
 ---
 
 _Platform Foundation v4.1.0 — Datankare_
-_Phase 5 Sprint 7R · 270 suites · 3,474 tests · 92.18% statement coverage · 62 ADRs · 18 GenAI
+_Phase 5 Sprint 7R · 270 suites · 3,474 tests · 92.18% statement coverage · 63 ADRs · 18 GenAI
 principles · 27 conformance kits · 21 provider slots_
 _Built with Foundation as Fabric · Continuous Confidence_
 

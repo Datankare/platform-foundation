@@ -28,6 +28,32 @@ Editor ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md) §1 step 2 lists each wit
 `REFRESH_COOKIE_KEY` for 30 days more), then the code. Consumer steps: §1b, the twelve "Release
 candidate" rows.
 
+- **An account is erased in one stage, completely (TASK-231, ADR-060; migration 078).** Every entry
+  point — the account's own deletion, the admin erasure and the command bar's purge, a child's
+  consent expiry — calls `eraseAccount`: closed, purged, and its mentions in other tenants and its
+  id on records kept for others (12 attribution columns) erased, in the one call; there is no 30-day
+  period. What the call could not finish, `gdpr.retention-purge` resumes on every tick (5 minutes;
+  at most an hour between tries), and a settling pass runs the register once more 5 minutes after
+  the purge before the erasure is recorded complete (`user_deletions.settled_at`). An erasure not
+  complete 24 hours after it was asked for raises `gdpr.erasure_overdue` (72 hours:
+  `gdpr.erasure_overdue_escalated`), naming its step; the operators' Erasures view shows it. No
+  address is stored in free text: `storedFreeText` / `storedFreeJson`
+  (`platform/auth/stored-free-text.ts`) replace each with `[address]` in every column of the
+  `FREE_TEXT_COLUMNS` register (an app's own in `platform/auth/app-free-text-columns.ts`, excluded
+  from the sync), and 078 converts what was stored before; a held action's operands run as typed, so
+  the erased account's own address there becomes its id. **An erased account stays in the database
+  backups taken before its erasure until they expire: 7 days (daily backups, 7 kept).** Logs and
+  error reports keep an account's id as a pseudonym for the provider's period. Retired: 074's
+  interim erasure gate (and readiness line 8), `supabase/optional/redact_orphan_addresses.sql`.
+  Deploy: 078 before the build ([MIGRATION_v5_to_v6.md](MIGRATION_v5_to_v6.md), 078). Round 2 of the
+  review: an account's id inside 15 JSON columns (a note's `approvedBy`, among others) is erased by
+  register; a held action's typed operands are funnelled when held, and the erased account's address
+  is found inside its sentences too; the writers' guard checks each statement, every written column
+  has an address plant through its writer; a request's transactions end at its 300-second lifetime
+  on any host (`transaction_timeout`); a close that fails is recorded, alerted
+  (`gdpr.erasure_close_failed`) and retried; readiness checks the erasure's database functions; an
+  embedding and an agent's external-call record keep no address; package versions are no longer
+  taken for addresses. Older erasures (asked for before 078) are retried, never counted overdue.
 - **No secret reaches a browser, by construction (TASK-241, ADR-063).** Every secret the app reads
   is declared `secret: true` in the environment contract (28; new: `ANTHROPIC_API_KEY`,
   `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,

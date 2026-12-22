@@ -54,6 +54,39 @@ describe("ingestDocument", () => {
     expect(await store.count(SCOPE)).toBe(r.chunkCount);
   });
 
+  it("[hostile] embeds and stores the funnelled text: no address reaches the vector (review L-6)", async () => {
+    const texts: string[] = [];
+    const watched: EmbeddingProvider = {
+      ...provider,
+      embed: async (req) => {
+        texts.push(...req.texts);
+        return provider.embed(req);
+      },
+    };
+    const doc: Document = {
+      ...DOC,
+      // The address straddles the first chunk's end: funnelled per chunk, neither half would match.
+      content: `${"padding ".repeat(24)} Ann.Lee@Example.ORG today ${"more words ".repeat(60)}`,
+    };
+    const r = await ingestDocument(SCOPE, doc, watched, store, {
+      screen: allow,
+      chunking: { maxChunkSize: 200, overlapSize: 0, strategy: "sliding-window" },
+    });
+    expect(r.status).toBe("ingested");
+    expect(texts.length).toBeGreaterThan(1);
+    expect(texts.join("")).toContain("[address]");
+    expect(texts.join("").toLowerCase()).not.toContain("example");
+    const q = (await provider.embed({ texts: ["x"] })).embeddings[0];
+    const stored = await store.search(SCOPE, q, 100, -1);
+    expect(stored.length).toBe(r.chunkCount);
+    expect(
+      stored
+        .map((h) => h.chunk.content)
+        .join(" ")
+        .toLowerCase()
+    ).not.toContain("example");
+  });
+
   it("stamps the content version into chunk metadata", async () => {
     const r = await ingestDocument(SCOPE, DOC, provider, store, { screen: allow });
     const q = (await provider.embed({ texts: [DOC.content] })).embeddings[0];

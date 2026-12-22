@@ -41,7 +41,14 @@ jest.mock("@/platform/data", () => ({
 }));
 const mockDelete = jest.fn();
 jest.mock("@/platform/auth/gdpr-deletion", () => ({
-  softDeleteUser: (...a: unknown[]) => mockDelete(...a),
+  // One call (TASK-231): the close's answer is what the expiry reads.
+  eraseAccount: async (...a: unknown[]) => ({
+    closed: await mockDelete(...a),
+    recorded: true,
+    purged: true,
+    mentionsErased: true,
+    pending: [],
+  }),
 }));
 
 import { expireParentalConsent } from "@/platform/auth/coppa";

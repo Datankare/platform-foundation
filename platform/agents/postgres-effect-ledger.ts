@@ -30,9 +30,8 @@ import type {
   ExternalEffectType,
 } from "@/platform/kernel";
 import { generateUuid } from "./utils";
-import { idempotencyKeyFor, receiptToStore } from "./effect-ledger";
+import { idempotencyKeyFor, receiptToStore, requestToStore } from "./effect-ledger";
 import { withTenantTx } from "@/platform/data";
-import { assertWithinDatabaseBound } from "@/platform/errors/json-limits";
 
 interface LedgerRow {
   id: string;
@@ -76,7 +75,7 @@ export class PostgresEffectLedger implements EffectLedger {
     // A retry returns the EXISTING entry with attempts raised; its request, type and status
     // are left as first written. A request the database would refuse is refused here, coded,
     // before anything is written or fired (TASK-229).
-    assertWithinDatabaseBound(args.request ?? {}, "effect_ledger.request");
+    const request = requestToStore(args.request);
     const { rows } = await withTenantTx((tx) =>
       tx.query<LedgerRow>(
         `insert into effect_ledger
@@ -92,7 +91,7 @@ export class PostgresEffectLedger implements EffectLedger {
           args.effectKey,
           args.effectType,
           idempotencyKeyFor(args.operationId, args.effectKey),
-          JSON.stringify(args.request ?? {}),
+          JSON.stringify(request),
         ]
       )
     );

@@ -15,6 +15,7 @@
  * Sprint 4, Tasks 4.5 + 4.6
  */
 
+import type { SoftDeleteResult } from "@/platform/auth/gdpr-deletion";
 import { withTenantTx } from "@/platform/data";
 import { AuditWriteError, audited } from "@/platform/auth/audit";
 import { logger } from "@/lib/logger";
@@ -281,14 +282,15 @@ export interface ConsentExpiryResult {
 }
 
 /**
- * Erase every child's account of the current tenant whose parental consent is still pending, or
- * was denied, `coppa.consent_expiry_days` after its age was recorded (TASK-193, audit
- * B-10). COPPA §312.5(c)(1) allows a child's (and parent's) contact details to be kept only to
- * obtain consent, and requires them deleted when consent is not obtained within a reasonable time;
- * before, such an account kept its date of birth and address for ever. The erasure is the full one
- * (softDeleteUser: recorded, anonymised, the identity deleted), by the system, with the purge due
- * at once — the same gdpr.retention-purge run then purges it. At most `limit` per run; `signal` is
- * checked between accounts. Only while `coppa.consent_expiry_enabled` is on (off by default).
+ * Erase every child's account of the current tenant whose parental consent is still pending, or was
+ * denied, `coppa.consent_expiry_days` after its age was recorded (TASK-193, audit B-10). COPPA
+ * §312.5(c)(1) allows a child's (and parent's) contact details to be kept only to obtain consent,
+ * and requires them deleted when consent is not obtained within a reasonable time; before, such an
+ * account kept its date of birth and address for ever. The erasure is the full one, in one call
+ * (eraseAccount, TASK-231: recorded, anonymised, the identity deleted, purged, its mentions
+ * erased), by the system; what it cannot finish the same job resumes. At most `limit` per run;
+ * `signal` is checked between accounts. Only while `coppa.consent_expiry_enabled` is on (off by
+ * default).
  *
  * @scheduled gdpr.retention-purge
  */
@@ -311,7 +313,7 @@ export async function expireParentalConsent(
     )
   );
   // Loaded when needed: the deletion manifest imports the auth layer this module is part of.
-  const { softDeleteUser } = await import("@/platform/auth/gdpr-deletion");
+  const { eraseAccount } = await import("@/platform/auth/gdpr-deletion");
   let erased = 0;
   let failed = 0;
   let stopped = false;
@@ -321,11 +323,16 @@ export async function expireParentalConsent(
       stopped = true;
       break;
     }
-    const r = await softDeleteUser(id, PARENTAL_CONSENT_EXPIRY_ACTOR, {
+    const erasure = await eraseAccount(id, PARENTAL_CONSENT_EXPIRY_ACTOR, {
       system: true,
-      purgeAfterDays: 0,
       trigger: "parental_consent_expired",
+      signal,
     });
+    // The account was already closed (a resumed erasure): nothing of the close to report.
+    const r: SoftDeleteResult = erasure.closed ?? {
+      success: erasure.recorded,
+      errors: [],
+    };
     if (r.success) erased++;
     else if (r.floor) {
       // Refused at the two-approver floor (TASK-232, review R6-B N-6): the account approves

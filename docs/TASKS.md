@@ -7,6 +7,147 @@ Security-specific items live in SECURITY_DEBT.md.
 
 ## Open Items
 
+### TASK-231 — An account is erased in one stage, completely, by construction (ADR-060)
+
+| Field        | Detail                                                                                         |
+| ------------ | ---------------------------------------------------------------------------------------------- |
+| **ID**       | TASK-231                                                                                       |
+| **Type**     | Privacy (erasure), migration 078, registers, the jobs runner's erasure duty, operator view     |
+| **Severity** | High (an erasure took 30 days; staff ids and typed addresses outlived it; no deadline watched) |
+| **Phase**    | Phase 5                                                                                        |
+| **Target**   | v6.0.0 (RC)                                                                                    |
+| **Status**   | Built (batch 56e-3c-1 v2); 078 to be applied on each database before the build                 |
+| **Logged**   | 2026-12-21 (design 3c-1 v2, owner's O-1 answer: daily backups, 7 kept)                         |
+
+Batch 56e-3c-1 v2, in both repositories (Playform: its TASK-5033). ADR-060 E1–E6: one `eraseAccount`
+for every entry point; the job a per-tick retry and a settling pass; other tenants' mentions and 12
+attribution columns erased in the same call, by register; no address stored in free text
+(`storedFreeText`, the `FREE_TEXT_COLUMNS` register held to the schema, 078's one-time conversion);
+a 24-hour deadline that escalates at 72 hours; backups, logs and Sentry stated in the retention
+register. Retired: `ADDRESS_REPLACEMENTS` (but for held actions: `HELD_ACTION_ADDRESS_REWRITE`),
+074's interim gate and readiness line 8, `redact_orphan_addresses.sql`.
+
+**Design check**
+
+- **Reach:** `platform/auth/gdpr-deletion.ts` (eraseAccount, resumeErasures, settleErasures,
+  checkErasureDeadlines, eraseMentionsOf), `user-data.ts` (12 attribution columns, `deployment`
+  entries), `stored-free-text.ts`, `free-text-columns.ts`, `app-free-text-columns.ts` (new),
+  `audit-details.ts`, `erasure-schema.ts` (gate retired), `coppa.ts`,
+  `platform/gdpr/account-erasure.ts`, `erasure-status.ts`, `external-erasure.ts` (backoff),
+  `platform/jobs/duties.ts` (every tick, 5–60 minutes), `retention.ts`, `platform/data/tx.ts` (owner
+  purpose `erasure`), `app/api/account/delete/route.ts`, the writers of free text (about 20 files),
+  `components/admin/ErasuresPanel.tsx`, `messages/en.json`; migration 078 and its rollback.
+- **Races:** a request already running when an erasure began could write a row under the erased id
+  after the purge: the settling pass runs the register again at least 300 s (the longest a request
+  runs) after it, before `settled_at` is set. Two runs over one erasure (a request and a tick)
+  repeat idempotent statements: the second finds nothing left to delete or rewrite. An erasure asked
+  again keeps its record (the upsert only brings it forward); a run cut off resumes.
+- **Dependencies down:** the database down fails the call before anything is closed (the request
+  answers 503, nothing changed) or after the close (recorded; the tick resumes it); the identity
+  provider down leaves the external step pending, retried with backoff (≤ 1 hour) and alerted at the
+  deadline; the shared cache is not on the path.
+- **Erasure leftovers:** this task is the erasure. Left, stated: the audit log's `actor_id` and
+  `target_id` (Art. 17(3)(e)); backups until they expire (7 days); logs and Sentry by id for the
+  provider's period; the effect ledger's and job payloads' machine records (90 days); an embedding's
+  vector computed from the text before its address was replaced.
+- **Screens × responses:** `POST /api/account/delete` keeps its codes and shapes (the answer is the
+  close's); `GET /api/operator/erasures` gains `requestedAt`, `step`, `overdue`, `escalated`
+  (declared, fixture regenerated, the Erasures view shows them: `requested_on`, `held_at`,
+  `overdue`, `escalated` in `messages/en.json`); no new refusal code; the alerts
+  `gdpr.erasure_overdue` and `gdpr.erasure_overdue_escalated` are operators' (runbook jobs §6).
+- **Journeys touched:** a member's own deletion, an administrator's erasure, the command bar's
+  purge, a child's consent expiry, the operators' Erasures view, the jobs tick; each ends in the
+  same state, now within the request.
+- **Weakens a tenant's protection?** No. The owner's connection is used only for the register's
+  statements across the deployment, by id; the two-approver floor is still checked inside the one
+  call; an administrator of one tenant still cannot reach another's account (row-level security;
+  tested through the call).
+
+**Threat model**
+
+- **Boundary:** an account's data in every table, every tenant, the stores outside the database,
+  backups and logs; the actors are the account holder, staff of its tenant, operators and the job.
+- **Bypasses:** a new caller of the internal stages fails `erasure-entry-points.test.ts`; a new
+  text-like column fails `free-text-columns.db.test.ts` until sorted; a writer of a listed column
+  without the funnel fails `free-text-writers.test.ts`; an address in any known spelling is replaced
+  (the hostile corpus, both engines); a request racing the erasure is caught by the settling pass; a
+  step that fails is retried every tick and alerted at 24 and 72 hours.
+- **Forgeries:** a crafted user id is refused before any statement (`invalid user id`); an
+  administrator of one tenant naming another tenant's account reaches nothing (row-level security on
+  the close and the purge; the owner's statements run by the id the close resolved in the caller's
+  tenant only); a typed address in any encoding (percent, JSON escape, HTML reference, full-width at
+  sign) is still replaced.
+- **Legitimate flows:** a member deletes their own account and is signed out at once; staff erase an
+  account and see it complete in the Erasures view; a held setting change whose value is an address
+  still runs as typed (its operands are not free text); a staff member's records for others stay,
+  with `erased` or `null` where their id was.
+- **Agreed before code:** design 3c-1 v2 (DESIGN.md, 2026-12-21, its INVENTORY.md and the owner's
+  O-1 answer) and its builder BRIEF set the six constructions, the coverage lists and the proofs
+  before any code was written; the deviations are recorded in ADR-060.
+- **Out of scope (an absent actor):** a database administrator editing rows by hand; a backup
+  restored over production (the restore runbook applies).
+
+**Self-review**
+
+- **Consumers checked:** every caller of `softDeleteUser`, `hardPurgeUser`, `purgeDueErasures`,
+  `eraseMentionsInOtherTenants`, `ADDRESS_REPLACEMENTS`, `requireErasureFunctions` and
+  `ERASURE_REFUSED_FAILURE` (moved to `eraseAccount` or the retry, or retired with their tests); the
+  route fixtures of the Erasures view; the jobs schedule seed (078 reseeds it; the coverage test
+  reads the last seed); the replay's 076 check (078 converts its planted address).
+- **Hostile re-read:** a fault injected at each step (the purge's statements, an app module, a store
+  outside the database, the pass over other tenants, the settling record) resumes to the same end
+  state; the deadline on an injected clock; an administrator of tenant A erasing B's account changes
+  nothing; the floor refuses a second-last approver through the one call; the SQL twin answers as
+  the TypeScript rule on every corpus case; 078 pasted again converts nothing twice.
+- **Mutation (by hand):** Stryker on the scan the guards share (`__tests__/helpers/sql-writers.ts`)
+  and the address rule (`stored-free-text.ts`), judged by their three suites: 72.81% at first; the
+  scan's own self-tests and the depth bound's tests added; the rest are equivalent (a fast path, a
+  memo, an order already sorted). The scan does not see an update whose table and `set` are in two
+  pieces of one concatenation (its header says so).
+- **Deviations recorded (ADR-060):** 12 attribution columns, not 11; a `uuid` column set to `null`
+  (it cannot hold `'erased'`); a held action's input rewritten at its text keys only when written,
+  and the erased account's own address among its operands rewritten to its id at erasure (the one
+  address rewrite kept: the design's premise does not hold for operands); the effect ledger and job
+  payloads classified as machine records (a stated residual).
+
+**Round 2 (the review's findings, 2026-12-22): design check**
+
+- **Reach:** `json-id-fields.ts` (new) and `user-data.ts` (M-1: account ids inside JSON, by
+  register; an app's own json columns through `APP_JSON_COLUMNS_WITHOUT_ACCOUNT_IDS` in
+  `app-json-columns.ts`, the app's file); `free-text-columns.ts` (M-2 operand keys; L-7 the ledger's
+  request and receipt), `postgres-proposal-store.ts`, `gdpr-deletion.ts` (`rewriteHeldAddress`, the
+  close recorded: `close_pending`, `gdpr.erasure_close_failed`), `erasure-schema.ts` and 078
+  (`erasure_functions_changed()`, `requested_at` nullable, `close_pending`: L-4, N-6);
+  `tenancy/context.ts` and `data/tx.ts` (L-1: a request's lifetime, `transaction_timeout`);
+  `stored-free-text.ts` and 078's twin (L-2, L-3); `rag/ingest.ts` (L-6); `effect-ledger.ts` (L-7);
+  the cut-before-funnel sites (N-2: tenancy admin, proposal store, config approval, kill switch,
+  audit, tool invoker, suspend routes); the writers' guard per statement and its plants (M-3);
+  `erasure-status.ts`, `ErasuresPanel.tsx`, `messages/en.json` (a request with no `requestedAt`).
+- **Races:** a request's transaction is ended by the database at its deadline, so nothing it writes
+  lands after the settling pass; a held action's rows are locked (`for update`) before their address
+  is rewritten; a close retried by the job and a second request meet the same upsert.
+- **Dependencies down:** a close that fails (the database, the floor) is recorded with its own
+  connection, alerted and retried; readiness names a missing or changed erasure function.
+- **Erasure leftovers:** ids inside JSON now erased (15 columns); the remaining JSON columns listed
+  with reasons; `jobs.payload` and `effect_ledger.error` stated (no person's words).
+- **Screens × responses:** `GET /api/operator/erasures` may answer `requestedAt: null` (declared;
+  the view says `requested_before_deadlines`); the step `close` is shown; no new refusal code
+  (`RequestLifetimeExceeded` is a `DataUnavailableError`: 503, as any database refusal).
+
+**Round 2: threat model**
+
+- **Actors:** as above; one owner pushes. **New bypasses closed:** a funnel removed from one
+  statement of a file (per-statement guard; plants; the scripted removal of each funnel), an id kept
+  in a JSON key the register does not know (the key scan), a cut address (`ann@exam`), a request
+  that outlives the settling pass on a host with no `maxDuration`, a close that failed silently.
+
+**Round 2: self-review**
+
+- Every fix's test was run with the fix reverted and failed (REPORT §R2); Stryker on the guard's
+  decisions (`__tests__/helpers/free-text-sites.ts`), the rule and the shared scan. Its first run
+  (87.5% on the guard) found two gaps, both closed with their self-tests: a value naming two
+  parameters passed when one was funnelled (`$1 || $2`), and a statement split by `+` was not read.
+
 ### TASK-241 — No secret reaches a browser, by construction (ADR-063)
 
 | Field        | Detail                                                                                  |
@@ -1368,11 +1509,9 @@ UPDATE`, `SKIP LOCKED`), "Transaction Isolation". The design reviewers' and the 
 | **Logged**   | 2026-11-17 (owner's decision 18:02: audio is converted in the browser, the server checks it strictly)                       |
 
 Batch 56f-1, in both repositories (Playform: its TASK-5036). Nothing a person sees changes: no
-route, screen, message or setting. The ADR numbers on the next line are held for the erasure
-batches 56e-3a, 56e-3b and 56e-3c (IDS.md); each is removed from it when its ADR lands
-(`__tests__/docs-integrity.test.ts` fails on a stale one).
-
-Reserved ADR numbers (batches not yet landed): ADR-060.
+route, screen, message or setting. The ADR numbers held here for the erasure batches 56e-3a, 56e-3b
+and 56e-3c (IDS.md) have all landed (ADR-058, ADR-059, ADR-060), so no number is reserved
+(`__tests__/docs-integrity.test.ts` fails on a stale reservation).
 
 | Finding (review)                   | Before                                                                                                                                                                                                                                                                 | After                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

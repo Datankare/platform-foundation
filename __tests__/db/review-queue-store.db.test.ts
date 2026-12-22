@@ -21,6 +21,10 @@ import { clearFaults, faults } from "../helpers/data-faults";
 import { PostgresReviewQueueStore } from "@/platform/moderation/review-store";
 import type { ReviewQueueItem } from "@/platform/moderation/review-types";
 import { DataUnavailableError } from "@/platform/data";
+const withTenantTxReal: typeof import("@/platform/data").withTenantTx = (...args) =>
+  jest
+    .requireActual<typeof import("@/platform/data")>("@/platform/data")
+    .withTenantTx(...args);
 import { peekTenant, runWithoutTenant } from "@/platform/tenancy/context";
 import {
   connectTestDatabase,
@@ -81,6 +85,46 @@ dbDescribe("PostgresReviewQueueStore", () => {
   afterAll(async () => {
     await dropTestTenants();
     await disconnectTestDatabase();
+  });
+
+  it("[plant:review_queue.moderation_result] [plant:review_queue.explanation_chain] [plant:review_queue.appeal_reason] [plant:review_queue.reviewer_notes] [plant:review_queue.notes_shown] no address is stored in a case (ADR-060 E4, review M-3)", async () => {
+    const A = "Case.Person@Example.ORG";
+    const t = await tenant();
+    const store = inTenant(new PostgresReviewQueueStore(), t);
+    const base = item(await t.user("case"));
+    const made = await store.submit({
+      ...base,
+      moderationResult: { ...base.moderationResult, reasoning: `quoted ${A}` },
+      explanationChain: [{ step: `saw ${A}` }] as never,
+      appealReason: `appeal ${A}`,
+      reviewerNotes: `first ${A}`,
+    });
+    expect(made.success).toBe(true);
+    const id = made.item!.id;
+    const updated = await store.update(id, {
+      reviewerNotes: `then ${A}`,
+      notesShown: { key: "screens.records.config_refused", params: { key: A } },
+    } as never);
+    expect(updated.success).toBe(true);
+    const row = await t.run(() =>
+      withTenantTxReal((tx) =>
+        tx.query<Record<string, unknown>>(
+          "select moderation_result, explanation_chain, appeal_reason, reviewer_notes, notes_shown from review_queue where id = $1::uuid",
+          [id]
+        )
+      )
+    );
+    const r = row.rows[0];
+    expect(JSON.stringify(r)).not.toMatch(/example\.org/i);
+    expect(r).toMatchObject({
+      appeal_reason: "appeal [address]",
+      reviewer_notes: "then [address]",
+    });
+    expect(JSON.stringify(r.moderation_result)).toContain("quoted [address]");
+    expect(JSON.stringify(r.explanation_chain)).toContain("saw [address]");
+    expect(JSON.stringify(r.notes_shown)).toContain("[address]");
+    const first = await store.submit({ ...base, reviewerNotes: `first ${A}` });
+    expect(first.item!.reviewerNotes).toBe("first [address]");
   });
 
   describe("conformance", () => {

@@ -19,10 +19,12 @@ jest.mock("@/platform/auth/audit", () => {
   return {
     AuditWriteError,
     audited: jest.fn((_entry: unknown, fn: () => unknown) => fn()),
+    recordAudit: jest.fn(async () => undefined),
   };
 });
 
 import { randomUUID } from "node:crypto";
+import { Client } from "pg";
 import { withOwnerTx } from "@/platform/data";
 import { runWithTenant, runWithoutTenant } from "@/platform/tenancy/context";
 import {
@@ -51,7 +53,9 @@ import {
   recoverUnappliedApprovals,
   rejectChange,
   requestApproval,
+  withdrawPendingApprovalsForKey,
 } from "@/platform/admin/config-approval";
+import { shown } from "@/platform/errors/shown-text";
 import { audited, AuditWriteError } from "@/platform/auth/audit";
 import {
   DB_ENABLED,
@@ -739,3 +743,146 @@ dbDescribe(`${SUITE} an apply that lost its commit (TASK-194 round 16)`, () => {
     );
   });
 });
+
+dbDescribe(
+  `${SUITE} no address is stored in what is typed (ADR-060 E4, review M-3)`,
+  () => {
+    const ADDRESS = "Cfg.Person@Example.ORG";
+    const owner = async <T extends Record<string, unknown>>(
+      sql: string,
+      params: unknown[]
+    ) => {
+      const c = new Client({ connectionString: process.env.TEST_DATABASE_OWNER_URL });
+      await c.connect();
+      try {
+        return (await c.query<T>(sql, params)).rows;
+      } finally {
+        await c.end();
+      }
+    };
+
+    it("[plant:config_pending_approvals.change_comment] [plant:config_pending_approvals.change_shown] [plant:config_pending_approvals.review_comment] [plant:config_pending_approvals.review_shown] a request, its review and a withdrawal", async () => {
+      // The suites above leave a request on this key: closed first, so one may be asked again.
+      await owner(
+        "update config_pending_approvals set status = 'rejected' where config_key = $1 and status in ('pending', 'approved')",
+        [NUM]
+      );
+      const asked = await a.run(() =>
+        requestApproval({
+          configKey: NUM,
+          currentValue: 7,
+          proposedValue: 11,
+          requestedBy: ua,
+          changeComment: `ask ${ADDRESS}`,
+          scope: "tenant",
+        })
+      );
+      expect(asked).toMatchObject({ success: true });
+      const rejected = await a.run(() =>
+        rejectChange(asked.record!.id, ua2, `no, ${ADDRESS}`)
+      );
+      expect(rejected.success).toBe(true);
+      const shownAsk = await a.run(() =>
+        requestApproval({
+          configKey: NUM,
+          currentValue: 7,
+          proposedValue: 12,
+          requestedBy: ua,
+          changeComment: shown("screens.records.config_refused", { key: ADDRESS }),
+          scope: "tenant",
+        })
+      );
+      expect(shownAsk.success).toBe(true);
+      const out = await a.run(() =>
+        withdrawPendingApprovalsForKey(
+          NUM,
+          ua2,
+          shown("screens.records.config_refused", { key: ADDRESS }),
+          `cause ${ADDRESS}`,
+          "tenant"
+        )
+      );
+      expect(out.withdrawn).toContain(shownAsk.record!.id);
+      const rows = await owner<Record<string, unknown>>(
+        "select change_comment, change_shown, review_comment, review_shown from config_pending_approvals where id = any($1::uuid[]) order by created_at",
+        [[asked.record!.id, shownAsk.record!.id]]
+      );
+      expect(rows[0]).toMatchObject({
+        change_comment: "ask [address]",
+        review_comment: "no, [address]",
+      });
+      expect(JSON.stringify(rows[1].change_shown)).toContain("[address]");
+      expect(JSON.stringify(rows[1].review_shown)).toContain("[address]");
+      expect(JSON.stringify(rows)).not.toMatch(/example\.org/i);
+    });
+
+    it("[hostile] a key written by hand reaches no audit record of the apply recovery (078's SQL twin)", async () => {
+      await owner(
+        "update config_pending_approvals set status = 'rejected' where config_key = $1 and status in ('pending', 'approved')",
+        [OPEN]
+      );
+      const asked = await a.run(() =>
+        requestApproval({
+          configKey: OPEN,
+          currentValue: "base",
+          proposedValue: "next",
+          requestedBy: ua,
+          changeComment: "recover me",
+          scope: "tenant",
+        })
+      );
+      expect(asked).toMatchObject({ success: true });
+      const id = asked.record!.id;
+      const handKey = `${OPEN}.${ADDRESS}`;
+      await owner(
+        "insert into platform_config (key, value, default_value, description, category, value_type, permission_tier, tenant_overridable) values ($1, '\"base\"', '\"base\"', 'hand key', $2, 'string', 'standard', true)",
+        [handKey, `test-${RUN}`]
+      );
+      await owner(
+        "update config_pending_approvals set status = 'approved', reviewed_by = $2::uuid, reviewed_at = now() - interval '1 hour', config_key = $3 where id = $1::uuid",
+        [id, ua2, handKey]
+      );
+      await withOwnerTx("operator", (tx) =>
+        recoverUnappliedApprovals(tx, APPLY_LEASE_SECONDS, { tenantIds: [a.id] })
+      );
+      const audit = await owner<{ details: unknown }>(
+        "select details from audit_log where details->>'holdId' = $1",
+        [id]
+      );
+      expect(audit).toHaveLength(1);
+      expect(JSON.stringify(audit)).toContain("[address]");
+      expect(JSON.stringify(audit)).not.toMatch(/example\.org/i);
+      await owner("delete from config_pending_approvals where id = $1::uuid", [id]);
+      await owner("delete from platform_config where key = $1", [handKey]);
+    });
+
+    it("[plant:platform_config_history.change_comment] [plant:platform_config_history.change_shown] a change written with its history", async () => {
+      for (const note of [
+        `set by ${ADDRESS}`,
+        shown("screens.records.config_refused", { key: ADDRESS }),
+      ])
+        expect(
+          (
+            await a.run(() =>
+              setConfigWithHistory(
+                OPEN,
+                `v-${randomUUID()}`,
+                ua,
+                note as never,
+                "admin_ui",
+                undefined,
+                { scope: "tenant", operator: false }
+              )
+            )
+          ).success
+        ).toBe(true);
+      const rows = await owner<Record<string, unknown>>(
+        "select change_comment, change_shown from platform_config_history where config_key = $1 order by created_at desc limit 2",
+        [OPEN]
+      );
+      expect(JSON.stringify(rows)).not.toMatch(/example\.org/i);
+      expect(JSON.stringify(rows.map((r) => r.change_shown))).toContain("[address]");
+      expect(rows.map((r) => r.change_comment)).toContain("set by [address]");
+    });
+  }
+);

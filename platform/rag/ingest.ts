@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import type { EmbeddingProvider } from "./embedding-types";
 import type { EmbeddingStore, Document, Chunk, Scope, ChunkingConfig } from "./types";
 import { chunkDocument } from "./chunker";
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 import { getKnowledgeBase } from "./kb-registry";
 import { assertScope } from "./scope";
 import {
@@ -104,7 +105,13 @@ export async function ingestDocument(
     };
   }
 
-  const chunks = chunkDocument(document, options.chunking);
+  // No address is stored in free text (ADR-060 E4), and none is embedded either (review L-6): the
+  // document is funnelled whole before it is chunked, so an address split across two chunks is
+  // still found, and the vector is computed from the same text the store keeps.
+  const chunks = chunkDocument(
+    { ...document, content: storedFreeText(document.content) },
+    options.chunking
+  );
   // Embed first (may throw) so a failed embed never deletes the prior version.
   const embedded =
     chunks.length > 0

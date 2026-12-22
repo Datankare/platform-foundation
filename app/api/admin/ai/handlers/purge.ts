@@ -155,7 +155,7 @@ export async function handlePurgeUserData(
   if (!(await targetOf(input.userId))) return notFound();
   // The two-approver floor (TASK-232): erasing an account that approves erasures may not leave
   // its tenant fewer than two who can — said before anything runs; the erasure decides again
-  // under the floor's lock (softDeleteUser), and a lost race is answered the same.
+  // under the floor's lock (eraseAccount), and a lost race is answered the same.
   const floorNow = () =>
     withTenantTx((tx) => previewApproverFloor(tx, [String(input.userId)]));
   if (input.dryRun !== true) {

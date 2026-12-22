@@ -13,6 +13,7 @@ import { withTenantTx } from "@/platform/data";
 import { AuditWriteError, audited } from "@/platform/auth/audit";
 import { failedWrite } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
+import { storedFreeText } from "./stored-free-text";
 
 export interface DeviceRecord {
   id: string;
@@ -93,7 +94,7 @@ export async function registerDevice(
                values ($1::uuid, $2, $3, now())
                on conflict (user_id, device_id) do update
                  set device_name = excluded.device_name, last_used_at = excluded.last_used_at`,
-                [userId, deviceId, deviceName || null]
+                [userId, deviceId, storedFreeText(deviceName || null)]
               )
             ),
           "Device registration failed",

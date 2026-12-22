@@ -35,7 +35,9 @@ import { ALWAYS_HELD_ACTIONS } from "@/app/api/admin/ai/command-bar";
 const IRREVERSIBLE_EFFECTS = [
   "softDeleteUser",
   "hardPurgeUser",
-  "purgeDueErasures",
+  "eraseAccount",
+  "resumeErasures",
+  "settleErasures",
   "createPlatformPurgePipeline",
   "purgeDueTenants",
 ];

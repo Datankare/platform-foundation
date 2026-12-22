@@ -47,6 +47,7 @@ import {
 import { logger } from "@/lib/logger";
 import { logCaught } from "@/platform/observability/caught-error";
 import { raiseAlert } from "@/platform/observability/alert";
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 
 /** Effects that reach outside the system and therefore require a ledger entry (D7). */
 const EXTERNAL_EFFECTS: readonly string[] = ["externalCall", "sendMessage"];
@@ -428,7 +429,7 @@ async function recordUnrecorded(
         tool: toolId,
         operationId: err.operationId,
         ...(err.proposalId ? { holdId: err.proposalId } : {}),
-        reason: err.reason.slice(0, 500),
+        reason: storedFreeText(err.reason).slice(0, 500),
       },
     });
   } catch {
@@ -461,7 +462,7 @@ export async function recordApprovedRunFailed(
           tool: toolId,
           holdId: err.proposalId,
           outcome: "indeterminate",
-          reason: err.reason.slice(0, 500),
+          reason: storedFreeText(err.reason).slice(0, 500),
         },
       });
       return;
@@ -474,7 +475,7 @@ export async function recordApprovedRunFailed(
         tool: toolId,
         holdId: err.proposalId,
         approvalKept: err.released,
-        reason: err.reason.slice(0, 500),
+        reason: storedFreeText(err.reason).slice(0, 500),
       },
     });
   } catch {

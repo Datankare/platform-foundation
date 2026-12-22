@@ -744,8 +744,9 @@ dbDescribe(`${SUITE} deletion`, () => {
       ["insert", "audit_log"],
       ["update", "users"],
     ]);
-    // The erasure is recorded in user_deletions, with its purge time and the modules involved.
-    expect(res).toEqual({ success: true, errors: [] });
+    // The erasure is recorded in user_deletions, due at once (TASK-231: no 30-day period), when it
+    // was asked for, and the modules involved.
+    expect(res).toEqual({ success: true, errors: [], recorded: true });
     const [record] = await sql(
       t,
       "select * from user_deletions where user_id = $1::uuid",
@@ -753,9 +754,11 @@ dbDescribe(`${SUITE} deletion`, () => {
     );
     expect(record).toMatchObject({ requested_by: admin, purged_at: null });
     expect(record.modules).toContain("db-ok-module");
-    expect((record.purge_after as Date).getTime()).toBeGreaterThan(
-      Date.now() + 29 * 86_400_000
+    expect((record.purge_after as Date).getTime()).toBeLessThanOrEqual(
+      Date.now() + 1_000
     );
+    expect(record.requested_at).toBeInstanceOf(Date);
+    expect(record.settled_at).toBeNull();
     const [row] = await sql(t, "select * from users where id = $1::uuid", [user]);
     expect(row).toMatchObject({
       email: null,

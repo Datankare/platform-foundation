@@ -18,6 +18,7 @@
 import { logger } from "@/lib/logger";
 import { DataUnavailableError, withTenantTx, type Tx } from "@/platform/data";
 import { assertWithinDatabaseBound } from "@/platform/errors/json-limits";
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 import type {
   SocialStore,
   Group,
@@ -154,9 +155,10 @@ export class PostgresSocialStore implements SocialStore {
            returning id, name, description, metadata, owner_id, status, created_at,
              updated_at`,
           [
-            input.name,
-            input.description ?? null,
-            JSON.stringify(input.metadata ?? {}),
+            // What the owner typed, stored with any address replaced (ADR-060 E4).
+            storedFreeText(input.name),
+            storedFreeText(input.description ?? null),
+            JSON.stringify(storedFreeJson(input.metadata ?? {})),
             input.ownerId,
           ]
         );

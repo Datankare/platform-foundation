@@ -48,7 +48,7 @@ const OWNER_CALLERS: Readonly<Record<string, string>> = {
   "app/api/admin/entitlements/route.ts":
     "turning a shared entitlement group on or off, after mayChangePlatformCatalog (ADR-053 D5)",
   "platform/auth/gdpr-deletion.ts":
-    "the gdpr.retention-purge job: an erased account's mentions in other tenants' audit records (an operator's act about it) erased with it (TASK-193, audit A-3)",
+    "an account's erasure, in its own call (purpose erasure): its mentions in other tenants' audit records (an operator's act about it) and its attribution across the deployment erased with it (TASK-193, audit A-3; TASK-231, ADR-060 E2, E3)",
   "platform/admin/config-approval.ts":
     "the config.expire-approvals platform job: expiring stale approvals across tenants (TASK-036, ADR-056 D3)",
   "platform/admin/hold-withdrawal.ts":

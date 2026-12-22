@@ -28,11 +28,18 @@
  * claimed column of another row, erases the user, and proves no row of the table still holds
  * it — so an entry claims only the columns its erasure clears in every row, not only in the
  * user's own (review 8 M3: audit_log.details and review_queue's moderation record were claimed
- * and never cleared). An id is matched in any case; an address is replaced by the id at the soft
- * delete only where it is a whole JSON string — a value or an object key (ADDRESS_REPLACEMENTS,
- * review 8 H-C, review 9 L7). Free text that quotes an address (a note, a message) is out of
- * scope for both the erasure and the export: it is another person's writing, and finding an
- * address in prose would be a guess (docs/MIGRATION_v5_to_v6.md, "What erasure does not reach").
+ * and never cleared). An id is matched in any case. No address is looked for (TASK-231, ADR-060):
+ * none is ever stored in free text — every write to a free-text column passes through
+ * storedFreeText (platform/auth/stored-free-text.ts, the closed register FREE_TEXT_COLUMNS) — and
+ * the account's own row, the one place its address is kept, is deleted in the same call.
+ *
+ * Attribution (TASK-231, ADR-060 E3): a staff member's id on a record kept for others — a setting's
+ * approval and history, a tenant's override, a role grant, an entitlement group, the approval
+ * policy, a tenant's lifecycle and standing — is erased by register too: the id becomes `'erased'`
+ * (null in a uuid column). These entries run across the deployment (`deployment`), on the owner
+ * connection, in the erasure's pass over other tenants (eraseMentionsOf): staff act across tenants,
+ * and the catalog and the tenant directory belong to none. The audit log's actor_id and target_id
+ * stay (Article 17(3)(e), auditLog below).
  *
  * What an export gives (review 7 M1–M3): the user's own rows, all of them — every section is read
  * in pages over one snapshot, never cut off at a row limit — and nothing of another person's:
@@ -54,8 +61,8 @@ import { SECRET_COLUMNS } from "@/platform/data/secret-columns";
 import { AUDIT_TEXT_KEYS } from "@/platform/auth/audit-details";
 import { PURGE_REASONS } from "@/platform/gdpr/types";
 import { NOTE_ERASED, NOTE_ONLY } from "@/platform/errors/recorded-text";
-import { requireErasureFunctions } from "@/platform/auth/erasure-schema";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { JSON_ID_ERASURE } from "@/platform/auth/json-id-fields";
 
 /**
  * The schema's free-text keys as a SQL text array (TASK-194 rebase, I-1): built from
@@ -98,17 +105,18 @@ const LIKE_ID = `'%' || replace(replace(replace($1::text, '\\', '\\\\'), '%', '\
  * to rewrite are found once (`hit`, `where` over the step row `s`, one row per trajectory), then
  * locked, in key order (`locked`, run before any row is updated: the update's one-time condition
  * reads it), then the steps are rewritten to `set` — the update reads `where` itself, with the same
- * snapshot as `hit`, so it rewrites exactly the steps `hit` found, each checked again on the current
- * row. 076's step trigger never waits for a trajectory on a rewrite — it refuses (55P03) one
- * another transaction holds — so two such statements on one trajectory serialise at the trajectory
- * and never deadlock (review TA-b-3); 076's statement trigger then moves each trajectory's
- * steps_bytes and version once for the whole statement, not once per step. No step is joined to
- * another row set (56e-3b R2): without statistics the planner may run a join as a nested loop, and
- * rejoining `hit` to the steps compared every hit step with every other (a full segment's erasure:
- * 1 000 x 1 000 rows, 2.5 s); the work is the steps `where` reads, in any plan. Batch 3c's sweep
- * keeps this order (ADR-059).
+ * snapshot as `hit`, so it rewrites exactly the steps `hit` found, each checked again on the
+ * current row. 076's step trigger never waits for a trajectory on a rewrite — it refuses (55P03)
+ * one another transaction holds — so two such statements on one trajectory serialise at the
+ * trajectory and never deadlock (review TA-b-3); 076's statement trigger then moves each
+ * trajectory's steps_bytes and version once for the whole statement, not once per step. No step is
+ * joined to another row set (56e-3b R2): without statistics the planner may run a join as a nested
+ * loop, and rejoining `hit` to the steps compared every hit step with every other (a full segment's
+ * erasure: 1 000 x 1 000 rows, 2.5 s); the work is the steps `where` reads, in any plan. (Batch 3c
+ * builds no sweep — ADR-060 — so this stays the one form; ADR-059.)
  */
 export function stepUpdateLockingTrajectories(where: string, set: string): string {
+  // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
   return `with hit as materialized (select distinct s.tenant_id, s.trajectory_id from agent_trajectory_steps s where ${where}), locked as materialized (select 1 from agent_trajectories a where (a.tenant_id, a.id) in (select h.tenant_id, h.trajectory_id from hit h) order by a.tenant_id, a.id for update) update agent_trajectory_steps s set step = ${set} where (select count(*) from locked) >= 0 and ${where}`;
 }
 
@@ -161,6 +169,39 @@ export interface UserDataTable {
    */
   readonly exportSql?: string;
   readonly exportReason?: string;
+  /**
+   * Runs across the deployment, on the owner connection (DEPLOYMENT_ERASURE, in the erasure's pass
+   * over other tenants), never in the tenant's transaction: an attribution column of a table the
+   * tenant's role cannot write, or whose rows belong to other tenants (TASK-231 E3).
+   */
+  readonly deployment?: true;
+}
+
+/**
+ * One deployment-wide entry erasing an account's id inside a table's JSON columns (review M-1;
+ * platform/auth/json-id-fields.ts JSON_ID_ERASURE): every string or key holding it becomes `erased`
+ * (jsonb_erase_id_text), in every tenant's rows and the catalog's. The record stands. On `users`,
+ * another account's row only (the account's own row is deleted: profile).
+ */
+function jsonIdEntry(table: string, columns: readonly string[]): UserDataTable {
+  for (const c of columns)
+    if (!/^[a-z_]+$/.test(c) || !/^[a-z_]+$/.test(table))
+      throw new Error(`json id column ${table}.${c} is not a plain name`);
+  const own = table === "users" ? " and id <> $1::uuid" : "";
+  const where = `(${columns.map((c) => `coalesce(${c}::text, '') ~* $1::text`).join(" or ")})${own}`;
+  return {
+    name: `${table.replace(/_([a-z])/g, (_m, l: string) => l.toUpperCase())}JsonIds`,
+    table,
+    action: "anonymise",
+    deployment: true,
+    columns: columns.map((c) => `${table}.${c}`),
+    reason:
+      "the record stands; an account's id held inside its JSON (who approved, who acted) becomes 'erased'",
+    count: `select count(*)::int as n from ${table} where ${where}`,
+    erase: `update ${table} set ${columns.map((c) => `${c} = jsonb_erase_id_text(${c}, $1::text)`).join(", ")} where ${where}`,
+    exportReason:
+      "another record's JSON naming the account (an administrative act); the account's own acts are in auditLog",
+  };
 }
 
 /**
@@ -206,6 +247,7 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
       "another account's case stands; every mention of the user's id in its record is replaced",
     count:
       "select count(*)::int as n from review_queue where moderation_result::text ~* $1::text or coalesce(explanation_chain::text, '') ~* $1::text",
+    // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
     erase:
       "update review_queue set moderation_result = jsonb_erase_id_text(moderation_result, $1::text), explanation_chain = jsonb_erase_id_text(explanation_chain, $1::text) where moderation_result::text ~* $1::text or coalesce(explanation_chain::text, '') ~* $1::text",
     exportReason: "another account's case; the user's own cases are reviewItems",
@@ -292,6 +334,7 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
       "another account's context stays theirs; every mention of the user's id in it is replaced",
     count:
       "select count(*)::int as n from user_ai_context where preferences::text ~* $1::text or array_to_string(patterns, ' ') ~* $1::text",
+    // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
     erase:
       "update user_ai_context set preferences = jsonb_erase_id_text(preferences, $1::text), patterns = array(select regexp_replace(x.p, $1::text, 'erased', 'gi') from unnest(patterns) with ordinality as x(p, n) order by x.n) where preferences::text ~* $1::text or array_to_string(patterns, ' ') ~* $1::text",
     exportReason: "another account's context; the user's own is aiContext",
@@ -391,6 +434,7 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
     // free text written about it — the decider's note, and the requester's reason (a
     // restriction's; an erasure's reason is a listed code, PURGE_REASONS, and stays) — not only
     // the id in them.
+    // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
     erase: `update proposals set payload = case when jsonb_path_exists(payload, '$.** ? (@ == $u)', jsonb_build_object('u', $1::text)) and jsonb_typeof(payload) = 'object' then jsonb_erase_id_text(payload, $1::text) - (case when label = 'purge_user_data' and payload->>'reason' = any(${PURGE_REASON_ARRAY}) then array_remove(${AUDIT_TEXT_ARRAY}, 'reason') else ${AUDIT_TEXT_ARRAY} end) else jsonb_erase_id_text(payload, $1::text) end, effects = jsonb_erase_id_text(effects, $1::text), decision_note = case when decision_note is not null and jsonb_path_exists(payload, '$.** ? (@ == $u)', jsonb_build_object('u', $1::text)) then null else regexp_replace(decision_note, $1::text, 'erased', 'gi') end, decision_shown = case when decision_note is not null and jsonb_path_exists(payload, '$.** ? (@ == $u)', jsonb_build_object('u', $1::text)) then jsonb_set(coalesce(jsonb_erase_id_text(decision_shown, $1::text), jsonb_build_object('key', '${NOTE_ONLY}', 'params', '{}'::jsonb)), '{params,note}', ${NOTE_ERASED_SQL}) else jsonb_erase_id_text(decision_shown, $1::text) end, last_run_error = regexp_replace(last_run_error, $1::text, 'erased', 'gi'), actor_identity = jsonb_erase_id_text(actor_identity, $1::text) where payload::text ~* $1::text or effects::text ~* $1::text or coalesce(decision_note, '') ~* $1::text or coalesce(decision_shown::text, '') ~* $1::text or coalesce(last_run_error, '') ~* $1::text or coalesce(actor_identity::text, '') ~* $1::text`,
     exportReason:
       "another account's decided action about the user; its effect is in the user's profile and audit trail",
@@ -601,6 +645,7 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
       "a session that is others' stays theirs; every mention of the user's id in it is replaced",
     count:
       "select count(*)::int as n from app_sessions where meta::text ~* $1::text or state::text ~* $1::text",
+    // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
     erase:
       "update app_sessions set meta = jsonb_erase_id_text(meta, $1::text), state = jsonb_erase_id_text(state, $1::text) where meta::text ~* $1::text or state::text ~* $1::text",
     exportReason:
@@ -721,6 +766,7 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
     reason:
       "the record of an act about the account stands; the free text written about the account in it is erased",
     count: `select count(*)::int as n from audit_log where (target_id = $1::uuid or details->>'user_id' = $1::text or details->>'userId' = $1::text) and details ?| ${AUDIT_TEXT_ARRAY}`,
+    // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
     erase: `update audit_log set details = (details - ${AUDIT_TEXT_ARRAY}) || jsonb_build_object('textErased', true) where (target_id = $1::uuid or details->>'user_id' = $1::text or details->>'userId' = $1::text) and details ?| ${AUDIT_TEXT_ARRAY}`,
     exportReason: "exported as auditLog by data-export (auditRowsForUser)",
   },
@@ -735,10 +781,149 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
     reason:
       "the record of an act stands; every mention of the user's id in its details is replaced",
     count: "select count(*)::int as n from audit_log where details::text ~* $1::text",
+    // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
     erase:
       "update audit_log set details = jsonb_erase_id_text(details, $1::text) where details::text ~* $1::text",
     exportReason: "exported as auditLog by data-export (auditRowsForUser)",
   },
+  // ── Attribution across the deployment (TASK-231, ADR-060 E3) ─────────────────────────────── A
+  // staff member's id on a record kept for others. The record stands; who made it is removed — the
+  // act itself is in the audit log. Run on the owner connection (`deployment`), every tenant.
+  {
+    name: "configApprovalsAttribution",
+    table: "config_pending_approvals",
+    action: "anonymise",
+    deployment: true,
+    columns: [
+      "config_pending_approvals.requested_by",
+      "config_pending_approvals.reviewed_by",
+    ],
+    reason:
+      "a setting change asked for or decided stands; only who asked or decided it is removed",
+    count:
+      "select count(*)::int as n from config_pending_approvals where requested_by = $1::uuid or reviewed_by = $1::uuid",
+    erase:
+      "update config_pending_approvals set requested_by = case when requested_by = $1::uuid then null else requested_by end, reviewed_by = case when reviewed_by = $1::uuid then null else reviewed_by end where requested_by = $1::uuid or reviewed_by = $1::uuid",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "configHistoryAttribution",
+    table: "platform_config_history",
+    action: "anonymise",
+    deployment: true,
+    columns: ["platform_config_history.changed_by"],
+    reason: "a setting's history stands; only who changed it is removed",
+    count:
+      "select count(*)::int as n from platform_config_history where changed_by = $1::uuid",
+    erase:
+      "update platform_config_history set changed_by = null where changed_by = $1::uuid",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "platformConfigAttribution",
+    table: "platform_config",
+    action: "anonymise",
+    deployment: true,
+    columns: ["platform_config.updated_by"],
+    reason: "a setting's value stands; only who set it is removed",
+    count: "select count(*)::int as n from platform_config where updated_by = $1::uuid",
+    erase: "update platform_config set updated_by = null where updated_by = $1::uuid",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "tenantConfigAttribution",
+    table: "tenant_config_overrides",
+    action: "anonymise",
+    deployment: true,
+    columns: ["tenant_config_overrides.updated_by"],
+    reason: "a tenant's setting stands; only who set it is removed",
+    count:
+      "select count(*)::int as n from tenant_config_overrides where updated_by = $1::uuid",
+    erase:
+      "update tenant_config_overrides set updated_by = null where updated_by = $1::uuid",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "roleGrantsAttribution",
+    table: "role_permissions",
+    action: "anonymise",
+    deployment: true,
+    columns: ["role_permissions.granted_by"],
+    reason: "a role's permission stands; only who granted it is removed",
+    count: "select count(*)::int as n from role_permissions where granted_by = $1::uuid",
+    erase: "update role_permissions set granted_by = null where granted_by = $1::uuid",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "entitlementGroupsAttribution",
+    table: "entitlement_groups",
+    action: "anonymise",
+    deployment: true,
+    columns: ["entitlement_groups.created_by"],
+    reason: "an entitlement group stands; only who made it is removed",
+    count:
+      "select count(*)::int as n from entitlement_groups where created_by = $1::uuid",
+    erase: "update entitlement_groups set created_by = null where created_by = $1::uuid",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "approvalPolicyAttribution",
+    table: "agent_approval_policy",
+    action: "anonymise",
+    deployment: true,
+    columns: [
+      "agent_approval_policy.decided_by",
+      "agent_approval_policy.default_approver",
+    ],
+    reason:
+      "the approval policy stands; who decided it, or was its default approver, becomes 'erased'",
+    count:
+      "select count(*)::int as n from agent_approval_policy where decided_by = $1::text or default_approver = $1::text",
+    erase:
+      "update agent_approval_policy set decided_by = case when decided_by = $1::text then 'erased' else decided_by end, default_approver = case when default_approver = $1::text then 'erased' else default_approver end where decided_by = $1::text or default_approver = $1::text",
+    exportReason:
+      "a staff member's administrative act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "tenantLifecycleAttribution",
+    table: "tenant_lifecycle_requests",
+    action: "anonymise",
+    deployment: true,
+    columns: [
+      "tenant_lifecycle_requests.requested_by",
+      "tenant_lifecycle_requests.decided_by",
+    ],
+    reason:
+      "a tenant's lifecycle request stands; who asked for or decided it becomes 'erased'",
+    count:
+      "select count(*)::int as n from tenant_lifecycle_requests where requested_by = $1::text or decided_by = $1::text",
+    erase:
+      "update tenant_lifecycle_requests set requested_by = case when requested_by = $1::text then 'erased' else requested_by end, decided_by = case when decided_by = $1::text then 'erased' else decided_by end where requested_by = $1::text or decided_by = $1::text",
+    exportReason: "an operator's act; it is in their audit trail (auditLog)",
+  },
+  {
+    name: "tenantStatusAttribution",
+    table: "tenants",
+    action: "anonymise",
+    deployment: true,
+    columns: ["tenants.status_changed_by"],
+    reason: "a tenant's standing stands; who changed it becomes 'erased'",
+    count: "select count(*)::int as n from tenants where status_changed_by = $1::text",
+    erase:
+      "update tenants set status_changed_by = 'erased' where status_changed_by = $1::text",
+    exportReason: "an operator's act; it is in their audit trail (auditLog)",
+  },
+  // Review M-1: an account's id held inside JSON — a platform note's `approvedBy`, a policy's
+  // rules, a job's payload — on every JSON column no entry above claims (json-id-fields.ts).
+  ...Object.entries(JSON_ID_ERASURE).map(([table, columns]) =>
+    jsonIdEntry(table, columns)
+  ),
   // A moderator's or administrator's id on another account's standing (review 7 M4: it outlived
   // their erasure). The standing stands; who changed it is removed — the act is in the audit log.
   {
@@ -770,39 +955,21 @@ export const USER_DATA_TABLES: readonly UserDataTable[] = [
  * the erasure itself, with the reason. Every table is in one register or the other.
  */
 export const NO_USER_DATA: Readonly<Record<string, string>> = {
-  agent_approval_policy:
-    "the approval policy; decided_by is the administrative act's author",
   applied_migrations: "schema history",
   config_dual_control_seeded:
     "which dual-control keys a migration seeded (review 13 L4); no per-user rows",
-  config_pending_approvals:
-    "configuration changes; requested_by and reviewed_by record who made an administrative change",
   deletion_manifest: "the registry of deletion modules (no per-user rows)",
-  effect_ledger: "receipts of external calls, keyed by operation",
-  entitlement_groups:
-    "the entitlement catalog; created_by is the administrative act's author",
   entitlement_permissions: "the entitlement catalog",
   guest_usage: "guest allowances, keyed by a guest id that is not an account",
   job_schedule_outcomes: "job scheduling",
   job_schedules: "job scheduling",
-  jobs: "background work (tenant duties; no job is enqueued per user)",
   permissions: "the permission catalog",
-  platform_config: "configuration; updated_by records who made an administrative change",
-  platform_config_history:
-    "configuration history; changed_by records who made an administrative change",
   purge_log: "the record of an erasure, which must outlive it",
   provider_usage:
     "a prepaid provider's running count of billed requests (TASK-212): no person's",
   role_inheritance: "the role catalog",
-  role_permissions:
-    "the role catalog; granted_by records who made an administrative change",
   roles: "the role catalog",
-  tenant_config_overrides:
-    "tenant configuration; updated_by records who made an administrative change",
   tenant_domains: "tenant routing",
-  tenant_lifecycle_requests:
-    "tenant lifecycle; requested_by and decided_by record operators' acts",
-  tenants: "the tenant directory",
   user_deletions:
     "the record of an erasure, which must outlive it (a banned address only as a hash, A-11)",
 };
@@ -928,18 +1095,10 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
     "the run's subject: an agent or a session (a check allows no other kind); a session's run is found through its session",
   "proposals.session_id":
     "the session a held action was proposed in (an id the caller chose, not an account)",
-  "content_safety_audit.classifier_output":
-    "the classifier's verdict as codes — its categories, severity and confidence, and the platform's note as a catalog key. Not the screened text, and no longer the model's own words about it (TASK-215, audit A-5: before, its `rawReason` could quote what the person wrote; migration 072 removed it from the rows written before, and the account's erasure removes any left)",
   "content_safety_audit.input_hash":
     "a keyed hash of the screened text (RECORD_HASH_KEY, TASK-215, audit A-6) — never an account; cleared on the erased account's own decisions (moderationDecisions), so no guess of what they wrote can be confirmed against it",
   "content_safety_audit.reasoning":
     "the Guardian's reasoning as recorded before its keys (TASK-209), built from fixed phrases and the thresholds — never the screened text",
-  "content_safety_audit.reasoning_shown":
-    "the Guardian's reasoning as catalog keys and values (TASK-209): fixed phrases and the thresholds — never the screened text",
-  "content_safety_audit.context_factors_shown":
-    "the decision's context factors as catalog keys and values (TASK-209): a content type, languages, counts — not an account",
-  "document_embeddings.metadata":
-    "a document's own description; whose documents they are is in scope_key (documents)",
   "document_embeddings.content":
     "a document's text, deleted with its owner's documents (documents); a mention of someone else in it is the owner's writing",
   "user_interactions.input":
@@ -949,13 +1108,10 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
   "groups.name": "a group's own name, deleted with its owner's groups (groupsOwned)",
   "groups.description":
     "a group's own description, deleted with its owner's groups (groupsOwned)",
-  "groups.metadata": "a group's settings",
   "review_queue.appeal_reason":
     "the appellant's own text, deleted with their cases (reviewItems); a mention of someone else in it is the appellant's writing",
   "review_queue.reviewer_notes":
     "a reviewer's notes on a case, deleted with the case's account (reviewItems); kept, as the decision's record, when the reviewer is erased",
-  "review_queue.notes_shown":
-    "the platform's own note on a decision it made (a catalog key and values: TASK-209), deleted with the case's account (reviewItems)",
   "user_feature_restrictions.reason":
     "why a restriction was set (staff's text about the restricted account, deleted with it)",
   "user_strikes.reason":
@@ -982,16 +1138,8 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
     "a child account's parent's address, deleted with the child's row (profile)",
   "users.ban_reason":
     "staff's reason for the account's own ban, deleted with its row (profile)",
-  "users.ban_note":
-    "the platform's note on the account's own ban (a catalog key: TASK-208), deleted with its row (profile)",
-  // The record of an administrative act, kept by design.
-  "agent_approval_policy.decided_by":
-    "the approval policy's author (an administrative act)",
-  "agent_approval_policy.default_approver":
-    "the approval policy's default approver (an administrative setting)",
-  "agent_approval_policy.rules": "the approval policy's rules (no account named)",
-  "config_pending_approvals.requested_by": "who asked for an administrative change",
-  "config_pending_approvals.reviewed_by": "who decided an administrative change",
+  // The record of an administrative act, kept by design (who made it: an attribution entry of
+  // USER_DATA_TABLES, TASK-231 E3).
   "config_pending_approvals.current_value": "a setting's value",
   "config_pending_approvals.proposed_value": "a setting's value",
   "config_pending_approvals.action": "an administrative change's kind",
@@ -1001,14 +1149,8 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
     "an administrator's comment on a setting change (an administrative act)",
   "config_pending_approvals.impact_summary":
     "what a setting change would do (written before TASK-209; no longer written)",
-  "config_pending_approvals.change_shown":
-    "the platform's own note on a setting change request (a catalog key and values: TASK-209)",
-  "config_pending_approvals.review_shown":
-    "the system's record of a decision on an administrative change: why, and who had approved it (an administrative act; TASK-209)",
   "config_pending_approvals.review_comment":
     "an administrator's comment on a decision (an administrative act)",
-  "entitlement_groups.created_by":
-    "the entitlement catalog's author (an administrative act)",
   "entitlement_groups.code": "the entitlement catalog",
   "entitlement_groups.description": "the entitlement catalog",
   "entitlement_groups.display_name": "the entitlement catalog",
@@ -1020,12 +1162,9 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
   "permissions.display_name": "the permission catalog",
   "role_inheritance.inherits_from_id": "the role catalog",
   "role_inheritance.role_id": "the role catalog",
-  "role_permissions.granted_by": "who made an administrative change",
   "role_permissions.permission_id": "the role catalog",
   "role_permissions.role_id": "the role catalog",
   "roles.description": "the role catalog",
-  "roles.description_note":
-    "the role catalog: a screen message's key and a role's name (TASK-207)",
   "roles.display_name": "the role catalog",
   "roles.name": "the role catalog",
   "platform_config.allowed_values": "a setting's definition",
@@ -1038,31 +1177,23 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
   "platform_config.permission_tier": "a setting's definition",
   "platform_config.value_type": "a setting's definition",
   "platform_config.value": "a setting's value",
-  "platform_config.updated_by": "who made an administrative change",
-  "platform_config_history.changed_by": "who made an administrative change",
   "platform_config_history.change_comment":
     "an administrator's comment on a change (an administrative act)",
-  "platform_config_history.change_shown":
-    "the platform's own note on a setting change (a catalog key and values: TASK-209)",
   "platform_config_history.change_source": "where a change came from (route, assistant)",
   "platform_config_history.config_key": "a setting's key",
   "platform_config_history.scope": "a setting's scope",
   "platform_config_history.new_value": "a setting's value",
   "platform_config_history.previous_value": "a setting's value",
   "tenant_config_overrides.key": "a tenant setting's key",
-  "tenant_config_overrides.updated_by": "who made an administrative change",
   "tenant_config_overrides.value": "a setting's value",
   "tenant_domains.host": "tenant routing",
   "tenant_lifecycle_requests.action": "tenant lifecycle",
-  "tenant_lifecycle_requests.decided_by": "an operator's act",
   "tenant_lifecycle_requests.decision_note": "an operator's act",
   "tenant_lifecycle_requests.reason": "an operator's act",
-  "tenant_lifecycle_requests.requested_by": "an operator's act",
   "tenant_lifecycle_requests.status": "tenant lifecycle",
   "tenants.name": "the tenant directory",
   "tenants.slug": "the tenant directory",
   "tenants.status": "the tenant directory",
-  "tenants.status_changed_by": "an operator's act on a tenant",
   "tenants.status_reason": "an operator's act on a tenant",
   // The record of an erasure, which must outlive it.
   "purge_log.purge_id": "the record of an erasure, which must outlive it",
@@ -1104,8 +1235,6 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
   "effect_ledger.idempotency_key":
     "the receipt of an external call, keyed by its operation",
   "effect_ledger.operation_id": "the receipt of an external call, keyed by its operation",
-  "effect_ledger.receipt": "the receipt of an external call, keyed by its operation",
-  "effect_ledger.request": "the receipt of an external call, keyed by its operation",
   "effect_ledger.status": "the receipt of an external call, keyed by its operation",
   "guest_usage.guest_id": "a guest id, which is not an account",
   [`${AUTH_SESSIONS_TABLE}.id_hash`]:
@@ -1131,8 +1260,6 @@ export const NO_USER_DATA_COLUMNS: Readonly<Record<string, string>> = {
   "jobs.locked_by": "the worker holding a job",
   "jobs.source": "background work",
   "jobs.status": "background work",
-  "jobs.payload":
-    "the platform enqueues no job naming a user; an app whose jobs do erases them in its deletion module",
 };
 
 /**
@@ -1711,6 +1838,9 @@ export const TENANT_EXPORT_COLUMNS: Readonly<Record<string, TenantExportColumn>>
       "purge_retry_at",
       "external_erasures",
       "mentions_erased_at",
+      "requested_at",
+      "settled_at",
+      "close_pending",
     ]
   ),
   ...tenantCols(
@@ -1852,22 +1982,24 @@ export function tenantExportColumns(
 /**
  * The erasure's statements in other tenants (TASK-193, audit A-3): an operator's act is recorded in
  * the operator's own tenant, and may name an account of another (the "make tenant admin" record).
- * Each runs on the owner connection with the account's id as `$1`, after the account's own
- * tenant's erasure (gdpr-deletion.ts eraseMentionsInOtherTenants, the gdpr.retention-purge job):
- * the free text of a record about the account (its target, or the user_id / userId it names) is
- * erased, and then every mention of its id becomes "erased", in every tenant. The text keys are
+ * Each runs on the owner connection with the account's id as `$1`, after the account's own tenant's
+ * purge, in the same call (gdpr-deletion.ts eraseMentionsOf, TASK-231; the job resumes one cut
+ * off): the free text of a record about the account (its target, or the user_id / userId it names)
+ * is erased, and then every mention of its id becomes "erased", in every tenant. The text keys are
  * AUDIT_TEXT_KEYS (built from it: AUDIT_TEXT_ARRAY).
  *
  * Cost (review round 1, item 6): no index serves a match inside details, so each erased account
- * costs one read of the whole audit_log, every tenant's — once per account, by the job, never a
- * request. It is read in page ranges of CROSS_TENANT_ERASURE_PAGES, each its own transaction
+ * costs one read of the whole audit_log, every tenant's — once per account (and once more in the
+ * settling pass). It is read in page ranges of CROSS_TENANT_ERASURE_PAGES, each its own transaction
  * (`$2`, `$3`: the range's first and past-the-end TIDs), so no transaction is long.
  */
 export const CROSS_TENANT_ERASURE: readonly string[] = [
   // The free text of a record about the account (review round 1, item 6) — first, while its id
   // still says which records those are.
+  // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
   `update audit_log set details = (details - ${AUDIT_TEXT_ARRAY}) || jsonb_build_object('textErased', true) where ctid >= $2::tid and ctid < $3::tid and (target_id = $1::uuid or details->>'user_id' = $1::text or details->>'userId' = $1::text) and details ?| ${AUDIT_TEXT_ARRAY}`,
   // Every mention of its id, in any record.
+  // free-text-writer: an erasure's rewrite: replaces the erased id, adds no one's words
   "update audit_log set details = jsonb_erase_id_text(details, $1::text) where ctid >= $2::tid and ctid < $3::tid and details::text ~* $1::text",
 ];
 
@@ -1880,6 +2012,16 @@ export const CROSS_TENANT_ERASURE_PAGES = 10_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * The register's entries that run across the deployment (`deployment`: the attribution columns,
+ * TASK-231 E3), as statements with the account's id as `$1` — run on the owner connection by the
+ * erasure's pass over other tenants (gdpr-deletion.ts eraseMentionsOf), never in a tenant's
+ * transaction.
+ */
+export const DEPLOYMENT_ERASURE: readonly string[] = USER_DATA_TABLES.filter(
+  (e) => e.deployment
+).map((e) => e.erase);
+
 /** What erasure did to one register entry. */
 export interface ErasureStep {
   readonly name: string;
@@ -1889,14 +2031,16 @@ export interface ErasureStep {
 }
 
 /**
- * Erase the user's data from every table of the register, in `tx` (the caller's tenant
- * transaction). Any failure throws, and the transaction rolls the whole erasure back: a partial
- * erasure is never committed. `dryRun` counts the rows instead.
+ * Erase the user's data from every table of the register, in `tx` (the caller's tenant transaction)
+ * — every entry but those that run across the deployment (DEPLOYMENT_ERASURE). Any failure throws,
+ * and the transaction rolls the whole erasure back: a partial erasure is never committed. `dryRun`
+ * counts the rows instead. Every statement is idempotent: run again (the job's retry, the settling
+ * pass) it finds nothing more to change.
  *
  * The statements rewrite stored JSON with migration 074's public.jsonb_erase_id_text (no value
- * lost, no id matched across an escape: platform TASK-229); a run that writes is refused first,
- * with ErasureSchemaMissing, when that function is missing or not as 074 made it
- * (erasure-schema.ts). A dry run writes nothing and is never refused (review B-12).
+ * lost, no id matched across an escape: platform TASK-229). 074's interim gate on it
+ * (erasure_functions_missing) is retired (TASK-231, ADR-058 §3, ADR-060): a missing function fails
+ * the statement, which the job retries and the erasure's deadline alerts.
  */
 export async function eraseUserData(
   tx: Tx,
@@ -1906,9 +2050,9 @@ export async function eraseUserData(
   if (!UUID.test(userId)) throw new Error("invalid user id");
   // Ids are stored lower-case; text columns compare as text.
   const id = userId.toLowerCase();
-  if (!options.dryRun) await requireErasureFunctions(tx, "Account purge");
   const steps: ErasureStep[] = [];
   for (const entry of USER_DATA_TABLES) {
+    if (entry.deployment) continue;
     const rows = options.dryRun
       ? Number((await tx.query<{ n: number }>(entry.count, [id])).rows[0]?.n ?? 0)
       : (await tx.query(entry.erase, [id])).rowCount;

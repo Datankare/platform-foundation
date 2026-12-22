@@ -1,4 +1,4 @@
-# Runbook — accounts (TASK-232)
+# Runbook — accounts (TASK-232, TASK-231)
 
 What an operator does for a person's account that the person cannot do on their own pages. Every
 action here goes through the admin console, so it is audited; the SQL below only reads, on the
@@ -7,6 +7,7 @@ owner connection (the Supabase SQL editor, or `psql "$DATABASE_OWNER_URL"`).
 | Symptom                                                              | Section                                                                                                    |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | A person asked to delete an account their provider cannot re-confirm | [1. A deletion request from a single sign-on account](#1-a-deletion-request-from-a-single-sign-on-account) |
+| A person asks what their erasure removed, and what it did not        | [2. What an erasure reaches](#2-what-an-erasure-reaches)                                                   |
 
 ## 1. A deletion request from a single sign-on account
 
@@ -119,3 +120,22 @@ select t.id as tenant_id, count(a.id) as approvers
 answered by staff: the confirmation is an e-mail reply, which someone who also controls the
 person's mailbox could give, and the erasure's clock runs from the second administrator's
 approval, not from the person's click (the owner's decision on Q9, 2026-11-17).
+
+## 2. What an erasure reaches
+
+Since TASK-231 (ADR-060) an account is erased in one call, whichever way it was asked for: closed,
+its rows purged, its id erased from the records kept for others (in every tenant, and the
+deployment's own settings, role grants and tenant changes), and its sign-in identity deleted. What
+the call cannot finish, `gdpr.retention-purge` resumes within 5 minutes; one not complete within 24
+hours raises `gdpr.erasure_overdue` (`docs/runbooks/jobs.md` §6). No free text holds an address:
+each is stored as `[address]`.
+
+What it does not reach, and what to tell the person:
+
+- **Database backups.** Supabase keeps daily backups, 7 of them: an erased account stays in a backup
+  taken before its erasure until that backup expires, 7 days after. Point-in-time recovery is not in
+  use; if it is turned on, its window replaces the 7 days (`platform/jobs/retention.ts`).
+- **The audit log** keeps the account's id (no longer anyone's) as the actor or target of what was
+  done (Art. 17(3)(e)), without its address or browser.
+- **Logs and error reports** keep the id as a pseudonym, for the provider's configured period;
+  addresses are redacted before they are written.

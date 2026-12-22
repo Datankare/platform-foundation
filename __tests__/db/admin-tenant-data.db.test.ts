@@ -816,6 +816,21 @@ dbDescribe(`${SUITE} feature restrictions`, () => {
     });
   });
 
+  it("[plant:user_feature_restrictions.reason] stores no address in a block's reason (ADR-060 E4, review M-3)", async () => {
+    await a.run(() =>
+      handleBlockUserFeature(
+        { user_id: alice, feature: "addr", reason: "seen at Block.Person@Example.ORG" },
+        ACTOR()
+      )
+    );
+    expect(await restrictionsOf(a)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ feature: "addr", reason: "seen at [address]" }),
+      ])
+    );
+    expect(JSON.stringify(await restrictionsOf(a))).not.toMatch(/example\.org/i);
+  });
+
   it("is idempotent: blocking twice leaves one block, with the latest reason", async () => {
     await a.run(() => handleBlockUserFeature({ user_id: alice, feature: "x" }, ACTOR()));
     await a.run(() =>

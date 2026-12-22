@@ -18,6 +18,7 @@
 
 import { logger } from "@/lib/logger";
 import { withTenantTx } from "@/platform/data";
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 import type {
   StrikeStore,
   StrikeRecord,
@@ -236,7 +237,7 @@ export class PostgresStrikeStore implements StrikeStore {
             strike.guardianDecisionId,
             strike.trajectoryId,
             strike.agentId,
-            strike.reason,
+            storedFreeText(strike.reason),
             strike.expiresAt,
           ]
         )

@@ -312,7 +312,21 @@ export function ErasuresPanel({ data, onReload, showIds = false }: SectionViewPr
               <ul className={`mt-2 space-y-1 text-xs ${TEXT.quiet}`}>
                 <li>{t("tenant", { tenant: tenantText(e) })}</li>
                 <li>{t("requested_by", { person: actorText(e.requestedBy) })}</li>
+                <li>
+                  {e.requestedAt
+                    ? t("requested_on", { date: formatDateTime(e.requestedAt) })
+                    : t("requested_before_deadlines")}
+                </li>
                 <li>{t("erased_on", { date: formatDateTime(e.softDeletedAt) })}</li>
+                <li data-erasure-step={e.step}>{t("held_at", { step: e.step })}</li>
+                {e.overdue ? (
+                  <li
+                    className="text-amber-300"
+                    data-erasure-overdue={e.escalated ? "escalated" : "overdue"}
+                  >
+                    {e.escalated ? t("escalated") : t("overdue")}
+                  </li>
+                ) : null}
                 <li>
                   {e.purgedAt
                     ? t("purge_done", { date: formatDateTime(e.purgedAt) })

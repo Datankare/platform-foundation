@@ -664,3 +664,63 @@ dbDescribe("tenant lifecycle: the purge of a tenant that ran an agent (TASK-230)
     expect(left.rows[0]).toEqual({ steps: 0, runs: 0, purged: true });
   });
 });
+
+dbDescribe(
+  "tenant lifecycle: no address is stored in what an operator types (ADR-060 E4, review M-3)",
+  () => {
+    lifecycleHooks();
+    const ADDRESS = "Op.Person@Example.ORG";
+    const row = async (id: string) =>
+      (
+        await withOwnerTx("tenant-lifecycle", (tx) =>
+          tx.query<{ name: string; status_reason: string | null }>(
+            "select name, status_reason from tenants where id = $1::uuid",
+            [id]
+          )
+        )
+      ).rows[0];
+
+    it("[plant:tenants.name] [plant:tenants.status_reason] [plant:tenant_lifecycle_requests.reason] [plant:tenant_lifecycle_requests.decision_note] through provision, rename, suspend, delete and restore", async () => {
+      const r = await asOp(() =>
+        provisionTenant(op1, { slug: slug(), name: `Co of ${ADDRESS}` })
+      );
+      if (!r.ok) throw new Error(r.reason);
+      made.push(r.value.id);
+      expect((await row(r.value.id)).name).toBe("Co of [address]");
+      await asOp(() => renameTenant(op1, r.value.id, `Renamed ${ADDRESS}`));
+      expect((await row(r.value.id)).name).toBe("Renamed [address]");
+      await asOp(() => suspendTenant(op1, r.value.id, `hold for ${ADDRESS}`));
+      expect((await row(r.value.id)).status_reason).toBe("hold for [address]");
+      await asOp(() => resumeTenant(op1, r.value.id, `back for ${ADDRESS}`));
+      const asked = await asOp(() =>
+        requestTenantDeletion(op1, r.value.id, `left, ask ${ADDRESS}`)
+      );
+      if (!asked.ok) throw new Error(asked.reason);
+      // An address cut by the note's bound (500): funnelled first, so no part of it is kept (N-2).
+      const note = `${"n".repeat(490)} ${ADDRESS}`;
+      const decided = await asOp(() =>
+        decideTenantDeletion(op2, asked.value.id, true, note)
+      );
+      expect(decided).toMatchObject({ ok: true });
+      const req = (
+        await withOwnerTx("tenant-lifecycle", (tx) =>
+          tx.query<{ reason: string; decision_note: string }>(
+            "select reason, decision_note from tenant_lifecycle_requests where id = $1::uuid",
+            [asked.value.id]
+          )
+        )
+      ).rows[0];
+      expect(req.reason).toBe("left, ask [address]");
+      expect(req.decision_note).toBe(`${"n".repeat(490)} [address]`);
+      expect((await row(r.value.id)).status_reason).toBe("left, ask [address]");
+      await asOp(() => restoreTenant(op1, r.value.id, `restored for ${ADDRESS}`));
+      expect((await row(r.value.id)).status_reason).toBe("restored for [address]");
+      const audit = await withOwnerTx("tenant-lifecycle", (tx) =>
+        tx.query<{ n: number }>(
+          "select count(*)::int as n from audit_log where details::text ~* 'example\\.org'"
+        )
+      );
+      expect(audit.rows[0].n).toBe(0);
+    });
+  }
+);

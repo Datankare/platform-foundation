@@ -19,7 +19,7 @@
 
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
-import { ADDRESS_REPLACEMENTS } from "@/platform/auth/gdpr-deletion";
+import { RETIRED_STEP_ADDRESS_REWRITE } from "../helpers/retired-address-rewrite";
 import { PostgresTrajectoryStore } from "@/platform/agents/postgres-trajectory-store";
 import type { Step } from "@/platform/agents/types";
 import { TRAJECTORY_MAX_STEPS } from "@/platform/errors/json-limits";
@@ -249,7 +249,7 @@ dbDescribe("T2: concurrent writers of one trajectory's steps (TASK-230)", () => 
     );
     const s1 = await connect("app", t.id);
     const s2 = await connect("app", t.id);
-    const STEPS = ADDRESS_REPLACEMENTS.find((s) => s.includes("agent_trajectory_steps"))!;
+    const STEPS = RETIRED_STEP_ADDRESS_REWRITE;
     await s1.query("begin");
     await s1.query(STEPS, ["ann@race.test", "11111111-1111-4111-8111-111111111111"]);
     await s2.query("begin");
@@ -320,7 +320,7 @@ dbDescribe("T2: concurrent writers of one trajectory's steps (TASK-230)", () => 
     );
     const s1 = await connect("app", t.id);
     const s2 = await connect("app", t.id);
-    const STEPS = ADDRESS_REPLACEMENTS.find((s) => s.includes("agent_trajectory_steps"))!;
+    const STEPS = RETIRED_STEP_ADDRESS_REWRITE;
     await s1.query("begin");
     await s1.query(STEPS, ["cy@race.test", "33333333-3333-4333-8333-333333333333"]);
     await s2.query("begin");

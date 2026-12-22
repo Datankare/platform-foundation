@@ -50,7 +50,23 @@ export class TenantContextError extends Error {
  */
 interface Cell {
   ctx: TenantContext | undefined;
+  /**
+   * A request's end (ms since the epoch): its start plus REQUEST_LIFETIME_SECONDS. No transaction
+   * of the request begins after it, and none outlives it (platform/data/tx.ts). A job has none.
+   */
+  readonly deadline?: number;
 }
+
+/**
+ * The longest a request runs (seconds), on any host (review L-1: only two routes declared a
+ * maxDuration, and a container host bounds nothing): every transaction a request opens is refused
+ * once this has passed since the request began, and is ended by the database
+ * (`transaction_timeout`) when it would outlive it. An erasure's settling pass waits this long
+ * after the purge (SETTLE_AFTER_SECONDS, platform/auth/gdpr-deletion.ts), so a request already
+ * running when an account is erased cannot write under its id after the erasure is complete.
+ * __tests__/request-lifetime.test.ts and __tests__/db/request-lifetime.db.test.ts hold it.
+ */
+export const REQUEST_LIFETIME_SECONDS = 300;
 
 const KEY = Symbol.for("datankare.platform.tenancy.storage.v2");
 function storage(): AsyncLocalStorage<Cell> {
@@ -74,10 +90,19 @@ export function runWithTenant<T>(ctx: TenantContext, fn: () => T): T {
 
 /**
  * Run a request handler in its own, empty tenant scope (platform/tenancy/route.ts wraps every
- * route in this). The verifiers and the limiter fill it; until then there is no tenant.
+ * route in this). The verifiers and the limiter fill it; until then there is no tenant. Its
+ * transactions are bounded by REQUEST_LIFETIME_SECONDS from `startedAt` (a test's injected clock).
  */
-export function runRequestScope<T>(fn: () => T): T {
-  return storage().run({ ctx: undefined }, fn);
+export function runRequestScope<T>(fn: () => T, startedAt: number = Date.now()): T {
+  return storage().run(
+    { ctx: undefined, deadline: startedAt + REQUEST_LIFETIME_SECONDS * 1000 },
+    fn
+  );
+}
+
+/** The current request's end (ms since the epoch), or undefined outside a request (a job). */
+export function requestDeadline(): number | undefined {
+  return storage().getStore()?.deadline;
 }
 
 /** True inside a request scope or a job — where enterTenant can take effect. */

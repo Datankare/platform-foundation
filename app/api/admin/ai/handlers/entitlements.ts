@@ -6,6 +6,7 @@
  * the owner connection — the group and its permissions in one transaction.
  */
 
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 import { shown } from "@/platform/errors/shown-text";
 import {
   checkPermissionGrant,
@@ -111,7 +112,8 @@ export async function handleCreateEntitlementGroup(
             `insert into entitlement_groups (code, display_name, is_active)
              values ($1, $2, true)
              returning id`,
-            [code ?? null, display_name ?? null]
+            // A name an administrator typed: no address is stored in it (TASK-231, E4).
+            [code ?? null, storedFreeText(display_name ?? null)]
           );
           if (granted.length > 0) {
             await tx.query(

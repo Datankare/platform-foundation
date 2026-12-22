@@ -18,6 +18,10 @@
 import { withTenantTx } from "@/platform/data";
 import { AuditWriteError, audited, recordAudit } from "@/platform/auth/audit";
 import { logger } from "@/lib/logger";
+import { storedFreeJson } from "./stored-free-text";
+
+/** The profile's free text: stored with any address replaced (ADR-060 E4). */
+const PROFILE_TEXT = new Set(["display_name", "real_name", "avatar_url"]);
 import { WRITE_FAILED } from "@/platform/observability/caught-error";
 
 export type ProfileVisibility = "private" | "friends" | "public";
@@ -234,7 +238,7 @@ export async function updateProfile(
                  email_opt_in = case when $2::jsonb ? 'email_opt_in' then ($2::jsonb->>'email_opt_in')::boolean else email_opt_in end,
                  push_notifications_enabled = case when $2::jsonb ? 'push_notifications_enabled' then ($2::jsonb->>'push_notifications_enabled')::boolean else push_notifications_enabled end
                where id = $1::uuid and deleted_at is null`,
-              [userId, JSON.stringify(dbUpdate)]
+              [userId, JSON.stringify(storedFreeJson(dbUpdate, PROFILE_TEXT))]
             )
           );
         } catch (err) {

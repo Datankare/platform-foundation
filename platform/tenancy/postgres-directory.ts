@@ -27,6 +27,7 @@ import {
   type TenantStatus,
 } from "./directory";
 import { sameId } from "@/platform/auth/same-id";
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 
 interface TenantRow {
   id: string;
@@ -163,7 +164,7 @@ export class PostgresTenantDirectory implements TenantDirectory {
           `insert into tenants (id, slug, name) values ($1::uuid, $2, $3)
            returning id, slug, name, status, created_at, updated_at, status_changed_at,
                      status_changed_by, status_reason`,
-          [input.id, input.slug, name]
+          [input.id, input.slug, storedFreeText(name)]
         )
       );
       return tenant(rows[0]);
@@ -225,7 +226,7 @@ export class PostgresTenantDirectory implements TenantDirectory {
           input.from,
           input.to,
           input.by,
-          input.reason,
+          storedFreeText(input.reason),
           TENANT_PURGE_AFTER_DAYS,
         ]
       )
@@ -241,7 +242,7 @@ export class PostgresTenantDirectory implements TenantDirectory {
         `update tenants set name = $2, updated_at = now() where id = $1::uuid
          returning id, slug, name, status, created_at, updated_at, status_changed_at,
                    status_changed_by, status_reason`,
-        [tenantId, clean]
+        [tenantId, storedFreeText(clean)]
       )
     );
     return rows[0] ? tenant(rows[0]) : null;

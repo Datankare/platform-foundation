@@ -241,7 +241,9 @@ export const RETENTION_STORES: Readonly<Record<string, string>> = {
   "audio conversion (AUDIO_CONVERTER)":
     "converted on the person's device and checked in memory for the one request (TASK-235): the platform never stores audio, and the default converter (passthrough) sends it nowhere",
   "logs and error reports (the deployment's log drain and Sentry)":
-    "kept by the provider for its configured period (the owner sets it: docs/APP_ENV_REFERENCE.md); what reaches them is redacted (lib/logger.ts, lib/log-fields.ts)",
+    "kept by the provider for its configured period (the owner sets it: docs/APP_ENV_REFERENCE.md); what reaches them is redacted (lib/logger.ts redacts addresses and network addresses in any text; lib/log-fields.ts): an account's id is kept as a pseudonym, and is not erased with the account (ADR-060 E6)",
+  "database backups (Supabase)":
+    "daily physical backups, 7 kept (production; the owner's setting, 2026-12-21; point-in-time recovery not in use): an erased account stays in the backups taken before its erasure until they expire, 7 days after (ADR-060 E6). If point-in-time recovery is turned on, its window replaces 7 days here",
 };
 
 /**

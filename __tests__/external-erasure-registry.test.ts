@@ -216,9 +216,9 @@ describe("the external-erasure register (TASK-193)", () => {
     expect(mockProvider.adminDeleteUser).toHaveBeenCalledTimes(1);
     expect(second.outcomes["app-files"].attempts).toBe(2);
     expect(pendingExternalErasures(second.outcomes)).toEqual(["app-files"]);
-    // 15 min, doubling, at most a day.
+    // 5 min, doubling, at most an hour (TASK-231, ADR-060 E5: the backoff is capped at an hour).
     const at = (n: number) => (Date.parse(externalRetryAt(n, now)) - now) / 60_000;
-    expect([at(1), at(2), at(3), at(20)]).toEqual([15, 30, 60, 1440]);
+    expect([at(1), at(2), at(3), at(4), at(5), at(20)]).toEqual([5, 10, 20, 40, 60, 60]);
   });
 
   it("the erasure pipeline runs the register on every path (read from the code)", () => {
@@ -239,6 +239,9 @@ describe("the external-erasure register (TASK-193)", () => {
     // The self-service route goes through the same pipeline: no identity call of its own.
     const route = read("app/api/account/delete/route.ts");
     expect(route).not.toMatch(/deleteUser\(/);
-    expect(route).toMatch(/softDeleteUser\(/);
+    expect(route).toMatch(/eraseAccount\(/);
+    // …and the one call runs both stages (TASK-231, ADR-060 E1).
+    expect(body("eraseAccount")).toMatch(/softDeleteUser\(/);
+    expect(body("eraseAccount")).toMatch(/purgeRecorded\(/);
   });
 });

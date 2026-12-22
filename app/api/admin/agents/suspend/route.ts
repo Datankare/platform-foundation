@@ -71,7 +71,7 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
     });
   }
   try {
-    const outcome = await suspendAllAgents(guard.admin, reason.trim().slice(0, 500));
+    const outcome = await suspendAllAgents(guard.admin, reason.trim());
     if (!outcome.ok) {
       logger.warn("Agent kill switch refused", {
         error: outcome.error,

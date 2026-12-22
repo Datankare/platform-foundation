@@ -119,4 +119,27 @@ export function runEffectLedgerContract(fx: EffectLedgerContractFixtures): void 
       expect(out[0].operationId).toBe("op_1");
     });
   });
+
+  describe("free text (review L-7: a tool's input is a person's words)", () => {
+    it("[plant:effect_ledger.request] [plant:effect_ledger.receipt] [hostile] keeps no address in a request or a receipt, keys and nested values too", async () => {
+      const e = await ledger.begin({
+        ...args,
+        request: {
+          to: "Ann.Lee@Example.ORG",
+          "ann@x.example.io": 1,
+          nested: [{ note: "mail bob%40corp.example.net" }],
+          amount: 10,
+        },
+      });
+      expect(JSON.stringify(e.request)).not.toMatch(/example/i);
+      expect(e.request).toMatchObject({ to: "[address]", amount: 10 });
+      const r = await ledger.resolve("op_1", "charge", "confirmed", {
+        receipt: { sentTo: "ann.lee@example.org", id: "m-1" },
+      });
+      expect(r?.receipt).toEqual({ sentTo: "[address]", id: "m-1" });
+      const read = await ledger.get("op_1", "charge");
+      expect(JSON.stringify(read)).not.toMatch(/example/i);
+      expect(read?.request).toEqual(e.request);
+    });
+  });
 }

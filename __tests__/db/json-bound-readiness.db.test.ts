@@ -8,18 +8,20 @@
  *
  * What it refuses: a way to switch the bound off, edit it or go round it that readiness does not name
  *
- * public.json_bound_missing() — read by the json-bound probe, the deploy smoke and (from
- * promotion) the health watch — is provoked here line by line: a trigger missing, off, edited or
- * out of date with its table's columns (1: RA2-3, RA2-7, RB2-8); rows written while the triggers
- * were off and on again (2: TA-a-3); a later BEFORE trigger (3: DA-18); a rewrite rule (4); a
- * column the bound cannot hold (5); a refusing function changed — definition, owner or grants
- * (6: TA-a-6); 074 or 075 not recorded (7); the erasure's functions changed (8, the gate's own
- * rows); a function anon or authenticated may run (9: DA-8). The per-table off / install / check
- * round trip and the self-test with a trigger dropped are here too. Every change is rolled back.
+ * public.json_bound_missing() — read by the json-bound probe, the deploy smoke and (from promotion)
+ * the health watch — is provoked here line by line: a trigger missing, off, edited or out of date
+ * with its table's columns (1: RA2-3, RA2-7, RB2-8); rows written while the triggers were off and
+ * on again (2: TA-a-3); a later BEFORE trigger (3: DA-18); a rewrite rule (4); a column the bound
+ * cannot hold (5); a refusing function changed — definition, owner or grants (6: TA-a-6); 074 or
+ * 075 not recorded (7); line 8 (the erasure's functions changed) is retired by 078 (TASK-231,
+ * ADR-060: the gate answers no row); a function anon or authenticated may run (9: DA-8). The
+ * per-table off / install / check round trip and the self-test with a trigger dropped are here too.
+ * Every change is rolled back.
  */
 
 import { Client } from "pg";
 import { dbDescribe, DB_ENABLED } from "../helpers/db";
+import { changedErasureFunctions } from "@/platform/auth/erasure-schema";
 
 let owner: Client;
 if (DB_ENABLED) {
@@ -50,7 +52,7 @@ const missing = async (): Promise<string[]> =>
     )
   ).rows.map((r) => r.m);
 
-/** What the erasure's gate names now. */
+/** What 074's interim gate names now: nothing, since 078 retired it (TASK-231, ADR-060). */
 const gate = async (): Promise<string[]> =>
   (
     await owner.query<{ m: string }>("select m from public.erasure_functions_missing() m")
@@ -262,26 +264,59 @@ dbDescribe(
         "grant execute on function public.jsonb_erase_address_text(jsonb, text, text) to public",
       ],
     ])(
-      "(8) an erasure function %s: the gate refuses and readiness names it",
+      "(8, retired by 078: TASK-231, ADR-060) an erasure function %s: no gate row, no readiness line 8",
       async (_label, change) => {
         await rolledBack(async () => {
           await owner.query(change);
-          const g = await gate();
-          expect(g).toHaveLength(1);
-          expect(g[0]).toMatch(
-            /: not as migration 074 makes it \(definition, owner or grants\)$/
-          );
-          expect(await missing()).toContain(g[0]);
+          expect(await gate()).toEqual([]);
+          expect(
+            (await missing()).filter((m) => m.includes("not as migration 074 makes it"))
+          ).toEqual([]);
         });
       }
     );
 
-    it("(8) an erasure function missing: the gate says 'missing'", async () => {
+    it("(8, retired by 078) an erasure function missing: the gate answers no row all the same", async () => {
       await rolledBack(async () => {
         await owner.query("drop function public.jsonb_erase_id_text(jsonb, text)");
-        expect(await gate()).toEqual(
-          ["jsonb_erase_id_text(jsonb,text): missing"].map((s) => `public.${s}`)
-        );
+        expect(await gate()).toEqual([]);
+      });
+    });
+
+    // Review L-4: what the build calls is read again by 078's erasure_functions_changed(), and
+    // readiness (missingJsonBound, the probe json-bound) names it.
+    const changed = (): Promise<string[]> => changedErasureFunctions(owner as never);
+    it("(10, review L-4) nothing changed on the replay; the probe's list is empty", async () => {
+      expect(await changed()).toEqual([]);
+    });
+    it.each([
+      [
+        "jsonb_erase_id_text dropped",
+        "drop function public.jsonb_erase_id_text(jsonb, text)",
+        "public.jsonb_erase_id_text(jsonb,text): missing",
+      ],
+      [
+        "stored_free_text replaced (the rule switched off)",
+        "create or replace function public.stored_free_text(t text) returns text language sql immutable parallel safe set search_path = pg_catalog, pg_temp as $f$ select t $f$",
+        "public.stored_free_text(text): not as migration 078 found it (definition, owner or grants)",
+      ],
+      [
+        "stored_free_json's grant to app_tenant taken away",
+        "revoke execute on function public.stored_free_json(jsonb, text[]) from app_tenant",
+        "public.stored_free_json(jsonb,text[]): not as migration 078 found it (definition, owner or grants)",
+      ],
+    ])("(10, review L-4) %s: named by readiness", async (_l, ddl, line) => {
+      await rolledBack(async () => {
+        await owner.query(ddl);
+        expect(await changed()).toEqual([line]);
+      });
+    });
+    it("(10, review L-4) without 078: the one line naming it", async () => {
+      await rolledBack(async () => {
+        await owner.query("drop function public.erasure_functions_changed()");
+        expect(await changed()).toEqual([
+          "078_account_erasure_one_stage.sql: not applied (public.erasure_functions_changed() is missing)",
+        ]);
       });
     });
 

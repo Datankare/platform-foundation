@@ -123,19 +123,37 @@ tenant: the setting `social.scheduled_agents_enabled` on their **Tenant** page. 
 succeed without running the agent. Operators see the setting on the tenant's settings (Tenants →
 Settings), and the tenant's administrators see their own recent jobs, read-only, on the Tenant page.
 
-## 6. Erasures that do not complete (TASK-193)
+## 6. Erasures that do not complete (TASK-193, TASK-231)
 
-gdpr.retention-purge no longer fails its attempt when an erasure fails: each failure is deferred
-(`user_deletions.purge_attempts`, `purge_retry_at`: 1 h, doubling, at most 7 days;
-`last_purge_error` names the failing steps), so the others go on. Alerts:
+An account is erased in one call (`eraseAccount`, ADR-060): closed, purged, and its mentions and
+attribution in every tenant erased, within the request — there is no 30-day period. What that call
+could not finish, gdpr.retention-purge resumes on every tick (every 5 minutes; an operator may slow
+it to 60): each failure is deferred (`user_deletions.purge_attempts`, `purge_retry_at`: 5 minutes,
+doubling, at most 1 hour; `last_purge_error` names the failing steps), so the others go on. At least
+5 minutes after its purge, the settling pass runs the register once more (a request already running
+when the erasure began may have written a row), then sets `settled_at`: the erasure is complete.
+Alerts:
 
+- `gdpr.erasure_overdue` — an erasure not complete (`settled_at` not set) 24 hours after it was
+  asked for (`requested_at`); its tag `steps` names where each is held: `close`, `purge`,
+  `external`, `mentions` or `settle`. Raised on every tick while it is so. An erasure asked for
+  before 078 has no `requested_at`: it is retried as any other, never counted overdue (the view says
+  so). The operators' Erasures view shows each, with its step and age. Fix the step as below; it
+  completes on its own at the next tick.
+- `gdpr.erasure_overdue_escalated` — the same, 72 hours after: act now — an erasure must finish
+  "without undue delay" (Art. 17), and the person was told it is done.
+- `gdpr.erasure_close_failed` — closing an account failed (its record, its row, its sessions): the
+  close is recorded as pending (`user_deletions.close_pending`, `last_purge_error` `close`) and the
+  job retries it on every tick with the same backoff; the deadline counts from the request. Read the
+  application log for the cause (the database, the approver floor); it completes on its own once the
+  cause is gone (review L-4).
 - `gdpr.erasure_stuck` — an erasure has failed 5 or more times. Read `last_purge_error`; fix the
   step (an app's deletion module, the database); it is retried on its own.
 - `gdpr.external_erasure_pending` — a store outside the database (the identity provider) refused
   3 or more times: check the Cognito IAM key holds `cognito-idp:AdminDeleteUser`
   (TENANCY_OPERATIONS §3.3). Until it is done the erasure is not marked purged.
 - `gdpr.erasure_unrecorded` — accounts marked deleted had no erasure record; each is now recorded
-  and purged on schedule. Find what deleted them outside `softDeleteUser`.
+  and erased by the same run. Find what deleted them outside `eraseAccount`.
 - `gdpr.identity_pool_unverified` — the identity was not found, but in a pool not shown to be the
   account's: the identity was never proven present in the current pool (an old-pool account never
   re-linked, an erasure from before migration 060, a reconciled one), the erasure recorded another
@@ -152,9 +170,10 @@ The consent expiry (a child's account whose consent is pending or denied past
 parental-consent flow ships. Before turning it on, count what it would erase:
 `select count(*) from users where parental_consent_status in ('pending', 'denied') and deleted_at is null and coalesce(age_verified_at, created_at) < now() - interval '14 days';`
 
-Check: `select count(*) filter (where purged_at is null and purge_after <= now()) as due, count(*) filter (where purge_attempts >= 5) as stuck, count(*) filter (where external_erasures -> 'identity-provider' ->> 'doneAt' is null) as identity_pending from user_deletions;`
+Check:
+`select count(*) filter (where settled_at is null) as open, count(*) filter (where settled_at is null and requested_at < now() - interval '24 hours') as overdue, count(*) filter (where purge_attempts >= 5) as stuck, count(*) filter (where external_erasures -> 'identity-provider' ->> 'doneAt' is null) as identity_pending from user_deletions;`
 
-## 7. The JSON bound and the erasure's functions (TASK-229, ADR-058)
+## 7. The JSON bound (TASK-229, ADR-058)
 
 ### json-bound degraded
 
@@ -196,33 +215,19 @@ Check: `select count(*) from public.json_bound_missing();` answers `0`.
 - **A restore, a Supabase branch, a copy made with dump and restore:** every trigger row has a
   new catalogue version, so every covered table reads "existing rows not checked" and the deploy
   smoke fails. Run `select public.json_bound_check();` (as `postgres`; it reads every row once).
-- **A major PostgreSQL version** may print a function's definition differently: then readiness
-  names the nine functions ("not as migration 074 makes it") and — more seriously —
-  `public.erasure_functions_missing()` names the two rewrites, so **every erasure is refused**
-  (alert `gdpr.erasure_schema_missing`) until they are made again. Before upgrading a database,
-  try it on a copy and run both checks above; if they name functions, the upgrade needs a
-  migration that re-makes 074's functions and readiness on the new version — do not edit them by
-  hand. Not tried here: only PostgreSQL 17.6 has run this code.
+- **A major PostgreSQL version** may print a function's definition differently: then readiness names
+  the nine functions ("not as migration 074 makes it"). Before upgrading a database, try it on a
+  copy and run the check above; if it names functions, the upgrade needs a migration that re-makes
+  074's functions and readiness on the new version — do not edit them by hand. (No erasure is
+  refused for it: 074's interim gate, `public.erasure_functions_missing()`, answers no row since
+  migration 078 — TASK-231, ADR-060.) Not tried here: only PostgreSQL 17.6 has run this code.
 
-### Erasure refused: functions missing
+### Erasure refused: functions missing (retired)
 
-Alert `gdpr.erasure_schema_missing` (at most once per ten minutes per process): the soft delete,
-the purge or the cross-tenant pass refused because `jsonb_erase_id_text` or
-`jsonb_erase_address_text` is missing or not as migration 074 made it (definition, owner or
-grants). Nothing was written and no purge attempt was counted: every erasure stays due. Read
-`select m from public.erasure_functions_missing() m;` — `…: missing` means 074 is not applied
-(apply it); `… not as migration 074 makes it` means the function was changed (restore it). The
-next run proceeds on its own.
-
-### Erasures refused
-
-While that is so, each run of the job `gdpr.retention-purge` **fails** with "Erasures were not
-run: the database's erasure functions are not as migration 074 makes them …" (its other parts —
-reconciliation, consent expiry, external stores — have run): the Jobs console shows the failed
-runs and, after its attempts, a dead letter. Fix the functions as above; the next scheduled run
-succeeds, and a dead-lettered run needs nothing (the schedule enqueues the next).
-
-Check: `select count(*) from public.erasure_functions_missing();` answers `0`.
+Retired by migration 078 (TASK-231, ADR-060): no erasure asks 074's gate any more, and the job no
+longer fails with "Erasures were not run". If `jsonb_erase_id_text` were missing, the purge's
+statement fails, the erasure is retried every tick and `gdpr.erasure_overdue` names it (§6): restore
+the function (re-apply 074's text by hand, or ask) and it completes at the next tick.
 
 ### An erasure refused by the bound (a row stored before it)
 

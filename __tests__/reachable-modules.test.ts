@@ -149,6 +149,9 @@ export const KNOWN_UNREACHED: Readonly<Record<string, Readonly<Record<string, st
       "platform/auth/app-json-columns.ts":
         "consumer-owned register read by __tests__/db/json-columns.db.test.ts (@guard): the " +
         "app's own jsonb columns (TASK-229)",
+      "platform/auth/app-free-text-columns.ts":
+        "consumer-owned register read by __tests__/db/free-text-columns.db.test.ts (@guard): " +
+        "the app's own text-like columns, free text or not (TASK-231)",
     },
     playform: {
       "platform/route-policy/app-route-policy.ts":
@@ -164,6 +167,9 @@ export const KNOWN_UNREACHED: Readonly<Record<string, Readonly<Record<string, st
       "platform/auth/app-json-columns.ts":
         "consumer-owned register read by __tests__/db/json-columns.db.test.ts (@guard): " +
         "Playform's own jsonb columns (TASK-229)",
+      "platform/auth/app-free-text-columns.ts":
+        "consumer-owned register read by __tests__/db/free-text-columns.db.test.ts (@guard): " +
+        "Playform's own text-like columns, free text or not (TASK-231)",
     },
   };
 

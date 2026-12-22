@@ -21,7 +21,6 @@
     "platform/auth/coppa.ts#NothingToUpdate": "datankare.platform.auth.NothingToUpdate.v1",
     "platform/auth/entitlements.ts#EntitlementRuleError": "datankare.platform.auth.EntitlementRuleError.v1",
     "platform/auth/erasure-refusal.ts#ErasureRefused": "datankare.platform.auth.ErasureRefused.v1",
-    "platform/auth/erasure-schema.ts#ErasureSchemaMissing": "datankare.platform.auth.ErasureSchemaMissing.v1",
     "platform/auth/gdpr-deletion.ts#NoSuchUser": "datankare.platform.auth.NoSuchUser.v1",
     "platform/auth/identity-relink.ts#ChangedMeanwhile": "datankare.platform.auth.ChangedMeanwhile.v1",
     "platform/auth/identity-relink.ts#ChunkStopped": "datankare.platform.auth.ChunkStopped.v1",
@@ -37,6 +36,7 @@
     "platform/data/tx.ts#CommitOutcomeUnknownError": "datankare.platform.data.CommitOutcomeUnknownError.v1",
     "platform/data/tx.ts#DataScopeError": "datankare.platform.data.DataScopeError.v1",
     "platform/data/tx.ts#DataUnavailableError": "datankare.platform.data.DataUnavailableError.v1",
+    "platform/data/tx.ts#RequestLifetimeExceeded": "datankare.platform.data.RequestLifetimeExceeded.v1",
     "platform/errors/external-service.ts#ExternalServiceError": "datankare.platform.errors.ExternalServiceError.v1",
     "platform/errors/json-limits.ts#JsonLimitError": "datankare.platform.errors.JsonLimitError.v1",
     "platform/gdpr/types.ts#PurgeStepRefused": "datankare.platform.gdpr.PurgeStepRefused.v1",
@@ -54,14 +54,14 @@
   },
   "packageClasses": {},
   "brands": {
-    "platform/voice/canonical-wav.ts#CanonicalWav.#bytes": "Holds across copies: the check is registered with brandAcrossCopies under datankare.platform.voice.CanonicalWav.v1, so every copy's #bytes check is asked; a value no copy minted passes none.",
+    "platform/kernel/secret.ts#Secret.#value read on another object": "Holds across copies: each copy of the class registers its own reader of #value in the reveal module's process-wide list (Symbol.for datankare.platform.kernel.SecretReaders.v1, round 3 M1), guarded by #value in x, so revealSecret asks every copy's reader and a Secret any copy minted is revealed; a forgery has the field in no copy.",
     "platform/kernel/secret.ts#Secret.#value": "Holds across copies: isSecret is registered with brandAcrossCopies under datankare.platform.kernel.Secret.v1, so every copy's #value check is asked; a value no copy minted passes none (TASK-241).",
-    "platform/kernel/secret.ts#Secret.#value read on another object": "Holds across copies: each copy of the class registers its own reader of #value in the reveal module's process-wide list (Symbol.for datankare.platform.kernel.SecretReaders.v1, round 3 M1), guarded by #value in x, so revealSecret asks every copy's reader and a Secret any copy minted is revealed; a forgery has the field in no copy."
+    "platform/voice/canonical-wav.ts#CanonicalWav.#bytes": "Holds across copies: the check is registered with brandAcrossCopies under datankare.platform.voice.CanonicalWav.v1, so every copy's #bytes check is asked; a value no copy minted passes none."
   },
   "brandRegistrations": {
     "platform/jobs/authority.ts#datankare.platform.jobs.JobAuthority.v1": "The jobs' authorities cross copies: a module's job handler is the boot copy's (instrumentation registered its module) and the runner handing it the authority is the tick route's, so each copy's issued set is asked; the check is WeakSet.has on objects that copy minted.",
-    "platform/voice/canonical-wav.ts#datankare.platform.voice.CanonicalWav.v1": "CanonicalWav crosses copies: the converter and the speech and song-ID providers are installed at boot, or made lazily by whichever copy reads first, so a WAV minted by one copy reaches another copy's requireCanonicalWav; the check is the private field #bytes in x.",
-    "platform/kernel/secret.ts#datankare.platform.kernel.Secret.v1": "Secrets cross copies: the secret store is filled by the boot copy (instrumentation's initProviders) and read by every route's copy, and a session's tokens minted in one route copy reach the store and the cookie writer of another, so each copy's check is asked and any copy's genuine Secret is recognised."
+    "platform/kernel/secret.ts#datankare.platform.kernel.Secret.v1": "Secrets cross copies: the secret store is filled by the boot copy (instrumentation's initProviders) and read by every route's copy, and a session's tokens minted in one route copy reach the store and the cookie writer of another, so each copy's check is asked and any copy's genuine Secret is recognised.",
+    "platform/voice/canonical-wav.ts#datankare.platform.voice.CanonicalWav.v1": "CanonicalWav crosses copies: the converter and the speech and song-ID providers are installed at boot, or made lazily by whichever copy reads first, so a WAV minted by one copy reaches another copy's requireCanonicalWav; the check is the private field #bytes in x."
   },
   "registries": {
     "platform/admin/erasure-approvers.ts#ordered": "Held in ADR-032's registry (getSingleton, TASK-240 R2): one AsyncLocalStorage per process, so a keepApproverFloor reached from any module copy reads the withFloorOrder around it.",
@@ -155,7 +155,9 @@
     "platform/auth/profile-screening.ts#SCREENED_FIELDS_FALLBACK": "Held through a read-only type, so TypeScript refuses a write through it; no code writes it or its parts (R4 grep of writes, casts and Object.assign: none), and nothing compares it by identity: every module copy holds an equal value; the sort the scan names at platform/admin/pending-approvals.ts:604 is of a fresh array spread from the request's own rows.",
     "platform/auth/record-hash.ts#DEVELOPMENT_KEY": "The fixed development-only record-hash key, a Secret made once at load from a constant string. Every module copy holds an equal value: the same constant, never written; its reveal() is its own copy's method, so it answers the same text in every copy.",
     "platform/auth/session.ts#renewing": "Renewals in flight, shared within one module copy as renew's comment says; a renewal from another copy is as one from another instance: it stores its result only when the token version is still the one it read.",
+    "platform/auth/user-data.ts#DEPLOYMENT_ERASURE": "A read-only list of fixed SQL statements built once at load; no code writes it or its parts, and nothing compares it by identity: each statement's text is passed to tx.query, so every module copy runs the same statements.",
     "platform/auth/user-data.ts#TENANT_EXPORT_COLUMNS": "Held through a read-only type, so TypeScript refuses a write through it; no code writes it or its parts (R4 grep of writes, casts and Object.assign: none), and nothing compares it by identity: every module copy holds an equal value.",
+    "platform/auth/user-data.ts#USER_DATA_TABLES": "A read-only list of register entries built once at load from constants (the JSON id entries by jsonIdEntry from JSON_ID_ERASURE); no code writes it or its parts, and the sort() the scan names sorts a new array of approvals, never this list; nothing compares it by identity, so every module copy holds an equal value.",
     "platform/auth/user-provisioning.ts#DEVELOPMENT_KEY": "The fixed development-only erasure-hash key, a Secret made once at load from a constant string. Every module copy holds an equal value: the same constant, never written; its reveal() is its own copy's method, so it answers the same text in every copy.",
     "platform/errors/json-limits.ts#NUMBER_RANGE_WORDS": "Declared as const, so TypeScript refuses a write through it; no code writes it or its parts (R4 grep of writes, casts and Object.assign: none), and nothing compares it by identity: every module copy holds an equal value.",
     "platform/errors/messages.ts#CATALOGS": "Held through a read-only type, so TypeScript refuses a write through it; no code writes it or its parts (R4 grep of writes, casts and Object.assign: none), and nothing compares it by identity: every module copy holds an equal value.",

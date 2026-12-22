@@ -1,15 +1,15 @@
 /**
- * __tests__/erasure-schema.test.ts — the erasure runs only with migration 074's rewrite functions,
- * refuses before it writes, counts no attempt, and never refuses a dry run (platform TASK-229;
- * design 56e-3a §2.3, T8; reviews A-6, B-12, B-13, SB-13)
+ * __tests__/erasure-schema.test.ts — 074's interim gate is retired: no erasure path asks it, and a
+ * dry run writes nothing (platform TASK-231, ADR-060; before: TASK-229, design 56e-3a §2.3, T8;
+ * reviews A-6, B-12, B-13, SB-13)
  *
- * What it refuses: an erasure path that writes, or counts a purge attempt, on a database whose rewrite
- * functions are not 074's
+ * What it refuses: an erasure path that still asks `public.erasure_functions_missing()` (or 076's
+ * gate lines) before it writes — the gate guarded the address rewrite, which no longer exists
+ * (ADR-060 E4) — and a dry run that writes.
  *
- * A stand-in database answers the gate's question (public.erasure_functions_missing(), or the
- * function missing before 074) and records every other statement, so "refused before anything is
- * written" is asserted on what was sent. The real gate and readiness are driven in
- * __tests__/db/json-bound-readiness.db.test.ts (lines 6 and 8).
+ * A stand-in database records every statement, so "never asked" is asserted on what was sent.
+ * Readiness (074's json_bound_missing, 076's lines) is driven in
+ * __tests__/db/json-bound-readiness.db.test.ts.
  */
 
 let gateRows: string[] = [];
@@ -18,6 +18,7 @@ let stepRows: string[] | null = [];
 /** 077's readiness (TASK-232): what erasure_floor_missing() names (empty: as 077 makes them). */
 let floorRows: string[] = [];
 const sent: string[] = [];
+const gateAsked: string[] = [];
 jest.mock("@/lib/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
   generateRequestId: () => "req",
@@ -33,8 +34,15 @@ jest.mock("@/platform/auth/audit", () => ({
 }));
 const stand = {
   query: async (text: string) => {
-    if (text.includes("erasure_functions_missing") || text.includes("json_bound_missing"))
+    if (
+      text.includes("erasure_functions_missing") ||
+      text.includes("json_bound_missing")
+    ) {
+      gateAsked.push(
+        text.includes("erasure_functions_missing") ? "erasure gate" : "readiness"
+      );
       return { rows: [{ missing: gateRows }], rowCount: 1 };
+    }
     // 076's part (TASK-230): its function present or not, then its lines.
     if (text.includes("to_regprocedure('public.trajectory_steps_missing()')"))
       return {
@@ -51,6 +59,9 @@ const stand = {
     // The two-approver floor's read of who approves: no one (the account approves nothing).
     if (text.includes("/* eligible-approvers */")) return { rows: [], rowCount: 0 };
     sent.push(text.replace(/\s+/g, " ").trim().slice(0, 60));
+    // The account being erased: its address, so the held actions' rewrite is asked (ADR-060 E4).
+    if (text.startsWith("select email, account_status::text as status"))
+      return { rows: [{ email: "ann@x.com", status: "active", sub: null }], rowCount: 1 };
     if (/^\s*select user_id from user_deletions/i.test(text))
       return { rows: [{ user_id: "11111111-1111-4111-8111-111111111111" }], rowCount: 1 };
     return { rows: [{ n: 0 }], rowCount: 1 };
@@ -65,108 +76,73 @@ jest.mock("@/platform/data", () => ({
 }));
 
 import { raiseAlert } from "@/platform/observability/alert";
-import {
-  ERASURE_FUNCTIONS_MISSING_SQL,
-  ERASURE_SCHEMA_MISSING,
-  ErasureSchemaMissing,
-  requireErasureFunctions,
-  resetErasureSchemaAlert,
-  STEPS_MIGRATION,
-  TRAJECTORY_STEPS_GATE_LINES_SQL,
-  TRAJECTORY_STEPS_GATE_SQL,
-} from "@/platform/auth/erasure-schema";
+import * as erasureSchema from "@/platform/auth/erasure-schema";
+import { STEPS_MIGRATION } from "@/platform/auth/erasure-schema";
 import { eraseUserData } from "@/platform/auth/user-data";
-import {
-  eraseMentionsInOtherTenants,
-  purgeDueErasures,
-  softDeleteUser,
-} from "@/platform/auth/gdpr-deletion";
+import { softDeleteUser } from "@/platform/auth/gdpr-deletion";
 import { buildReadinessProbes } from "@/platform/providers/readiness-probes";
-import { FLOOR_READINGS_UNREADABLE } from "@/platform/auth/gdpr-deletion";
+import {
+  FLOOR_READINGS_UNREADABLE,
+  HELD_ACTION_MENTIONS_SQL,
+} from "@/platform/auth/gdpr-deletion";
 import { logger } from "@/lib/logger";
 
 const USER = "22222222-2222-4222-8222-222222222222";
 const NOT_074 = [
   "public.jsonb_erase_id_text(jsonb,text): not as migration 074 makes it (definition, owner or grants)",
 ];
+const asked = () => [...sent, ...gateAsked];
 
 beforeEach(() => {
   gateRows = [];
   stepRows = [];
   floorRows = [];
   sent.length = 0;
-  resetErasureSchemaAlert();
+  gateAsked.length = 0;
   (raiseAlert as jest.Mock).mockClear();
 });
 
-describe("T8: the gate (requireErasureFunctions)", () => {
-  it("asks on every call (never a remembered answer); empty: goes on", async () => {
-    await requireErasureFunctions(stand as never);
-    gateRows = NOT_074;
-    await expect(requireErasureFunctions(stand as never)).rejects.toBeInstanceOf(
-      ErasureSchemaMissing
-    );
+describe("ADR-060: the interim gate is retired (TASK-231)", () => {
+  it("the module no longer offers the gate, its error or its alert", () => {
+    for (const gone of [
+      "requireErasureFunctions",
+      "missingErasureFunctions",
+      "ErasureSchemaMissing",
+      "ERASURE_SCHEMA_MISSING",
+      "ERASURE_FUNCTIONS_MISSING_SQL",
+      "TRAJECTORY_STEPS_GATE_LINES_SQL",
+    ])
+      expect([gone, gone in erasureSchema]).toEqual([gone, false]);
   });
 
-  it("refused in this module's words, naming what is wrong, alerted", async () => {
+  it("the soft delete never asks the gate, even with 074's functions not as it made them [hostile:store-down]", async () => {
     gateRows = NOT_074;
-    const err = (await requireErasureFunctions(stand as never).catch(
-      (e: unknown) => e
-    )) as ErasureSchemaMissing;
-    expect(err.message).toBe(ERASURE_SCHEMA_MISSING);
-    expect(err.missing).toEqual(NOT_074);
-    expect(raiseAlert).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "gdpr.erasure_schema_missing", count: 1 })
-    );
-  });
-
-  it("alerted at most once per ten minutes per process", async () => {
-    gateRows = NOT_074;
-    await expect(requireErasureFunctions(stand as never)).rejects.toThrow();
-    await expect(requireErasureFunctions(stand as never)).rejects.toThrow();
-    expect(raiseAlert).toHaveBeenCalledTimes(1);
-  });
-
-  it("(TASK-230) without 076 the erasure is refused too: its readiness function named missing", async () => {
     stepRows = null;
-    const err = (await requireErasureFunctions(stand as never).catch(
-      (e: unknown) => e
-    )) as ErasureSchemaMissing;
-    expect(err).toBeInstanceOf(ErasureSchemaMissing);
-    expect(err.missing).toEqual([`${STEPS_MIGRATION}: not applied`]);
-    expect(TRAJECTORY_STEPS_GATE_SQL).toContain(
-      "to_regprocedure('public.trajectory_steps_missing()') is null"
-    );
+    await softDeleteUser(USER, "admin");
+    expect(gateAsked).not.toContain("erasure gate");
+    expect(sent.some((s) => /^update users/i.test(s))).toBe(true);
   });
 
-  it("(TASK-230) 076's lines 1–3 refuse the erasure; its other lines are readiness's only", async () => {
-    stepRows = ["076_trajectory_steps_as_rows.sql: not recorded"];
-    await expect(requireErasureFunctions(stand as never)).rejects.toBeInstanceOf(
-      ErasureSchemaMissing
-    );
-    // The gate asks only for lines 1–3: 076 not recorded, a table or counter missing, the old column.
-    expect(TRAJECTORY_STEPS_GATE_LINES_SQL).toContain(`m like '${STEPS_MIGRATION}: %'`);
-    expect(TRAJECTORY_STEPS_GATE_LINES_SQL).toContain("m like '%: missing'");
-    expect(TRAJECTORY_STEPS_GATE_LINES_SQL).toContain(
-      "m like 'agent_trajectories.steps: %'"
-    );
-  });
-
-  it("without 074 the question still has an answer: the function itself is named missing", () => {
-    expect(ERASURE_FUNCTIONS_MISSING_SQL).toContain(
-      "to_regprocedure('public.erasure_functions_missing()') is null"
-    );
-    expect(ERASURE_FUNCTIONS_MISSING_SQL).toContain("074_json_bound.sql: not applied");
-  });
-});
-
-describe("T8: every erasure path refuses before it writes (A-6, B-12, B-13)", () => {
-  it("the soft delete: refused, nothing written, the result says why", async () => {
+  it("the purge's statements (eraseUserData) never ask the gate and run", async () => {
     gateRows = NOT_074;
-    const r = await softDeleteUser(USER, "admin");
-    expect(r.success).toBe(false);
-    expect(r.errors.join(" ")).toContain(ERASURE_SCHEMA_MISSING);
-    expect(sent.filter((s) => /^(?:update|insert|delete)/i.test(s))).toEqual([]);
+    stepRows = null;
+    await eraseUserData(stand as never, USER);
+    expect(gateAsked).toEqual([]);
+    expect(sent.some((s) => /^(?:update|delete)/i.test(s))).toBe(true);
+  });
+
+  it("no erasure statement calls 074's address functions (review L-4); the held actions' read is the one address search", async () => {
+    await softDeleteUser(USER, "admin");
+    await eraseUserData(stand as never, USER);
+    expect(
+      asked().filter((s) => /jsonb_erase_address_text|jsonb_may_mention_text/.test(s))
+    ).toEqual([]);
+    expect(HELD_ACTION_MENTIONS_SQL).toMatch(
+      /^select id::text as id, payload, effects from proposals/
+    );
+    expect(HELD_ACTION_MENTIONS_SQL).not.toMatch(
+      /jsonb_erase_address_text|jsonb_may_mention_text/
+    );
   });
 
   it("077's functions not as it makes them: the soft delete is refused in its own words — who approves cannot be read — never a generic write failure, nothing written (review R9-B L-1) [hostile:store-down]", async () => {
@@ -177,51 +153,33 @@ describe("T8: every erasure path refuses before it writes (A-6, B-12, B-13)", ()
     expect(r.success).toBe(false);
     expect(r.errors).toEqual([`users: ${FLOOR_READINGS_UNREADABLE}`]);
     expect(r.errors.join(" ")).not.toContain("the write did not complete");
-    expect(sent.filter((s) => /^(?:update|insert|delete)/i.test(s))).toEqual([]);
+    // Nothing of the account is written; the request is recorded as pending, retried by the job and
+    // alerted (review L-4).
+    expect(sent.filter((s) => /^(?:update|insert|delete)/i.test(s))).toEqual([
+      "insert into user_deletions (user_id, requested_by, purge_aft",
+    ]);
+    expect(raiseAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "gdpr.erasure_close_failed" })
+    );
     expect(logger.error).toHaveBeenCalledWith(
       "Erasure refused: who approves cannot be read (migration 077)",
       expect.objectContaining({ what: floorRows })
     );
   });
 
-  it("the purge: no account tried, no attempt counted (purge_attempts untouched), said refused", async () => {
-    gateRows = NOT_074;
-    const r = await purgeDueErasures("job");
-    expect(r).toEqual({
-      due: 0,
-      purged: 0,
-      failed: 0,
-      stuck: 0,
-      stopped: false,
-      refused: true,
-    });
-    expect(sent).toEqual([]);
-    expect(raiseAlert).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "gdpr.erasure_schema_missing" })
-    );
-  });
-
-  it("the cross-tenant pass: refused, nothing tried (A-6)", async () => {
-    gateRows = NOT_074;
-    const r = await eraseMentionsInOtherTenants();
-    expect(r).toEqual({ due: 0, erased: 0, stopped: false, refused: true });
-    expect(sent).toEqual([]);
-  });
-
-  it("the purge's statements (eraseUserData): refused before the first one", async () => {
-    gateRows = NOT_074;
-    await expect(eraseUserData(stand as never, USER)).rejects.toBeInstanceOf(
-      ErasureSchemaMissing
-    );
-    expect(sent).toEqual([]);
-  });
-
-  it("(B-12) a dry run writes nothing and is never refused", async () => {
-    gateRows = NOT_074;
+  it("(B-12) a dry run writes nothing", async () => {
     const steps = await eraseUserData(stand as never, USER, { dryRun: true });
     expect(steps.length).toBeGreaterThan(0);
     expect(sent.length).toBeGreaterThan(0);
     expect(sent.every((s) => /^select/i.test(s))).toBe(true);
+  });
+
+  it("no gate alert is raised by an erasure", async () => {
+    gateRows = NOT_074;
+    await softDeleteUser(USER, "admin");
+    expect(raiseAlert).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: "gdpr.erasure_schema_missing" })
+    );
   });
 });
 

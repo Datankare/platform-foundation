@@ -33,6 +33,7 @@ import { logger } from "@/lib/logger";
 import { AUDIT_ACTIONS, type AuditAction } from "@/platform/auth/audit-actions";
 import { sanitizeAuditDetails } from "@/platform/auth/audit-details";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -394,7 +395,9 @@ async function recordOutcome(
         details: {
           ...entry.details,
           outcome,
-          ...(reason !== undefined ? { reason: reason.slice(0, 500) } : {}),
+          ...(reason !== undefined
+            ? { reason: storedFreeText(reason).slice(0, 500) }
+            : {}),
         },
       },
       { outsideTransaction: true }

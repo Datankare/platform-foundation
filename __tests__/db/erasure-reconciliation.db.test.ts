@@ -63,7 +63,7 @@ import {
 import { withOwnerTx } from "@/platform/data";
 import {
   hardPurgeUser,
-  purgeDueErasures,
+  resumeErasures,
   reconcileErasures,
   registerDeletionModule,
   retryExternalErasures,
@@ -186,8 +186,8 @@ dbDescribe("erasure reconciliation, with faults injected (TASK-193)", () => {
     const record = await recordOf(user);
     expect(record).toBeDefined();
     expect(mockAlerts.map((a) => a.name)).toContain("gdpr.erasure_unrecorded");
-    // Its purge was due 30 days after it was deleted: the next run completes it.
-    const run = await t.run(() => purgeDueErasures("job:test", 100));
+    // Recorded due at once (ADR-060: no retention period): the same run's resume completes it.
+    const run = await t.run(() => resumeErasures("job:test", 100));
     expect(run.purged).toBeGreaterThanOrEqual(1);
     expect((await recordOf(user)).purged_at).not.toBeNull();
     const { rowCount } = await owner("select 1 from users where id = $1::uuid", [user]);
@@ -254,7 +254,7 @@ dbDescribe("erasure reconciliation, with faults injected (TASK-193)", () => {
       [good]
     );
     for (const u of failing) failingModuleFor.add(u);
-    const first = await t.run(() => purgeDueErasures("job:test", 3));
+    const first = await t.run(() => resumeErasures("job:test", 3));
     expect(first).toMatchObject({ due: 3, failed: 3 });
     for (const u of failing) {
       const r = await recordOf(u);
@@ -262,7 +262,7 @@ dbDescribe("erasure reconciliation, with faults injected (TASK-193)", () => {
       expect(r.purge_retry_at).not.toBeNull();
       expect(r.last_purge_error).toBe("dbtest-app");
     }
-    const second = await t.run(() => purgeDueErasures("job:test", 3));
+    const second = await t.run(() => resumeErasures("job:test", 3));
     expect(second.purged).toBeGreaterThanOrEqual(1);
     expect((await recordOf(good)).purged_at).not.toBeNull();
     // One that has failed often enough is alerted.
@@ -271,7 +271,7 @@ dbDescribe("erasure reconciliation, with faults injected (TASK-193)", () => {
       [failing[0], PURGE_ALERT_ATTEMPTS]
     );
     mockAlerts.length = 0;
-    await t.run(() => purgeDueErasures("job:test", 3));
+    await t.run(() => resumeErasures("job:test", 3));
     expect(mockAlerts.map((a) => a.name)).toContain("gdpr.erasure_stuck");
   });
 

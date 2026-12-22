@@ -92,6 +92,7 @@ import { proposeOnce, PipelineRejectedError } from "@/platform/action-pipeline";
 import { approvalPolicy } from "@/platform/agents/gating";
 import { getApprovalPolicyStore } from "@/platform/agents/approval-policy-store";
 import { logger } from "@/lib/logger";
+import { storedFreeJson } from "@/platform/auth/stored-free-text";
 import { raiseAlert } from "@/platform/observability/alert";
 import {
   canonical,
@@ -1834,7 +1835,11 @@ function powerReductionEntry(key: string, actorId: string, changes: readonly str
   return {
     action: "admin_action" as const,
     ...(UUID_RE.test(actorId) ? { actorId } : { agent: actorId }),
-    details: { type: "power_reduction_applied", key, changes: changes.slice(0, 100) },
+    details: {
+      type: "power_reduction_applied",
+      key,
+      changes: storedFreeJson(changes).slice(0, 100),
+    },
   };
 }
 

@@ -234,12 +234,12 @@ export const PLATFORM_JSON_COLUMNS: readonly JsonColumn[] = [
   ]),
   checked(
     "effect_ledger.receipt",
-    "6 MiB as the database prints it (EFFECT_RECEIPT_MAX_TEXT: an image of about 4.4 MiB as base64; else the not-kept marker); no erasure rewrites it",
+    "6 MiB as the database prints it (EFFECT_RECEIPT_MAX_TEXT: an image of about 4.4 MiB as base64; else the not-kept marker), checked as stored; the erasure's rewrite only shortens it (an id becomes `erased`)",
     [LEDGER, "receiptToStore"]
   ),
-  checked("effect_ledger.request", "1 MiB compact", [
+  checked("effect_ledger.request", "1 MiB compact, checked as stored (requestToStore)", [
     LEDGER,
-    "assertWithinDatabaseBound",
+    "requestToStore",
   ]),
   checked("groups.metadata", "small (a group's metadata)", [
     "platform/social/postgres-social-store.ts",

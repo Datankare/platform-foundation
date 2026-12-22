@@ -2,11 +2,12 @@
  * app/api/operator/erasures/route.ts — the erasures still open, across tenants (operators only;
  * TASK-202, S3-E19)
  *
- * GET → { erasures, operators, reasons } (platform/gdpr/erasure-status.ts): each erasure whose
- * data purge or external step (the sign-in identity) is not done, with its steps, any open
+ * GET → { erasures, operators, reasons } (platform/gdpr/erasure-status.ts): each account erasure
+ * not complete (TASK-231: its purge, an external step, its mentions or its settling pass), with
+ * when it was asked for, the step it is held at, whether it is overdue, its steps, any open
  * attestation request and who asked it, and whether a second operator exists to approve one. The
- * Erasures view reads it; it attests through
- * POST /api/operator/tenants/[id]/erasures/[userId]/attestation (the rules are unchanged).
+ * Erasures view reads it; it attests through POST
+ * /api/operator/tenants/[id]/erasures/[userId]/attestation (the rules are unchanged).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -24,6 +25,12 @@ const GET_RESPONSE: ResponseSchema = {
       items: {
         type: "object",
         properties: {
+          escalated: {
+            type: "boolean",
+          },
+          overdue: {
+            type: "boolean",
+          },
           purgeAfter: {
             type: "string",
           },
@@ -38,6 +45,9 @@ const GET_RESPONSE: ResponseSchema = {
           },
           purgedAt: {
             type: "null",
+          },
+          requestedAt: {
+            type: "string",
           },
           requestedBy: {
             type: "object",
@@ -54,6 +64,9 @@ const GET_RESPONSE: ResponseSchema = {
             type: "boolean",
           },
           softDeletedAt: {
+            type: "string",
+          },
+          step: {
             type: "string",
           },
           steps: {

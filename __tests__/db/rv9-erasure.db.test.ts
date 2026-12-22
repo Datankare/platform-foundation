@@ -10,10 +10,12 @@
  *   - an address that is an object key ({"invited":{"ann@…":"pending"}}) survived the erasure.
  * Fixed: the function is non-recursive and linear — proved here on 1 000 000 elements within a
  * stated bound (the call's own time, measured in the database: review 10 L11) — and it replaces a
- * whole string that equals the address as a value or as a key. Free text naming the address is
- * out of scope (documented). Its depth cases (10 000 levels; too deep to read back) are gone:
- * migration 074 refuses any stored value deeper than 128 levels (platform TASK-229), and
- * __tests__/db/erasure-stack.db.test.ts drives every erasure operation at 128.
+ * whole string that equals the address as a value or as a key. Since TASK-231 (ADR-060 E4) the
+ * erasure no longer calls it (review L-4): a held action's operands are rewritten by
+ * rewriteHeldAddress, and the function's own cases below stay for a build before 078; free text
+ * holds no address (storedFreeText at every write). Its depth cases (10 000 levels; too deep to
+ * read back) are gone: migration 074 refuses any stored value deeper than 128 levels (platform
+ * TASK-229), and __tests__/db/erasure-stack.db.test.ts drives every erasure operation at 128.
  */
 
 jest.mock("@/lib/logger", () => ({
@@ -244,13 +246,38 @@ dbDescribe(
         "select payload from proposals where operation_id = 'op-key'"
       );
       expect(soft[0].payload.invited).toEqual({ [ann]: "pending" });
-      // Free text quoting the address is another person's writing: not found or replaced.
-      expect(soft[0].payload.note).toBe("ping ann@corp.example");
+      // Review M-2: the rewrite reaches an address inside a sentence too (this row was written raw,
+      // past the funnel; a held action's text keys pass storedFreeJson when written).
+      expect(soft[0].payload.note).toBe(`ping ${ann}`);
       await t.run(() => hardPurgeUser(ann));
       const rows = await sql(
         "select payload from proposals where operation_id = 'op-key'"
       );
-      expect(JSON.stringify(rows)).not.toContain('"ann@corp.example"');
+      expect(JSON.stringify(rows)).not.toContain("ann@corp.example");
+    });
+
+    it("review M-2: the erased account's address inside a sentence of a value that runs as typed becomes its id; another address, and a longer one, stay [hostile:id-spelling]", async () => {
+      const { ann } = await accounts();
+      await propose(
+        "op-sentence",
+        {
+          key: "alerts.recipients",
+          value: "ANN@Corp.Example, bob@example.org",
+          to: "joann@corp.example",
+          cc: ["ann@corp.example.org", "Ann@corp.example."],
+        },
+        "proposed"
+      );
+      await t.run(() => softDeleteUser(ann, ann));
+      const [row] = await sql(
+        "select payload from proposals where operation_id = 'op-sentence'"
+      );
+      expect(row.payload).toEqual({
+        key: "alerts.recipients",
+        value: `${ann}, bob@example.org`,
+        to: "joann@corp.example",
+        cc: ["ann@corp.example.org", `${ann}.`],
+      });
     });
   }
 );

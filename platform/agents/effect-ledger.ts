@@ -34,6 +34,7 @@ import {
   omittedMarker,
 } from "@/platform/errors/json-limits";
 import { recordMetricEvent } from "@/platform/observability/metric-event";
+import { storedFreeJson } from "@/platform/auth/stored-free-text";
 import { logger } from "@/lib/logger";
 
 export type {
@@ -59,13 +60,28 @@ export function idempotencyKeyFor(operationId: string, effectKey: string): strin
  *     (`effect.receipt_not_kept`): the effect has happened, and what it returned is not kept.
  * `undefined` (no receipt) stays undefined.
  */
+/**
+ * What is kept of an effect's request: a record of the call, never its input (the call uses the
+ * input in memory). A tool's input is built from a person's words, so it is free text and passes
+ * the funnel (review L-7, ADR-060 E4); the stored-JSON bound is checked on what is stored.
+ */
+export function requestToStore(
+  request: Record<string, unknown> | undefined
+): Record<string, unknown> {
+  const stored = storedFreeJson(request ?? {});
+  assertWithinDatabaseBound(stored, "effect_ledger.request");
+  return stored;
+}
+
 export function receiptToStore(
   receipt: Record<string, unknown> | undefined,
   operationId: string,
   effectKey: string
 ): Record<string, unknown> | undefined {
   if (receipt === undefined || receipt === null) return undefined;
-  const stored = asStoredKept(receipt) as Record<string, unknown>;
+  // Free text (review L-7): no address is kept in a receipt, and a replay returns what was kept.
+  // Funnelled before the bound is checked: the replacement may lengthen a string (ADR-060, N-4).
+  const stored = asStoredKept(storedFreeJson(receipt)) as Record<string, unknown>;
   const violation = effectReceiptViolation(stored);
   if (!violation) return stored;
   logger.warn("An effect's receipt cannot be kept; stored as not kept", {
@@ -91,8 +107,9 @@ export class InMemoryEffectLedger implements EffectLedger {
   }
 
   async begin(args: BeginEffectArgs): Promise<EffectLedgerEntry> {
-    // As PostgresEffectLedger.begin: a request the database would refuse is refused here, coded.
-    assertWithinDatabaseBound(args.request ?? {}, "effect_ledger.request");
+    // As PostgresEffectLedger.begin: the request as stored (requestToStore), and refused here,
+    // coded, when the database would refuse it.
+    const request = requestToStore(args.request);
     const k = keyOf(args.operationId, args.effectKey);
     const existing = this.entries.get(k);
     if (existing) {
@@ -109,7 +126,7 @@ export class InMemoryEffectLedger implements EffectLedger {
       effectType: args.effectType,
       status: "pending",
       idempotencyKey: idempotencyKeyFor(args.operationId, args.effectKey),
-      request: args.request ?? {},
+      request,
       attempts: 1,
       createdAt: new Date().toISOString(),
     };

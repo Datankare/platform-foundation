@@ -31,6 +31,7 @@ import type {
 import { withTenantTx } from "@/platform/data";
 import { isOmittedMarker } from "@/platform/errors/json-limits";
 import { storableModerationResult, storedClassifierJson } from "./store";
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 import { getSingleton, setSingleton } from "@/platform/kernel/singleton";
 import { TenantPartitionedMap } from "@/platform/tenancy/partition";
 
@@ -389,30 +390,35 @@ export class PostgresReviewQueueStore implements ReviewQueueStore {
             // The classifier output inside it, any other field over the stored-JSON bound, and
             // the explanation chain are stored as not kept, logged and counted (TASK-229); the
             // decision's own fields are always kept (code review B-13).
+            // Every text in a case is stored with any address replaced (ADR-060 E4).
             JSON.stringify(
-              storableModerationResult(
-                item.moderationResult,
-                "review_queue.moderation_result"
+              storedFreeJson(
+                storableModerationResult(
+                  item.moderationResult,
+                  "review_queue.moderation_result"
+                )
               )
             ),
             item.targetUserId,
             item.requestId,
             item.explanationChain
               ? JSON.stringify(
-                  storedClassifierJson(
-                    item.explanationChain,
-                    "review_queue.explanation_chain"
+                  storedFreeJson(
+                    storedClassifierJson(
+                      item.explanationChain,
+                      "review_queue.explanation_chain"
+                    )
                   )
                 )
               : null,
-            item.appealReason ?? null,
+            storedFreeText(item.appealReason ?? null),
             item.originalDecisionId ?? null,
             item.claimedBy ?? null,
             item.claimedAt ?? null,
             item.resolvedBy ?? null,
             item.resolvedAt ?? null,
             item.decision ?? null,
-            item.reviewerNotes ?? null,
+            storedFreeText(item.reviewerNotes ?? null),
             item.modifiedAction ?? null,
             item.previousAccountStatus ?? null,
             item.relatedStrikeId ?? null,
@@ -511,14 +517,14 @@ export class PostgresReviewQueueStore implements ReviewQueueStore {
             fields.resolvedBy ?? null,
             fields.resolvedAt ?? null,
             fields.decision ?? null,
-            fields.reviewerNotes ?? null,
+            storedFreeText(fields.reviewerNotes ?? null),
             fields.modifiedAction ?? null,
             fields.priority ?? null,
             fields.claimedBy === null,
             fields.claimedAt === null,
             expected?.status ?? null,
             expected?.claimedBy ?? null,
-            fields.notesShown ? JSON.stringify(fields.notesShown) : null,
+            fields.notesShown ? JSON.stringify(storedFreeJson(fields.notesShown)) : null,
           ]
         );
         if (rows[0]) return { success: true, item: mapRowToItem(rows[0]) };

@@ -11,10 +11,12 @@
  *   moderation.release-claims      each tenant     timed-out review claims back to the queue
  *   moderation.expire-strikes      each tenant     strikes past their expiry marked expired
  *   accounts.expire-restrictions   each tenant     lapsed restrictions/suspensions → warned
- *   gdpr.retention-purge           each tenant*    erasures past their retention period completed;
- *                                                  unrecorded erasures recorded, children's
- *                                                  accounts past their consent period erased,
- *                                                  external erasures retried (TASK-193)
+ *   gdpr.retention-purge           each tenant*    every tick: erasures an eraseAccount call could
+ *                                                  not finish resumed, settled and their deadline
+ *                                                  watched (TASK-231); unrecorded erasures
+ *                                                  recorded, children's accounts past their
+ *                                                  consent period erased, external erasures
+ *                                                  retried (TASK-193)
  *   agents.trajectory-retention    each tenant*    abandoned open trajectories ended (TASK-193), then
  *                                                  finished ones past retention deleted
  *   data.retention                 each tenant*    every other table's retention rule applied
@@ -46,10 +48,11 @@ import { applyRetention, deleteOrphanedSessionRuns } from "./retention";
 import { settleStaleEffects } from "@/platform/agents/effect-settlement";
 import { expireLapsedAccountStatuses } from "@/platform/auth/account-status-guard";
 import {
-  eraseMentionsInOtherTenants,
-  purgeDueErasures,
+  checkErasureDeadlines,
   reconcileErasures,
+  resumeErasures,
   retryExternalErasures,
+  settleErasures,
 } from "@/platform/auth/gdpr-deletion";
 import { expireParentalConsent } from "@/platform/auth/coppa";
 import { upgradeLegacyErasureHashes } from "@/platform/auth/user-provisioning";
@@ -71,10 +74,6 @@ const PRUNE_BATCH = 5000;
 
 export const JOB_RETENTION_KEY = "jobs.retention_days";
 export const DEFAULT_JOB_RETENTION_DAYS = 30;
-
-/** A retention-purge run whose erasures were refused: what its failure records (operators read it). */
-export const ERASURE_REFUSED_FAILURE =
-  'Erasures were not run: the database\'s erasure functions are not as migration 074 makes them, so no account was tried and no attempt was counted. Readiness names what is missing (probe json-bound); docs/runbooks/jobs.md, "Erasures refused".';
 
 const more = (full: boolean): Pick<JobResult, "continueWith"> =>
   full ? { continueWith: { part: "next" } } : {};
@@ -148,15 +147,18 @@ export const CORE_JOBS: readonly JobDefinition[] = Object.freeze([
   {
     kind: "gdpr.retention-purge",
     description:
-      "Completes the erasure (hard purge) of accounts whose GDPR retention period has passed.",
+      "Every tick: resumes what an account's erasure could not finish, settles it, and watches its 24-hour deadline (TASK-231).",
     runsForSuspended: true,
     schedule: {
       // Removes records for good: a run now is confirmed as one that cannot be undone.
       deletesData: true,
       scope: "each-tenant",
-      defaultIntervalMinutes: 1440,
-      minIntervalMinutes: 60,
-      maxIntervalMinutes: 1440,
+      // The erasure's retry runs on every tick (TASK-231, ADR-060 E2): the runner's minimum
+      // interval drops to the tick (5 minutes) for this duty only, and an operator may slow it to
+      // an hour at most — the most a failed erasure waits between tries (deferPurge).
+      defaultIntervalMinutes: 5,
+      minIntervalMinutes: 5,
+      maxIntervalMinutes: 60,
     },
     handler: async (ctx) => {
       // Legacy unkeyed address hashes become the current key's first (review 8 L6).
@@ -167,40 +169,37 @@ export const CORE_JOBS: readonly JobDefinition[] = Object.freeze([
       const reconciled = await reconcileErasures(ctx.agent, ACCOUNT_BATCH);
       const consent = await expireParentalConsent(ERASURE_BATCH, ctx.signal);
       const external = await retryExternalErasures(ERASURE_BATCH, ctx.signal);
-      const r = await purgeDueErasures(ctx.agent, ERASURE_BATCH, ctx.signal);
-      // An erased account's mentions in other tenants' audit records (an operator's act) (A-3).
-      const mentions = await eraseMentionsInOtherTenants(ERASURE_BATCH, ctx.signal);
-      // The purge or the pass over other tenants was REFUSED (the database's erasure functions
-      // are not migration 074's: nothing was tried, no attempt counted). Every other part above
-      // has run; the run itself fails, saying so — a summary of "due 0, purged 0" read exactly
-      // as "nothing was due" (code review B-14: only an alert, once per ten minutes per process,
-      // said erasures were not running). The job is retried and, still refused, dead-lettered.
-      if (r.refused || mentions.refused) {
-        throw new JobFailure(ERASURE_REFUSED_FAILURE);
-      }
-      // A failed erasure is retried later with a growing interval and alerted once it keeps
-      // failing (purgeDueErasures); the run goes on to the next part, so the erasures that always
-      // fail never hold the others back (B-7: the run failed before it could continue).
+      // TASK-231: what an eraseAccount call could not finish is resumed through eraseAccount (its
+      // purge, its mentions in other tenants), then the settling pass, then the deadline.
+      const r = await resumeErasures(ctx.agent, ERASURE_BATCH, ctx.signal);
+      const settle = await settleErasures(ctx.agent, ERASURE_BATCH, ctx.signal);
+      const deadline = await checkErasureDeadlines();
+      // A failed erasure is retried at a later tick (at most an hour apart) and alerted once it
+      // keeps failing (resumeErasures) or passes its deadline; the run goes on to the next part, so
+      // the erasures that always fail never hold the others back (B-7).
       return {
         summary: {
           due: r.due,
           purged: r.purged,
           failed: r.failed,
           stuck: r.stuck,
+          settled: settle.settled,
+          settleFailed: settle.failed,
+          overdue: deadline.overdue,
+          escalated: deadline.escalated,
           hashesUpgraded: upgraded,
           reconciled,
           consentExpired: consent.erased,
           externalDone: external.done,
           externalPending: external.pending,
-          mentionsErased: mentions.erased,
         },
         ...more(
           r.stopped ||
+            settle.stopped ||
             consent.stopped ||
             external.stopped ||
-            mentions.stopped ||
-            mentions.due >= ERASURE_BATCH ||
             r.due >= ERASURE_BATCH ||
+            settle.due >= ERASURE_BATCH ||
             consent.due >= ERASURE_BATCH ||
             external.due >= ERASURE_BATCH ||
             reconciled >= ACCOUNT_BATCH ||

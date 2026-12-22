@@ -25,10 +25,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "pg";
 import { withPlatformTx } from "@/platform/data";
-import {
-  missingErasureFunctions,
-  missingJsonBound,
-} from "@/platform/auth/erasure-schema";
+import { missingJsonBound } from "@/platform/auth/erasure-schema";
 import {
   connectTestDatabase,
   createTestTenant,
@@ -439,11 +436,9 @@ dbDescribe(
       expect(await stepsMissing()).toEqual([]);
     });
 
-    it("readiness names what is not as 076 makes it; the erasure's gate refuses only on 076 itself missing", async () => {
+    it("readiness names what is not as 076 makes it (the erasure's gate is retired: TASK-231, ADR-060)", async () => {
       await asAfter076();
-      const gate = () => withPlatformTx((tx) => missingErasureFunctions(tx));
       const probe = () => withPlatformTx((tx) => missingJsonBound(tx));
-      expect(await gate()).toEqual([]);
       expect(await probe()).toEqual([]);
       // (TA-b-7) A BEFORE trigger that fires after the guard could change a step after it was measured.
       await owner.query(
@@ -459,7 +454,6 @@ dbDescribe(
         expect(await probe()).toContain(
           "public.agent_trajectory_steps: trigger zya_after_guard fires after zy_agent_trajectory_steps_guard"
         );
-        expect(await gate()).toEqual([]);
       } finally {
         await owner.query("drop trigger zya_after_guard on agent_trajectory_steps");
       }
@@ -489,7 +483,7 @@ dbDescribe(
         await owner.query(def);
       }
       expect(await stepsMissing()).toEqual([]);
-      // 076 not recorded: the gate refuses (line 1), in a transaction rolled back.
+      // 076 not recorded: readiness line 1 names it, in a transaction rolled back.
       await owner.query("begin");
       try {
         await owner.query(

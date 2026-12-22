@@ -59,7 +59,6 @@ import {
 import { storableModerationResult } from "@/platform/moderation/store";
 import { createJsonBoundProbe } from "@/platform/auth/erasure-schema";
 import { buildReadinessProbes } from "@/platform/providers/readiness-probes";
-import { ERASURE_REFUSED_FAILURE } from "@/platform/jobs/duties";
 import type { AgentIdentity, Step } from "@/platform/kernel";
 
 const actor: AgentIdentity = { actorType: "agent", actorId: "agent:w1", agentRole: "a" };
@@ -638,16 +637,5 @@ describe("code review A-9: the json-bound probe without a database", () => {
       detail: "no database: nothing is stored",
     });
     expect(await createJsonBoundProbe().check()).toMatchObject({ status: "healthy" });
-  });
-});
-
-describe("code review B-14: a retention run whose erasures were refused fails, in operators' words", () => {
-  it("the failure's text says no account was tried, and where to look", () => {
-    expect(ERASURE_REFUSED_FAILURE).toContain("no account was tried");
-    expect(ERASURE_REFUSED_FAILURE).toContain("json-bound");
-    expect(ERASURE_REFUSED_FAILURE).toContain(
-      'docs/runbooks/jobs.md, "Erasures refused"'
-    );
-    expect(ERASURE_REFUSED_FAILURE.length).toBeLessThan(1000);
   });
 });

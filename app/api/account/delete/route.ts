@@ -31,9 +31,11 @@
  *                     a failed sign-in (`purpose: account_delete`). Then the account is erased at
  *                     once: recorded first, the profile anonymised and the account closed (it can
  *                     no longer sign in or be re-created from the same identity; a banned address
- *                     keeps its ban, A-11), every app module's soft delete run, and the erasure
- *                     scheduled — after the retention period the retention job purges every
- *                     platform table that holds the user's data (platform/auth/user-data.ts). The
+ *                     keeps its ban, A-11), every app module's soft delete run, and — in the same
+ *                     call (eraseAccount, TASK-231: one stage, no retention period) — every
+ *                     platform table that holds the user's data purged (platform/auth/user-data.ts)
+ *                     and its mentions in other tenants erased; a step that cannot finish now is
+ *                     resumed by the job at its next tick. The
  *                     sign-in identity is deleted by the erasure itself, with the provider's
  *                     administrative credentials (TASK-193), and the session cookies cleared. Every
  *                     session that did not sign in through a provider takes this path — one moved
@@ -61,7 +63,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireActor, requirePermission } from "@/platform/auth/middleware";
 import { storeOwnAccount } from "@/platform/auth/own-account";
-import { softDeleteUser } from "@/platform/auth/gdpr-deletion";
+import { eraseAccount, type SoftDeleteResult } from "@/platform/auth/gdpr-deletion";
 import { confirmStepUp } from "@/platform/auth/mfa-routes";
 import { storedEmail } from "@/platform/auth/user-provisioning";
 import { recordDeletionRequest } from "@/platform/auth/deletion-request";
@@ -193,7 +195,7 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
   // The two-approver floor (platform/admin/erasure-approvers.ts): read here, before any proof is
   // asked — a password session is told at once; a single sign-on request is recorded all the same
   // and waits for a hand-over (review R3-B L-3). The decision itself is the erasure's, under the
-  // floor's lock, where the account is closed (softDeleteUser).
+  // floor's lock, where the account is closed (eraseAccount).
   let floor: ReturnType<typeof floorParams> | null = null;
   if (hasDatabase()) {
     try {
@@ -238,7 +240,13 @@ export const POST = tenantRoute(async function POST(request: NextRequest) {
   });
   if (!steppedUp.ok) return steppedUp.response;
 
-  const erased = await softDeleteUser(actor.id, actor.id);
+  // One call: closed, purged and its mentions erased (TASK-231); what it cannot finish now, the job
+  // resumes. The answer is the close's: the account is gone for the person once it is closed.
+  const erasure = await eraseAccount(actor.id, actor.id);
+  const erased: SoftDeleteResult = erasure.closed ?? {
+    success: erasure.recorded,
+    errors: [],
+  };
   // Refused at the floor in the erasure itself (another approver went first): an expected answer,
   // not an error — nothing was erased or recorded (review R3-A Nit-2).
   if (erased.floor) {

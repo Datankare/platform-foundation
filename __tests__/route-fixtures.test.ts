@@ -198,10 +198,17 @@ jest.mock("@/platform/auth/gdpr-deletion", () => {
   const actual = jest.requireActual("@/platform/auth/gdpr-deletion");
   return {
     ...actual,
-    softDeleteUser: (...a: unknown[]) =>
+    // One erasure (TASK-231): the producer's close is what eraseAccount answers as closed.
+    eraseAccount: async (...a: unknown[]) =>
       mockAccountData.softDeleteUser
-        ? mockAccountData.softDeleteUser(...a)
-        : actual.softDeleteUser(...a),
+        ? {
+            closed: await mockAccountData.softDeleteUser(...a),
+            recorded: true,
+            purged: true,
+            mentionsErased: true,
+            pending: [],
+          }
+        : actual.eraseAccount(...a),
   };
 });
 
@@ -643,6 +650,10 @@ const OPEN_ERASURES = {
       userId: "0f0fc9b2-0000-4000-8000-000000000001",
       requestedBy: { kind: "account", email: "requester@example.test" },
       softDeletedAt: "2026-01-01T00:00:00.000Z",
+      requestedAt: "2026-01-01T00:00:00.000Z",
+      step: "external",
+      overdue: true,
+      escalated: true,
       purgeAfter: "2026-01-01T00:00:00.000Z",
       purgedAt: null,
       purgeAttempts: 0,

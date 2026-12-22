@@ -33,12 +33,13 @@ import {
   eraseUserData,
 } from "@/platform/auth/user-data";
 import {
-  ADDRESS_REPLACEMENTS,
+  eraseAccount,
   hardPurgeUser,
   softDeleteUser,
 } from "@/platform/auth/gdpr-deletion";
 import { exportUserData, registerExportModule } from "@/platform/auth/data-export";
 import { exportUserTables } from "@/platform/auth/user-data";
+import { JSON_ACCOUNT_ID_KEYS } from "@/platform/auth/json-id-fields";
 import { createPlatformPurgePipeline } from "@/platform/gdpr";
 import { getDeletionModules } from "@/platform/auth/gdpr-deletion";
 import {
@@ -89,20 +90,132 @@ async function sql(t: TestTenant, text: string, values: unknown[] = []): Promise
   return t.run(() => withTenantTx(async (tx) => (await tx.query(text, values)).rows));
 }
 
+/** As the owner, across the deployment: the attribution entries' tables (ADR-060 E3). */
+async function ownerSql(text: string, values: unknown[] = []): Promise<Row[]> {
+  return withOwnerTx("erasure", async (tx) => (await tx.query(text, values)).rows);
+}
+
+/**
+ * The columns the register erases only across the deployment, on the owner's connection: claimed by
+ * deployment entries alone (a column a tenant entry claims too is planted in the tenant, where that
+ * entry runs).
+ */
+const DEPLOYMENT_COLUMNS = new Set(
+  USER_DATA_TABLES.filter((e) => e.deployment)
+    .flatMap((e) => e.columns)
+    .filter((c) => !USER_DATA_TABLES.some((e) => !e.deployment && e.columns.includes(c)))
+);
+/** A statement about `column` (`table.column`), as the register runs it. */
+async function on(t: TestTenant, column: string, text: string, values: unknown[] = []) {
+  return DEPLOYMENT_COLUMNS.has(column) ? ownerSql(text, values) : sql(t, text, values);
+}
+
 /** Rows naming `user`, per register entry. */
 async function remaining(t: TestTenant, user: string): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const entry of USER_DATA_TABLES) {
-    const [r] = await sql(t, entry.count, [user]);
+    const [r] = entry.deployment
+      ? await ownerSql(entry.count, [user])
+      : await sql(t, entry.count, [user]);
     out[entry.name] = r.n as number;
   }
   return out;
+}
+
+/**
+ * A platform note naming $1 as JSON_ACCOUNT_ID_KEYS name it (review M-1):
+ * `{"key": …, "params": {"approvedBy": $1, "by": $1, …}}`.
+ */
+const NOTE_NAMING = `jsonb_build_object('key', 'screens.records.config_withdrawn', 'params', jsonb_build_object(${Object.keys(
+  JSON_ACCOUNT_ID_KEYS
+)
+  .map((k) => `'${k}', $1::text`)
+  .join(", ")}))`;
+
+/** Attribution rows naming `who` in `t` (ADR-060 E3): the register's deployment entries' tables. */
+async function seedAttribution(
+  t: TestTenant,
+  who: string,
+  overrideKey = "jobs.gdpr.retention-purge.enabled"
+): Promise<void> {
+  // Attribution kept for others (ADR-060 E3): rows the register's deployment entries rewrite.
+  const eg = randomUUID();
+  catalog.push(eg);
+  const attribution: [string, unknown[]][] = [
+    [
+      `insert into config_pending_approvals (tenant_id, config_key, proposed_value, change_comment, requested_by, scope, change_shown, review_shown)
+       values ($2::uuid, 'jobs.gdpr.retention-purge.enabled', 'true', 'seed', $1::uuid, 'tenant', ${NOTE_NAMING}, ${NOTE_NAMING})`,
+      [who, t.id],
+    ],
+    [
+      `insert into platform_config_history (tenant_id, config_key, new_value, change_comment, changed_by, scope, change_shown)
+       values ($2::uuid, 'jobs.gdpr.retention-purge.enabled', 'true', 'seed', $1::uuid, 'tenant', ${NOTE_NAMING})`,
+      [who, t.id],
+    ],
+    // Review M-1: an id held inside JSON, on every column JSON_ID_ERASURE claims. A test role's
+    // name (`t…_…`), so a suite reading the seeded roles leaves it out; removed after the run.
+    [
+      `insert into roles (name, display_name, description, description_note)
+       values ($2, 'Seed role', 'seed', ${NOTE_NAMING})`,
+      [who, seededRole()],
+    ],
+    [
+      `insert into effect_ledger (tenant_id, operation_id, effect_key, effect_type, idempotency_key, request, receipt)
+       values ($2::uuid, 'op-' || $3::text, 'k', 'externalCall', 'i-' || $3::text, ${NOTE_NAMING}, ${NOTE_NAMING})`,
+      [who, t.id, randomUUID()],
+    ],
+    [
+      `insert into jobs (tenant_id, kind, payload, idempotency_key, status)
+       values ($2::uuid, 'seed.kind', ${NOTE_NAMING}, 'i-' || $3::text, 'succeeded')`,
+      [who, t.id, randomUUID()],
+    ],
+    [
+      `insert into content_safety_audit (tenant_id, input_hash, trajectory_id, agent_id, request_id, user_id, classifier_output, context_factors_shown, reasoning_shown)
+       values ($2::uuid, 'h', 't', 'guardian', 'r', 'someone-else', ${NOTE_NAMING}, jsonb_build_array(${NOTE_NAMING}), jsonb_build_array(${NOTE_NAMING}))`,
+      [who, t.id],
+    ],
+    [
+      `insert into document_embeddings (tenant_id, chunk_id, document_id, content, scope_key, metadata)
+       values ($2::uuid, 'c-' || $3::text, 'd-' || $3::text, 'text', 'kb::shared', ${NOTE_NAMING})`,
+      [who, t.id, randomUUID()],
+    ],
+    [
+      `insert into entitlement_groups (id, code, display_name, created_by)
+       values ($2::uuid, 'eg-' || $2::text, 'Seed group', $1::uuid)`,
+      [who, eg],
+    ],
+    [
+      `insert into agent_approval_policy (tenant_id, id, version, decided_by, rules)
+       values ($2::uuid, gen_random_uuid(),
+               (select coalesce(max(version), 0) + 1 from agent_approval_policy where tenant_id = $2::uuid),
+               $1::text, ${NOTE_NAMING})`,
+      [who, t.id],
+    ],
+    [
+      `insert into tenant_lifecycle_requests (tenant_id, action, reason, requested_by, status, decided_at)
+       values ($2::uuid, 'delete', 'seed reason', $1::text, 'rejected', now())`,
+      [who, t.id],
+    ],
+    [
+      `insert into tenant_config_overrides (tenant_id, key, value, updated_by)
+       values ($2::uuid, $3, 'true', $1::uuid)`,
+      [who, t.id, overrideKey],
+    ],
+  ];
+  for (const [text, values] of attribution) await ownerSql(text, values);
 }
 
 /** One row of the user's in every register table the tests may write. */
 async function seed(t: TestTenant, user: string, other: string): Promise<void> {
   const g = randomUUID();
   const statements: [string, unknown[]][] = [
+    // Review M-1: the user's id inside another account's JSON — its ban's note, its group's
+    // details.
+    [`update users set ban_note = ${NOTE_NAMING} where id = $2::uuid`, [user, other]],
+    [
+      `insert into groups (id, name, owner_id, metadata) values ($3::uuid, 'Other''s group', $2::uuid, ${NOTE_NAMING})`,
+      [user, other, randomUUID()],
+    ],
     [
       `insert into review_queue (source, moderation_result, target_user_id, request_id)
        values ('escalation', '{}'::jsonb, $1::uuid, 'r1')`,
@@ -111,8 +224,8 @@ async function seed(t: TestTenant, user: string, other: string): Promise<void> {
     // The user reviewed another account's case.
     [
       `insert into review_queue (source, moderation_result, target_user_id, request_id,
-                                 status, claimed_by, resolved_by, decision)
-       values ('escalation', '{}'::jsonb, $2::uuid, 'r2', 'resolved', $1, $1, 'uphold')`,
+                                 status, claimed_by, resolved_by, decision, notes_shown)
+       values ('escalation', '{}'::jsonb, $2::uuid, 'r2', 'resolved', $1, $1, 'uphold', ${NOTE_NAMING})`,
       [user, other],
     ],
     [
@@ -388,6 +501,14 @@ async function seed(t: TestTenant, user: string, other: string): Promise<void> {
     "insert into user_entitlements (user_id, entitlement_group_id, granted_by, revoked_by) values ($1::uuid, $2::uuid, $3::uuid, $3::uuid)",
     [other, group, user]
   );
+  await seedAttribution(t, user, "jobs.jobs.prune.enabled");
+  // The deployment's own rows (no tenant): one each names the user, as an operator's change would.
+  for (const text of [
+    "update platform_config set updated_by = $1::uuid where key = (select min(key) from platform_config)",
+    "update role_permissions set granted_by = $1::uuid where ctid = (select min(ctid) from role_permissions)",
+    "update tenants set status_changed_by = $1::text where id = $2::uuid",
+  ])
+    await ownerSql(text, text.includes("$2") ? [user, t.id] : [user]);
 }
 
 /**
@@ -396,6 +517,11 @@ async function seed(t: TestTenant, user: string, other: string): Promise<void> {
  */
 async function seedOther(t: TestTenant, other: string): Promise<void> {
   const statements: [string, unknown[]][] = [
+    [
+      `insert into review_queue (source, moderation_result, target_user_id, request_id)
+       values ('escalation', '{}'::jsonb, $1::uuid, 'r-other')`,
+      [other],
+    ],
     [
       `insert into user_strikes (user_id, category, trajectory_id, agent_id, reason)
        values ($1::uuid, 'harassment', 't', 'sentinel', 'x')`,
@@ -459,6 +585,7 @@ async function seedOther(t: TestTenant, other: string): Promise<void> {
     ],
   ];
   for (const [text, values] of statements) await sql(t, text, values);
+  await seedAttribution(t, other);
   const [g] = await sql(t, "select id from groups where owner_id = $1::uuid", [other]);
   await sql(
     t,
@@ -474,6 +601,13 @@ async function seedOther(t: TestTenant, other: string): Promise<void> {
 
 /** Entitlement groups the tests made (the catalog is not a tenant's: removed by hand). */
 const catalog: string[] = [];
+/** Roles the tests made (the catalog's too: removed by hand). */
+const seededRoles: string[] = [];
+function seededRole(): string {
+  const name = `tm1_${randomUUID()}`;
+  seededRoles.push(name);
+  return name;
+}
 
 /** Register entries the tests cannot seed (none, since review 8 M3). */
 const UNSEEDED = new Set<string>();
@@ -489,6 +623,10 @@ if (DB_ENABLED) {
     if (catalog.length > 0)
       await withOwnerTx("tenant-lifecycle", (tx) =>
         tx.query("delete from entitlement_groups where id = any($1::uuid[])", [catalog])
+      );
+    if (seededRoles.length > 0)
+      await withOwnerTx("tenant-lifecycle", (tx) =>
+        tx.query("delete from roles where name = any($1::text[])", [seededRoles])
       );
     await disconnectTestDatabase();
   });
@@ -674,12 +812,22 @@ dbDescribe(`${SUITE} columns`, () => {
   });
 });
 
-/** What writes the user's id into a column of `type`, as $1. */
-function idAs(type: string): string {
+/** JSON columns whose check requires an array of platform notes. */
+const NOTE_ARRAYS = new Set([
+  "content_safety_audit.context_factors_shown",
+  "content_safety_audit.reasoning_shown",
+]);
+
+/**
+ * What writes the user's id into a column of `type`, as $1: inside JSON, under every key
+ * JSON_ACCOUNT_ID_KEYS names (review M-1).
+ */
+function idAs(type: string, column = ""): string {
   if (type === "uuid") return "$1::uuid";
   if (type === "uuid[]") return "array[$1::uuid]";
   if (type.endsWith("[]")) return "array[$1::text]";
-  if (type === "jsonb") return "jsonb_build_object('mention', $1::text)";
+  if (type === "jsonb")
+    return NOTE_ARRAYS.has(column) ? `jsonb_build_array(${NOTE_NAMING})` : NOTE_NAMING;
   if (type === "json") return "json_build_object('mention', $1::text)";
   return "$1::text";
 }
@@ -703,17 +851,19 @@ dbDescribe(`${SUITE} hostile scan`, () => {
       const [table, name] = column.split(".");
       const type = types.get(column);
       expect([column, type]).not.toEqual([column, undefined]);
-      const [row] = await sql(
+      const [row] = await on(
         t,
+        column,
         `select ctid::text as k from ${table} where coalesce(${name}::text, '') !~* $1::text limit 1`,
         [user]
       );
       // Every claimed table has a row that is not the user's (seedOther).
       expect([column, row === undefined]).toEqual([column, false]);
       try {
-        await sql(
+        await on(
           t,
-          `update ${table} set ${name} = ${idAs(type!)} where ctid = $2::tid`,
+          column,
+          `update ${table} set ${name} = ${idAs(type!, column)} where ctid = $2::tid`,
           [user, row.k]
         );
       } catch (err) {
@@ -724,17 +874,20 @@ dbDescribe(`${SUITE} hostile scan`, () => {
     }
     expect(seeded).toEqual(claimed);
 
-    await expect(t.run(() => softDeleteUser(user, user))).resolves.toEqual({
-      success: true,
-      errors: [],
+    // One call (ADR-060 E1): the account, the register, and its mentions and attribution across the
+    // deployment (E2, E3).
+    expect(await t.run(() => eraseAccount(user, user))).toMatchObject({
+      recorded: true,
+      purged: true,
+      mentionsErased: true,
     });
-    expect(await t.run(() => hardPurgeUser(user))).toMatchObject({ success: true });
 
     const left: string[] = [];
     for (const column of claimed) {
       const [table, name] = column.split(".");
-      const [{ n }] = await sql(
+      const [{ n }] = await on(
         t,
+        column,
         `select count(*)::int as n from ${table} where coalesce(${name}::text, '') ~* $1::text`,
         [user]
       );
@@ -743,45 +896,81 @@ dbDescribe(`${SUITE} hostile scan`, () => {
     expect(left).toEqual([]);
   });
 
-  /** Where an address stands for the account (ADDRESS_REPLACEMENTS): whole values only. */
-  it("every column the address is replaced in holds it, as a whole value, nowhere after erasure", async () => {
-    await seed(t, user, other);
-    await seedOther(t, other);
-    const [{ email }] = await sql(t, "select email from users where id = $1::uuid", [
-      user,
-    ]);
-    const address = String(email);
-    const columns = ADDRESS_REPLACEMENTS.flatMap((text) => {
-      // A plain update, or the steps' locking form (TASK-230: `with … update <table> s set …`).
-      const table = /\bupdate (\w+)(?: \w+)? set/.exec(text)![1];
-      return [...text.matchAll(/(\w+) = jsonb_erase_address_text\(/g)].map(
-        (m) => `${table}.${m[1]}`
-      );
-    });
-    expect(columns.length).toBeGreaterThanOrEqual(7);
+  /**
+   * ADR-060 E3: every attribution column the register erases across the deployment, given the
+   * user's id in ANOTHER tenant's row, holds it nowhere after the one call made in this tenant —
+   * and a uuid column becomes null, a text column 'erased' (never a deleted record).
+   */
+  it("attribution in another tenant is erased by the same call: uuid null, text 'erased' (E2, E3)", async () => {
+    const b = await createTestTenant();
+    const columns = USER_DATA_TABLES.filter((e) => e.deployment).flatMap(
+      (e) => e.columns
+    );
+    expect(columns.length).toBeGreaterThanOrEqual(11);
+    const bOther = await b.user("b-other");
+    await sql(b, "insert into user_ai_context (user_id) values ($1)", [bOther]);
+    await seedOther(b, bOther);
+    const types = new Map(
+      (await sql(t, CANDIDATE_COLUMNS)).map((r) => [r.name as string, r.type as string])
+    );
+    const before: Record<string, number> = {};
     for (const column of columns) {
       const [table, name] = column.split(".");
-      const [row] = await sql(t, `select ctid::text as k from ${table} limit 1`);
+      const scoped = [
+        "tenants",
+        "platform_config",
+        "role_permissions",
+        "entitlement_groups",
+        "roles",
+      ].includes(table)
+        ? "true"
+        : "tenant_id = $1::uuid";
+      const scopeValues = scoped === "true" ? [] : [b.id];
+      const [row] = await ownerSql(
+        `select ctid::text as k from ${table} where ${scoped} and ${name} is not null limit 1`,
+        scopeValues
+      ).then(async (r) =>
+        r.length
+          ? r
+          : ownerSql(
+              `select ctid::text as k from ${table} where ${scoped} limit 1`,
+              scopeValues
+            )
+      );
       expect([column, row === undefined]).toEqual([column, false]);
-      await sql(
-        t,
-        `update ${table} set ${name} = jsonb_build_object('who', upper($1::text), 'near', 'jo' || $1::text) where ctid = $2::tid`,
-        [address, row.k]
+      await ownerSql(
+        `update ${table} set ${name} = ${idAs(types.get(column)!, column)} where ctid = $2::tid`,
+        [user, row.k]
       );
+      const [{ n }] = await ownerSql(`select count(*)::int as n from ${table}`);
+      before[table] = n as number;
     }
-    await t.run(() => softDeleteUser(user, user));
-    await t.run(() => hardPurgeUser(user));
+    expect(await t.run(() => eraseAccount(user, user))).toMatchObject({
+      mentionsErased: true,
+    });
     for (const column of columns) {
       const [table, name] = column.split(".");
-      const [{ whole }] = await sql(
-        t,
-        `select count(*)::int as whole from ${table}
-          where strpos(lower(coalesce(${name}::text, '')), lower(to_jsonb($1::text)::text)) > 0`,
-        [address]
+      const [{ n }] = await ownerSql(
+        `select count(*)::int as n from ${table} where coalesce(${name}::text, '') ~* $1::text`,
+        [user]
       );
-      // The whole address (in another case) is gone. That a near miss is left as it was is
-      // proved where it can stand alone (erasure-address.db).
-      expect([column, whole]).toEqual([column, 0]);
+      expect([column, n]).toEqual([column, 0]);
+      // The record stands (anonymised, never deleted); a text column now reads 'erased'.
+      const [{ total }] = await ownerSql(`select count(*)::int as total from ${table}`);
+      // (users: the erased account's own row is deleted — profile.)
+      expect([table, total]).toEqual([
+        table,
+        before[table] - (table === "users" ? 1 : 0),
+      ]);
+      if (types.get(column) !== "uuid") {
+        // A text column reads 'erased'; a JSON one holds 'erased' where the id was (review M-1).
+        const [{ e }] = await ownerSql(
+          types.get(column)?.startsWith("json")
+            ? `select count(*)::int as e from ${table} where ${name}::text like '%"erased"%'`
+            : `select count(*)::int as e from ${table} where ${name}::text = 'erased'`
+        );
+        expect([column, (e as number) > 0]).toEqual([column, true]);
+      }
     }
   });
 });
@@ -803,9 +992,14 @@ dbDescribe(`${SUITE} erasure`, () => {
     await expect(t.run(() => softDeleteUser(user, user))).resolves.toEqual({
       success: true,
       errors: [],
+      recorded: true,
     });
     const purged = await t.run(() => hardPurgeUser(user));
     expect(purged).toMatchObject({ success: true, errors: [] });
+    // The rest of the one call (TASK-231): the attribution across the deployment, resumed.
+    expect(await t.run(() => eraseAccount(user, user))).toMatchObject({
+      mentionsErased: true,
+    });
 
     // Round 9, I-2: by text — the free text written about the user is gone from every run's
     // steps and every hold (a step's input reason, a decision's note, an erasure's free reason),

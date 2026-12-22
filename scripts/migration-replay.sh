@@ -2454,7 +2454,10 @@ CREATE TABLE replay_076.before AS
 SQL
   for f in $late; do apply_twice "$f"; done
   step "076: the steps written before it are rows — same steps, order and text; counters; column gone"
-  [ "$("${PSQL[@]}" -At -c "SELECT count(*) FROM replay_076.before b FULL JOIN public.agent_trajectory_steps s ON s.trajectory_id = b.id AND s.seq = b.seq WHERE s.step::text IS DISTINCT FROM b.step::text")" = "0" ] \
+  # 078 (TASK-231) then converted the free text once: the address in the steps is '[address]'.
+  expect="b.step"
+  case "$late" in *078_*) expect="public.stored_free_json(b.step)" ;; esac
+  [ "$("${PSQL[@]}" -At -c "SELECT count(*) FROM replay_076.before b FULL JOIN public.agent_trajectory_steps s ON s.trajectory_id = b.id AND s.seq = b.seq WHERE s.step::text IS DISTINCT FROM ($expect)::text")" = "0" ] \
     || { echo "✗ 076 did not convert the steps exactly"; exit 1; }
   [ "$("${PSQL[@]}" -At -c "SELECT string_agg(step_count || ':' || (steps_bytes = (SELECT coalesce(sum(octet_length(s.step::text)), 0) FROM public.agent_trajectory_steps s WHERE s.tenant_id = t.tenant_id AND s.trajectory_id = t.id))::text, ',' ORDER BY segment) FROM public.agent_trajectories t WHERE tenant_id = '00000000-0000-4000-8000-000000000076'")" = "2:true,1:true" ] \
     || { echo "✗ 076's counters are not the rows'"; exit 1; }

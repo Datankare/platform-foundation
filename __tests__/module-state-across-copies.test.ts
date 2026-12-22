@@ -61,7 +61,6 @@ const FILES = {
   valkey: "@/platform/cache/valkey-connector",
   policy: "@/platform/agents/approval-policy-store",
   floor: "@/platform/admin/eligible-approvers",
-  schema: "@/platform/auth/erasure-schema",
 } as const;
 type Copy = Record<keyof typeof FILES, Mod>;
 
@@ -368,11 +367,5 @@ describe("the process's state, whichever copy writes it (TASK-240 R2)", () => {
     expect(mockAlert).toHaveBeenCalledTimes(2);
   });
 
-  it("a refused erasure is alerted once per window per process, whichever copy refuses", () => {
-    call(A.schema, "resetErasureSchemaAlert");
-    call(A.schema, "alertErasureSchemaMissing", "an erasure", ["users.x"]);
-    call(B.schema, "alertErasureSchemaMissing", "an erasure", ["users.x"]);
-    // BECAUSE: with a time per copy, copy B alerted a second time inside the window.
-    expect(mockAlert).toHaveBeenCalledTimes(1);
-  });
+  // (TASK-231: 074's erasure gate, and the refusal alert it kept once per process, are retired.)
 });

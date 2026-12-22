@@ -261,7 +261,9 @@ function scanSql(): Site[] {
     if (!/\.tsx?$/.test(file)) continue;
     const text = read(file);
     for (const m of text.matchAll(
-      /'admin_action'::audit_action,\s*jsonb_build_object\(/g
+      // Passed through the stored-text rule (078's stored_free_json, TASK-231) or not; a line
+      // comment before it is read past.
+      /'admin_action'::audit_action,\s*(?:--[^\n]*\n\s*)*(?:public\.stored_free_json\(\s*)?jsonb_build_object\(/g
     )) {
       // The arguments up to the matching parenthesis, split at depth 0.
       const args: string[] = [];
@@ -472,6 +474,12 @@ describe("the app's own audit details (platform/auth/app-audit-details.ts, TASK-
 });
 
 describe("the writer's rules (sanitizeAuditDetails)", () => {
+  it("[hostile] names a dropped key that is an address without the address, before its cut (review M-3, N-2)", () => {
+    const key = `${"k".repeat(90)} ann@example.org`;
+    const r = sanitizeAuditDetails("role_changed", { oldRole: "free", [key]: 1 });
+    expect(r.details.droppedKeys).toEqual([`${"k".repeat(90)} [address]`]);
+  });
+
   it("drops a key its action may not carry, and names it", () => {
     const r = sanitizeAuditDetails("role_changed", {
       oldRole: "free",
@@ -520,7 +528,10 @@ describe("the writer's rules (sanitizeAuditDetails)", () => {
     expect(r.details.reason).toBe('User "[address]" not found');
   });
 
-  it("keeps a setting's value as it was set — a sender address, a connection string (round 1, item 9)", () => {
+  // TASK-231 (ADR-060 E4): a setting's value is no longer kept as it was — the stored-text rule
+  // covers the value kind too, so an address an administrator typed into one is not stored in the
+  // audit record (the setting itself keeps it: it is configuration, not this record).
+  it("replaces an address in a setting's value as in any other kind — a sender address, a connection string (TASK-231, was round 1 item 9)", () => {
     const value = {
       from: "noreply@example.com",
       url: "postgres://svc@db.example.com:5432/app",
@@ -533,8 +544,12 @@ describe("the writer's rules (sanitizeAuditDetails)", () => {
       newValue: value,
       changeComment: "asked by jane@example.com",
     });
-    expect(r.details.newValue).toEqual(value);
-    expect(r.details.previousValue).toBe("old@example.com");
+    expect(r.details.newValue).toEqual({
+      from: "[address]",
+      url: "postgres:[address]:5432/app",
+      list: ["a", "[address]"],
+    });
+    expect(r.details.previousValue).toBe("[address]");
     expect(r.details.changeComment).toBe("asked by [address]");
   });
 

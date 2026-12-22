@@ -12,6 +12,7 @@
  * checks them again, so a concurrent change cannot slip between the check and the write.
  */
 
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 import { endSubjectSessions } from "@/platform/auth/session-revocation";
 import { shown } from "@/platform/errors/shown-text";
 import { withTenantTx, type Tx } from "@/platform/data";
@@ -319,7 +320,13 @@ export async function handleCreateRole(
              values ($1, $2, $3, false, $4::int)
              returning id`,
             // After the seeded roles, with the rest by name (TASK-192; the column's default too).
-            [name ?? null, display_name ?? null, description || "", NEW_ROLE_SORT_ORDER]
+            // What an administrator typed: no address is stored in it (TASK-231, E4).
+            [
+              name ?? null,
+              storedFreeText(display_name ?? null),
+              storedFreeText(description || ""),
+              NEW_ROLE_SORT_ORDER,
+            ]
           );
           let held: string[] = [];
           if (granted.length > 0) {
@@ -454,11 +461,13 @@ export async function handleDuplicateRole(
              returning id`,
             [
               new_name ?? null,
-              new_display_name ?? null,
+              storedFreeText(new_display_name ?? null),
               JSON.stringify(
-                shown("screens.admin_console.roles.duplicated_from", {
-                  source: String(source_role),
-                })
+                storedFreeJson(
+                  shown("screens.admin_console.roles.duplicated_from", {
+                    source: String(source_role),
+                  })
+                )
               ),
               source.id,
               NEW_ROLE_SORT_ORDER,

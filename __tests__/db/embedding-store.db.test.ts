@@ -84,6 +84,24 @@ dbDescribe("PostgresEmbeddingStore", () => {
       store = padded(Promise.resolve(tenant));
     });
 
+    it("[plant:document_embeddings.content] [plant:document_embeddings.metadata] stores no address in a chunk's text or its metadata (ADR-060 E4, review M-3)", async () => {
+      const addr = "Doc.Person@Example.ORG";
+      await store.upsert(A, "addr", [1, 0, 0], {
+        ...chunk("addr", "d-addr", { author: `by ${addr}` }),
+        content: `write to ${addr}`,
+      });
+      const { rows } = await tenant.run(() =>
+        withTenantTx((tx) =>
+          tx.query<{ content: string; metadata: unknown }>(
+            "select content, metadata from document_embeddings where chunk_id = 'addr'"
+          )
+        )
+      );
+      expect(rows[0].content).toBe("write to [address]");
+      expect(JSON.stringify(rows[0].metadata)).toContain("by [address]");
+      expect(JSON.stringify(rows)).not.toMatch(/example\.org/i);
+    });
+
     it("supports the shared level", () => {
       expect(store.supportedLevels()).toEqual(["shared"]);
     });

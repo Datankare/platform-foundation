@@ -2,13 +2,15 @@
  * platform/gdpr/erasure-status.ts — the erasures still open, for the operators' Erasures view
  * (TASK-202, S3-E19)
  *
- * An erasure whose identity was never proven present in a pool can be closed only by two
- * operators' attestation (erasure-attestation.ts), and no screen showed which erasures were open:
- * an operator learned of one from an alert and then called the route by hand. This reads, across
- * tenants (operators only: the route is app/api/operator/erasures), every erasure not yet closed —
- * its data purge not done, or a store outside the database (the sign-in identity) not erased —
- * with each store's step: done or not, attempts, whether its pool could not be verified
- * (`poolUnverified`), an open attestation request and who asked, an attestation that closed it.
+ * An erasure whose identity was never proven present in a pool can be closed only by two operators'
+ * attestation (erasure-attestation.ts), and no screen showed which erasures were open: an operator
+ * learned of one from an alert and then called the route by hand. This reads, across tenants
+ * (operators only: the route is app/api/operator/erasures), every erasure not yet closed — its data
+ * purge not done, or a store outside the database (the sign-in identity) not erased, or its
+ * settling pass not run (TASK-231: `settled_at`) — with where it is held and whether it is past its
+ * deadline (24 hours, escalated at 72: ADR-060 E5), and each store's step: done or not, attempts,
+ * whether its pool could not be verified (`poolUnverified`), an open attestation request and who
+ * asked, an attestation that closed it.
  *
  * And whether a second operator exists to approve an attestation (the rules are
  * erasure-attestation.ts's and unchanged here): an approval needs an operator other than the one
@@ -31,6 +33,12 @@ import { OPERATOR_PERMISSION } from "@/platform/admin/config-scope";
 import type { RecordedExternalErasure } from "./external-erasure";
 import { ATTESTATION_REASONS } from "./erasure-attestation";
 import { sameId } from "@/platform/auth/same-id";
+import {
+  ERASURE_DEADLINE_HOURS,
+  ERASURE_ESCALATION_HOURS,
+  ERASURE_STEP_SQL,
+  type ErasureStepName,
+} from "@/platform/auth/gdpr-deletion";
 
 /** The most erasures one read lists, newest first. */
 export const ERASURE_LIST_LIMIT = 200;
@@ -79,6 +87,20 @@ export interface ErasureView {
   readonly userId: string;
   readonly requestedBy: ActorView;
   readonly softDeletedAt: string;
+  /**
+   * When the erasure was asked for: its deadline counts from here (TASK-231, ADR-060 E5). Null for
+   * one asked for before migration 078, which has no deadline (review N-6).
+   */
+  readonly requestedAt: string | null;
+  /**
+   * Where it is held: its close (review L-4), its purge, a store outside the database, its
+   * mentions, its settling pass.
+   */
+  readonly step: ErasureStepName;
+  /** Not complete ERASURE_DEADLINE_HOURS after it was asked for (gdpr.erasure_overdue). */
+  readonly overdue: boolean;
+  /** …ERASURE_ESCALATION_HOURS after (gdpr.erasure_overdue_escalated). */
+  readonly escalated: boolean;
   readonly purgeAfter: string;
   readonly purgedAt: string | null;
   readonly purgeAttempts: number;
@@ -108,6 +130,10 @@ interface ErasureRow extends Record<string, unknown> {
   user_id: string;
   requested_by: string;
   soft_deleted_at: Date;
+  requested_at: Date | null;
+  step: ErasureStepName;
+  overdue: boolean;
+  escalated: boolean;
   purge_after: Date;
   purged_at: Date | null;
   purge_attempts: number;
@@ -145,10 +171,13 @@ const OPERATORS_SQL = `
 const ERASURES_SQL = `
   select d.tenant_id::text as tenant_id, t.slug, t.name as tenant_name, d.user_id::text as user_id, d.requested_by,
          d.soft_deleted_at, d.purge_after, d.purged_at, d.purge_attempts, d.purge_retry_at,
-         (d.last_purge_error is not null) as failing, d.external_erasures
+         (d.last_purge_error is not null) as failing, d.external_erasures,
+         d.requested_at, ${ERASURE_STEP_SQL} as step,
+         coalesce(d.requested_at <= now() - make_interval(hours => ${ERASURE_DEADLINE_HOURS}), false) as overdue,
+         coalesce(d.requested_at <= now() - make_interval(hours => ${ERASURE_ESCALATION_HOURS}), false) as escalated
     from user_deletions d
     left join tenants t on t.id = d.tenant_id
-   where d.purged_at is null
+   where d.settled_at is null
       or exists (select 1 from jsonb_each(d.external_erasures) s(k, v)
                   where not (v ? 'doneAt'))
    order by d.soft_deleted_at desc, d.user_id
@@ -243,6 +272,10 @@ export async function listOpenErasures(viewer: string): Promise<ErasureOverview>
           userId: e.user_id,
           requestedBy: actor(e.requested_by),
           softDeletedAt: iso(e.soft_deleted_at) ?? "",
+          requestedAt: iso(e.requested_at),
+          step: e.step,
+          overdue: e.overdue === true,
+          escalated: e.escalated === true,
           purgeAfter: iso(e.purge_after) ?? "",
           purgedAt: iso(e.purged_at),
           purgeAttempts: e.purge_attempts ?? 0,

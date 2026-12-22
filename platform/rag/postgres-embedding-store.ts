@@ -31,6 +31,7 @@ import { logger } from "@/lib/logger";
 import { assertWithinDatabaseBound } from "@/platform/errors/json-limits";
 import { DataUnavailableError, withTenantTx } from "@/platform/data";
 import { TenantContextError } from "@/platform/tenancy/context";
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 
 const SUPPORTED: readonly IsolationLevel[] = ["shared"];
 
@@ -102,12 +103,14 @@ export class PostgresEmbeddingStore implements EmbeddingStore {
             scopeKey(scope),
             chunkId,
             chunk.documentId,
-            chunk.content,
+            // A document's text is stored with any address replaced (ADR-060 E4); the offsets still
+            // point into the original document.
+            storedFreeText(chunk.content),
             chunk.index,
             chunk.startOffset,
             chunk.endOffset,
             vectorLiteral(embedding),
-            JSON.stringify(chunk.metadata ?? {}),
+            JSON.stringify(storedFreeJson(chunk.metadata ?? {})),
           ]
         )
       );

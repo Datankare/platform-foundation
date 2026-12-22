@@ -19,17 +19,19 @@ jest.mock("@/platform/auth/account-status-guard", () => ({
   expireLapsedAccountStatuses: jest.fn(),
 }));
 jest.mock("@/platform/auth/gdpr-deletion", () => ({
-  purgeDueErasures: jest.fn(),
+  resumeErasures: jest.fn(),
   reconcileErasures: jest.fn(async () => 0),
+  settleErasures: jest.fn(async () => ({
+    due: 0,
+    settled: 0,
+    failed: 0,
+    stopped: false,
+  })),
+  checkErasureDeadlines: jest.fn(async () => ({ overdue: 0, escalated: 0, byStep: {} })),
   retryExternalErasures: jest.fn(async () => ({
     due: 0,
     done: 0,
     pending: 0,
-    stopped: false,
-  })),
-  eraseMentionsInOtherTenants: jest.fn(async () => ({
-    due: 0,
-    erased: 0,
     stopped: false,
   })),
 }));
@@ -66,11 +68,7 @@ jest.mock("@/platform/auth/platform-config", () => ({
 
 const mockExpireStrikes = jest.fn();
 
-import {
-  CORE_JOBS,
-  ERASURE_REFUSED_FAILURE,
-  resolveJobRetentionDays,
-} from "@/platform/jobs/duties";
+import { CORE_JOBS, resolveJobRetentionDays } from "@/platform/jobs/duties";
 import {
   InMemoryJobStore,
   JobFailure,
@@ -83,7 +81,11 @@ import {
   releaseExpiredClaims,
 } from "@/platform/moderation/review-service";
 import { expireLapsedAccountStatuses } from "@/platform/auth/account-status-guard";
-import { purgeDueErasures } from "@/platform/auth/gdpr-deletion";
+import {
+  checkErasureDeadlines,
+  resumeErasures,
+  settleErasures,
+} from "@/platform/auth/gdpr-deletion";
 import { applyTrajectoryRetention } from "@/platform/agents/trajectory-retention";
 import { applyRetention } from "@/platform/jobs/retention";
 import { expireStaleApprovals } from "@/platform/admin/config-approval";
@@ -200,7 +202,7 @@ describe("the core duties", () => {
       continueWith: { part: "next" },
     });
     expect((expireLapsedAccountStatuses as jest.Mock).mock.calls[0][2]).toBe(stop.signal);
-    (purgeDueErasures as jest.Mock).mockResolvedValue({
+    (resumeErasures as jest.Mock).mockResolvedValue({
       due: 3,
       purged: 1,
       failed: 0,
@@ -209,7 +211,7 @@ describe("the core duties", () => {
     expect(await duty("gdpr.retention-purge")(ctx)).toMatchObject({
       continueWith: { part: "next" },
     });
-    expect((purgeDueErasures as jest.Mock).mock.calls[0][2]).toBe(stop.signal);
+    expect((resumeErasures as jest.Mock).mock.calls[0][2]).toBe(stop.signal);
     (purgeDueTenants as jest.Mock).mockResolvedValue({ ok: true, value: [] });
     expect(await duty("tenancy.purge-due")(ctx)).toMatchObject({
       continueWith: { part: "next" },
@@ -271,10 +273,10 @@ describe("the core duties", () => {
 
   // TASK-193 (audit B-7): a failed erasure no longer fails the run. It threw before the run could
   // continue, so erasures that always fail held every later one back; now each failure is
-  // deferred with a growing interval and alerted once it keeps failing (purgeDueErasures), and
+  // deferred with a growing interval and alerted once it keeps failing (resumeErasures), and
   // the run reports it and goes on.
   it("the GDPR purge reports erasures that did not complete, and continues a full batch", async () => {
-    (purgeDueErasures as jest.Mock).mockResolvedValue({
+    (resumeErasures as jest.Mock).mockResolvedValue({
       due: 3,
       purged: 1,
       failed: 2,
@@ -284,7 +286,7 @@ describe("the core duties", () => {
       summary: { due: 3, purged: 1, failed: 2 },
     });
     void JobFailure;
-    (purgeDueErasures as jest.Mock).mockResolvedValue({
+    (resumeErasures as jest.Mock).mockResolvedValue({
       due: 100,
       purged: 100,
       failed: 0,
@@ -302,7 +304,7 @@ describe("the core duties", () => {
       "@/platform/auth/user-provisioning"
     ) as { upgradeLegacyErasureHashes: jest.Mock };
     upgradeLegacyErasureHashes.mockResolvedValueOnce(500);
-    (purgeDueErasures as jest.Mock).mockResolvedValue({ due: 0, purged: 0, failed: 0 });
+    (resumeErasures as jest.Mock).mockResolvedValue({ due: 0, purged: 0, failed: 0 });
     expect(await duty("gdpr.retention-purge")()).toMatchObject({
       summary: { due: 0, purged: 0, hashesUpgraded: 500 },
       continueWith: { part: "next" },
@@ -314,12 +316,15 @@ describe("the core duties", () => {
         purged: 0,
         failed: 0,
         stuck: undefined,
+        settled: 0,
+        settleFailed: 0,
+        overdue: 0,
+        escalated: 0,
         hashesUpgraded: 3,
         reconciled: 0,
         consentExpired: 0,
         externalDone: 0,
         externalPending: 0,
-        mentionsErased: 0,
       },
     });
   });
@@ -405,49 +410,76 @@ describe("the core duties", () => {
   });
 });
 
-describe("the retention duty when erasures are refused (TASK-229, code review B-14)", () => {
-  // TASK-229, code review B-14: a purge (or the pass over other tenants) REFUSED because the
-  // database's erasure functions are not migration 074's returned due 0, purged 0 — the summary
-  // of a run with nothing due. The run now fails, in operators' words, after its other parts ran.
-  it("[guard] the GDPR purge refused (the erasure functions are not 074's): the run fails saying so — never a summary that reads 'nothing due'", async () => {
-    const { reconcileErasures, eraseMentionsInOtherTenants } = jest.requireMock(
-      "@/platform/auth/gdpr-deletion"
-    ) as { reconcileErasures: jest.Mock; eraseMentionsInOtherTenants: jest.Mock };
-    reconcileErasures.mockClear();
-    (purgeDueErasures as jest.Mock).mockResolvedValue({
+describe("the erasure duty on every tick (TASK-231, ADR-060 E2, E5)", () => {
+  it("resumes, then settles, then checks the deadline — in that order, each once, with the run's signal", async () => {
+    const order: string[] = [];
+    (resumeErasures as jest.Mock).mockImplementation(async () => {
+      order.push("resume");
+      return { due: 0, purged: 0, failed: 0, stuck: 0, stopped: false };
+    });
+    (settleErasures as jest.Mock).mockImplementation(async () => {
+      order.push("settle");
+      return { due: 2, settled: 1, failed: 1, stopped: false };
+    });
+    (checkErasureDeadlines as jest.Mock).mockImplementation(async () => {
+      order.push("deadline");
+      return { overdue: 3, escalated: 1, byStep: { purge: 2, settle: 1 } };
+    });
+    const stop = new AbortController();
+    const r = await duty("gdpr.retention-purge")({ signal: stop.signal });
+    expect(order).toEqual(["resume", "settle", "deadline"]);
+    expect((settleErasures as jest.Mock).mock.calls.at(-1)?.[2]).toBe(stop.signal);
+    expect(r).toMatchObject({
+      summary: { settled: 1, settleFailed: 1, overdue: 3, escalated: 1 },
+    });
+  });
+
+  it("a full settling batch continues in a next part; a stopped one too", async () => {
+    (resumeErasures as jest.Mock).mockResolvedValue({
       due: 0,
       purged: 0,
       failed: 0,
-      stuck: 0,
       stopped: false,
-      refused: true,
     });
-    const refused = await duty("gdpr.retention-purge")().then(
-      () => null,
-      (e: unknown) => e
-    );
-    expect(refused).toBeInstanceOf(JobFailure);
-    expect((refused as Error).message).toBe(ERASURE_REFUSED_FAILURE);
-    // The parts that do not need the erasure functions ran first.
-    expect(reconcileErasures).toHaveBeenCalledTimes(1);
-    // The pass over other tenants refused alone fails the run too.
-    (purgeDueErasures as jest.Mock).mockResolvedValue({
+    (settleErasures as jest.Mock).mockResolvedValueOnce({
+      due: 100,
+      settled: 100,
+      failed: 0,
+      stopped: false,
+    });
+    expect(await duty("gdpr.retention-purge")()).toMatchObject({
+      continueWith: { part: "next" },
+    });
+    (settleErasures as jest.Mock).mockResolvedValueOnce({
+      due: 1,
+      settled: 0,
+      failed: 0,
+      stopped: true,
+    });
+    expect(await duty("gdpr.retention-purge")()).toMatchObject({
+      continueWith: { part: "next" },
+    });
+  });
+
+  it("[injected failure] a deadline check that cannot read fails the run after the erasures ran", async () => {
+    (resumeErasures as jest.Mock).mockClear();
+    (resumeErasures as jest.Mock).mockResolvedValue({
       due: 0,
       purged: 0,
       failed: 0,
-      stuck: 0,
       stopped: false,
     });
-    eraseMentionsInOtherTenants.mockResolvedValueOnce({
-      due: 0,
-      erased: 0,
-      stopped: false,
-      refused: true,
-    });
-    await expect(duty("gdpr.retention-purge")()).rejects.toBeInstanceOf(JobFailure);
-    // Neither refused: the run reports as before.
-    await expect(duty("gdpr.retention-purge")()).resolves.toMatchObject({
-      summary: { due: 0, purged: 0 },
+    (checkErasureDeadlines as jest.Mock).mockRejectedValueOnce(new Error("store down"));
+    await expect(duty("gdpr.retention-purge")()).rejects.toThrow("store down");
+    expect(resumeErasures).toHaveBeenCalledTimes(1);
+  });
+
+  it("the schedule runs every tick and may be slowed to an hour at most", () => {
+    const d = CORE_JOBS.find((j) => j.kind === "gdpr.retention-purge");
+    expect(d?.schedule).toMatchObject({
+      defaultIntervalMinutes: 5,
+      minIntervalMinutes: 5,
+      maxIntervalMinutes: 60,
     });
   });
 });

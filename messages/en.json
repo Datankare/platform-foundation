@@ -1195,7 +1195,12 @@
         "owner_default": "this organisation"
       },
       "erasures": {
-        "intro": "Accounts erased but not yet closed: their data purge, or a store outside the database such as the sign-in identity, is not done. An identity the system could not find in a pool it can prove was the account's stays open until two operators attest it was erased.",
+        "intro": "Accounts erased but not yet complete: their data purge, a store outside the database such as the sign-in identity, their mentions in other tenants or their last check is not done. Each is retried every few minutes; one not complete 24 hours after it was asked for is past its deadline. An identity the system could not find in a pool it can prove was the account's stays open until two operators attest it was erased.",
+        "requested_on": "Asked for {date}",
+        "requested_before_deadlines": "Asked for before erasures had a deadline: retried, never counted overdue.",
+        "held_at": "Held at: {step, select, close {closing the account} purge {its data purge} external {a store outside the database} mentions {its mentions in other tenants} settle {its last check} other {another step}}",
+        "overdue": "Past its deadline: not complete 24 hours after it was asked for.",
+        "escalated": "Past its deadline by more than 72 hours: act now.",
         "empty": "No erasure is open.",
         "tenant": "Tenant: {tenant}",
         "requested_by": "Requested by {person}",

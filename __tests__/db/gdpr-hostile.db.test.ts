@@ -308,6 +308,7 @@ dbDescribe("review 7 M4: erasure leaves no row naming the user", () => {
     await expect(t.run(() => softDeleteUser(user, user))).resolves.toEqual({
       success: true,
       errors: [],
+      recorded: true,
     });
     const purged = await t.run(() => hardPurgeUser(user));
     expect(purged).toMatchObject({ success: true, errors: [] });

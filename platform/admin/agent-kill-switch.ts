@@ -36,6 +36,7 @@ import { isOperator, resolveConfigTarget } from "@/platform/admin/config-scope";
 import { everyAgentSuspended, powerReduction } from "@/platform/admin/power-reduction";
 import { raiseAlert } from "@/platform/observability/alert";
 import { TRUSTED_AGENTS_KEY } from "@/platform/agents/governed-agent-config";
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 
 export { TRUSTED_AGENTS_KEY };
 
@@ -79,6 +80,8 @@ export async function suspendAllAgents(
     return { ok: true, suspended: [], republished };
   }
   const suspended = diff.changes.map((c) => c.replace(/^suspend /, ""));
+  // What the operator typed, with no address (ADR-060 E4), funnelled once before any cut (N-2).
+  const said = storedFreeText(reason);
   // Recorded before it takes effect (no record, no change), and its outcome after: a failed
   // compare-and-set is on file as failed, never read as done (review 12 L3).
   const result = await audited(
@@ -88,8 +91,8 @@ export async function suspendAllAgents(
       details: {
         type: "agents_emergency_suspended",
         key: TRUSTED_AGENTS_KEY,
-        agents: suspended.slice(0, 200),
-        reason: reason.slice(0, 500),
+        agents: storedFreeJson(suspended).slice(0, 200),
+        reason: said.slice(0, 500),
       },
     },
     () =>
@@ -97,7 +100,7 @@ export async function suspendAllAgents(
         TRUSTED_AGENTS_KEY,
         after,
         admin.userId,
-        emergencySuspended(reason.slice(0, 1000)),
+        emergencySuspended(said.slice(0, 1000)),
         "admin_ui",
         entry,
         target.target,
@@ -112,7 +115,7 @@ export async function suspendAllAgents(
   const withdrawal = await withdrawSupersededHolds(
     TRUSTED_AGENTS_KEY,
     admin.userId,
-    agentsSuspended(reason.slice(0, 500)),
+    agentsSuspended(said.slice(0, 500)),
     target.target.scope
   );
   raiseAlert({

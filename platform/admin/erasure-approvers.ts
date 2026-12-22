@@ -21,7 +21,7 @@
  *
  * ONE guard, keepApproverFloor(tx, change, write), used by every path that can remove an eligible
  * approver (the list, with file and line, is in TASK-232): an account's own deletion and an admin
- * erasure (softDeleteUser), a role change (assignUserRole), a role's permissions removed or a role
+ * erasure (eraseAccount), a role change (assignUserRole), a role's permissions removed or a role
  * deleted, an entitlement group turned off, an entitlement revoked, a suspension, restriction or
  * ban (moderation; a ban carried to a new address; an overturn that restores a restriction still
  * in force), an entitlement granted with an earlier or past expiry, a tenant suspended or

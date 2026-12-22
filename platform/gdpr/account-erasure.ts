@@ -3,11 +3,11 @@
  * platform table that holds its data (audit X-15)
  *
  * The admin purge route used to run a pipeline with no handler (it then answered 503, having
- * erased nothing). The platform now registers its own: the account is erased (softDeleteUser:
- * recorded, anonymised, a banned address kept as a hash — A-11) and at once purged
- * (hardPurgeUser: the app's modules, then the register of platform tables in one transaction,
- * platform/auth/user-data.ts). A dry run counts the rows the purge would erase. An app adds its
- * own handlers to the same pipeline.
+ * erased nothing). The platform now registers its own: the account is erased in one call
+ * (eraseAccount, TASK-231 — the same function every entry point calls: recorded, anonymised, a
+ * banned address kept as a hash — A-11 — purged through the register of platform tables in one
+ * transaction, platform/auth/user-data.ts, and its mentions in other tenants erased). A dry run
+ * counts the rows the purge would erase. An app adds its own handlers to the same pipeline.
  *
  * Each purge that runs is written to purge_log, in the request's tenant (it never was: no route
  * gave the pipeline a record writer). The purge itself is recorded in the audit log before it
@@ -18,7 +18,7 @@
 
 import { withTenantTx } from "@/platform/data";
 import { eraseUserData } from "@/platform/auth/user-data";
-import { hardPurgeUser, softDeleteUser } from "@/platform/auth/gdpr-deletion";
+import { countDeploymentAttribution, eraseAccount } from "@/platform/auth/gdpr-deletion";
 import { PurgePipeline } from "./hard-purge";
 import {
   PurgeStepRefused,
@@ -39,24 +39,26 @@ export class AccountErasureHandler implements PurgeHandler {
       const steps = await withTenantTx((tx) =>
         eraseUserData(tx, userId, { dryRun: true })
       );
-      return steps.reduce((sum, s) => sum + s.rows, 0);
-    }
-    const erased = await softDeleteUser(userId, this.requestedBy);
-    // Refused at the two-approver floor (TASK-232): nothing erased; its own numbers go up to the
-    // answer (review R4-A Nit-2), not a second reading.
-    if (erased.floor)
-      throw new PurgeStepRefused("approvals.approver_floor", erased.floor);
-    if (!erased.success) throw new Error(erased.errors.join("; "));
-    // Past the pipeline's time limit the purge is not started (N-27): the account stays erased
-    // (soft-deleted) and gdpr.retention-purge completes the purge on its schedule.
-    if (signal?.aborted) {
-      throw new Error(
-        "The time limit ran out after the erasure: its purge is left to the retention job"
+      // The deployment's attribution too (TASK-231, E3): the run erases it in the same call.
+      return (
+        steps.reduce((sum, s) => sum + s.rows, 0) +
+        (await countDeploymentAttribution(userId))
       );
     }
-    const purged = await hardPurgeUser(userId);
-    if (!purged.success) throw new Error(purged.errors.join("; "));
-    return (purged.steps ?? []).reduce((sum, s) => sum + s.rows, 0);
+    const erased = await eraseAccount(userId, this.requestedBy, { signal });
+    // Refused at the two-approver floor (TASK-232): nothing erased; its own numbers go up to the
+    // answer (review R4-A Nit-2), not a second reading.
+    if (erased.closed?.floor)
+      throw new PurgeStepRefused("approvals.approver_floor", erased.closed.floor);
+    if (!erased.recorded) throw new Error((erased.closed?.errors ?? []).join("; "));
+    // Not finished (a step failed, or past the pipeline's time limit, N-27): the account is closed
+    // and recorded, and the gdpr.retention-purge job resumes it at its next tick (TASK-231).
+    if (!erased.purged) {
+      throw new Error(
+        `The erasure is recorded; not finished yet (${erased.pending.join(", ")}): the job resumes it`
+      );
+    }
+    return (erased.steps ?? []).reduce((sum, s) => sum + s.rows, 0);
   }
 }
 

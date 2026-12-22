@@ -17,7 +17,9 @@
  *     a new key is registered with its kind before it ships;
  *   - each key has a kind (AUDIT_DETAIL_KINDS): an id, a code, a number, a flag, a time, a list,
  *     a value (a setting's or policy's), or text. No kind may hold a raw address: an
- *     address-shaped string anywhere is replaced by "[address]";
+ *     address-shaped string anywhere — a key too, a setting's value too — is replaced by
+ *     "[address]" (storedFreeText, platform/auth/stored-free-text.ts: the one rule of every
+ *     stored free text, TASK-231);
  *   - text (free text a person wrote) is bounded, and erased with the account it is about: the
  *     erasure removes every text key from every record that targets or mentions the account, in
  *     every tenant (platform/auth/user-data.ts auditText, CROSS_TENANT_ERASURE).
@@ -26,6 +28,7 @@
  */
 
 import type { AuditAction } from "@/platform/auth/audit-actions";
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 import {
   APP_AUDIT_DETAIL_KINDS,
   APP_AUDIT_DETAILS_SCHEMA,
@@ -446,41 +449,42 @@ export const AUDIT_TEXT_KEYS: readonly string[] = Object.entries(AUDIT_DETAIL_KI
   .filter(([, kind]) => kind === "text")
   .map(([key]) => key);
 
-/** An address-shaped string (anything@anything.tld), anywhere in a value. */
-const ADDRESS = /[^\s@"'<>(),;:[\]{}]+@[^\s@"'<>(),;:[\]{}]+\.[^\s@"'<>(),;:[\]{}]+/g;
-
-/** `text` with every address-shaped part replaced. */
+/**
+ * `text` with every address-shaped part replaced: the one rule of every stored free text,
+ * platform/auth/stored-free-text.ts (TASK-231, ADR-060 E4; it was this file's own until then).
+ */
 export function redactAddresses(text: string): string {
-  return text.replace(ADDRESS, "[address]");
+  return storedFreeText(text);
 }
 
 /** The most characters a text or code value keeps. */
 const MAX_TEXT = 1000;
 const MAX_CODE = 200;
 
-function scrub(value: unknown, max: number, redact = true): unknown {
-  const clean = (t: string) => (redact ? redactAddresses(t) : t);
-  if (typeof value === "string") return clean(value).slice(0, max);
-  if (Array.isArray(value)) return value.map((v) => scrub(v, max, redact));
+/** `value` through the stored-text rule (storedFreeJson: keys too, none merged), each text cut. */
+function scrub(value: unknown, max: number): unknown {
+  return cut(storedFreeJson(value), max);
+}
+
+function cut(value: unknown, max: number): unknown {
+  if (typeof value === "string") return value.slice(0, max);
+  if (Array.isArray(value)) return value.map((v) => cut(v, max));
   if (value && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
-        clean(k),
-        scrub(v, max, redact),
-      ])
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, cut(v, max)])
     );
   }
   return value;
 }
 
 /**
- * Whether a kind's value can carry a person's address, and so has address-shaped parts removed
- * (review round 1, item 9): free text, codes, ids, lists and times can. A setting's or policy's
- * value cannot be about a person — it is configuration (a sender address, a connection string
- * `user@host`) — and is kept as it was, bounded: redacting it recorded a value never set.
+ * Whether a kind's value can carry a person's address, and so has address-shaped parts removed:
+ * every kind that can hold a text — free text, codes, ids, lists, times, and a setting's or
+ * policy's value too (TASK-231, ADR-060 E4: review round 1, item 9 had kept a value as it was, so a
+ * value an administrator typed an address into was stored with it). Numbers and booleans hold none.
  */
 export function kindCarriesAddresses(kind: DetailKind): boolean {
-  return kind !== "value" && kind !== "number" && kind !== "boolean";
+  return kind !== "number" && kind !== "boolean";
 }
 
 /** The schema key of a record: `<action>:<type>` when that is registered, else the action. */
@@ -501,9 +505,10 @@ export function allowedDetailKeys(
 }
 
 /**
- * The details as they may be stored: only the keys the action may carry — COMMON_DETAIL_KEYS
- * alone for an action with no schema — each kept by its kind, with no address-shaped string in
- * any kind that can carry a person's (kindCarriesAddresses: not a setting's value). Any other key is dropped and named in `droppedKeys`; the caller logs it.
+ * The details as they may be stored: only the keys the action may carry — COMMON_DETAIL_KEYS alone
+ * for an action with no schema — each kept by its kind, with no address-shaped string in any kind
+ * that can carry a person's (kindCarriesAddresses; a setting's value too, TASK-231). Any other key
+ * is dropped and named in `droppedKeys`; the caller logs it.
  */
 export function sanitizeAuditDetails(
   action: AuditAction | string,
@@ -524,11 +529,7 @@ export function sanitizeAuditDetails(
         ? scrub(value, MAX_TEXT)
         : kind === "number" || kind === "boolean"
           ? value
-          : scrub(
-              value,
-              kind === "value" ? MAX_TEXT : MAX_CODE,
-              kindCarriesAddresses(kind)
-            );
+          : scrub(value, kind === "value" ? MAX_TEXT : MAX_CODE);
   }
   if (dropped.length > 0) {
     out.droppedKeys = dropped.map((k) => redactAddresses(k).slice(0, 100));

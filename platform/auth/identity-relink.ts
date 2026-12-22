@@ -122,6 +122,7 @@ import { recordHash } from "@/platform/auth/record-hash";
 import { logCaught } from "@/platform/observability/caught-error";
 import { logger } from "@/lib/logger";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
+import { storedFreeJson } from "./stored-free-text";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1167,7 +1168,9 @@ function relinkRecord(
     outcome: "succeeded",
   };
   assertStorableJson(details, "audit_log.details");
-  return JSON.stringify(details);
+  // The operator, their machine and their reason are what they typed: stored with any address
+  // replaced, as recordAudit stores every audit (ADR-060 E4).
+  return JSON.stringify(storedFreeJson(details));
 }
 
 /**

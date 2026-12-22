@@ -51,6 +51,7 @@ import {
   type TenantStatus,
 } from "./directory";
 import { sameId } from "@/platform/auth/same-id";
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 import { tenantExportColumns } from "@/platform/auth/user-data";
 import { APP_TENANT_EXPORT } from "./app-tenant-export";
 import { OPERATOR_ACCESS, noApproverRefusal } from "@/platform/admin/eligible-approvers";
@@ -157,13 +158,17 @@ export async function secondOperatorRefusal<T>(
 export const ECHO_MAX = 100;
 
 /**
- * An operator's input as a refusal repeats it (N-56): control characters removed and at most
- * ECHO_MAX characters, then "…" — the message travels in the coded error's `reason` and the
+ * An operator's input as a refusal repeats it (N-56): control characters removed, no address
+ * (storedFreeText, before the cut: review N-2) and at most ECHO_MAX characters, then "…" — the
+ * message travels in the coded error's `reason` and the
  * audit record, so a megabyte of input is never repeated back or stored twice.
  */
 export function echoed(input: unknown): string {
-  // eslint-disable-next-line no-control-regex
-  const text = String(input ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+  // Funnelled before it is cut (review N-2): a cut address (`ann@exam`) no longer matches the rule.
+  const text = storedFreeText(
+    // eslint-disable-next-line no-control-regex
+    String(input ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+  );
   return text.length > ECHO_MAX ? `${text.slice(0, ECHO_MAX)}…` : text;
 }
 
@@ -503,7 +508,8 @@ export async function renameTenant(
 
 function reasonOf(reason: string): string | null {
   const r = typeof reason === "string" ? reason.trim() : "";
-  return r.length >= 3 && r.length <= 500 ? r : null;
+  // What the operator typed is recorded and stored with any address replaced (ADR-060 E4).
+  return r.length >= 3 && r.length <= 500 ? storedFreeText(r) : null;
 }
 
 /** Refuse every request of the tenant (tenant.suspended) until resumed. */
@@ -702,6 +708,7 @@ export async function decideTenantDeletion(
             },
             () =>
               tx.query(
+                // free-text-writer: copies the request's reason, funnelled when it was written
                 `update tenants
                 set status = 'deleted', status_changed_at = now(), status_changed_by = $2,
                     status_reason = $3, updated_at = now(),
@@ -733,7 +740,7 @@ export async function decideTenantDeletion(
             requestId,
             approve ? "executed" : "rejected",
             operator.userId,
-            note.slice(0, 500),
+            storedFreeText(note).slice(0, 500),
           ]
         );
         return ok(request(decided.rows[0]));

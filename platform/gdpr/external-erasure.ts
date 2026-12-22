@@ -15,10 +15,10 @@
  * done, or the attempts and the last error. One not done is retried by the gdpr.retention-purge
  * job until it is (retryExternalErasures, with a growing interval), alerted after a few attempts,
  * and the erasure is never marked purged while one is pending. The self-service route goes
- * through the same steps (softDeleteUser), so there is one pipeline.
+ * through the same steps (eraseAccount, TASK-231), so there is one pipeline.
  *
  * __tests__/external-erasure-registry.test.ts holds the register: every store is run by
- * softDeleteUser and the purge, its outcome recorded and retried until done.
+ * eraseAccount (closing the account and the purge), its outcome recorded and retried until done.
  *
  * @module platform/gdpr
  */
@@ -238,9 +238,13 @@ export interface RecordedExternalErasure {
 /** After this many attempts a pending store is alerted (gdpr.external_erasure_pending). */
 export const EXTERNAL_ERASURE_ALERT_ATTEMPTS = 3;
 
-/** When a store that failed `attempts` times is tried again: 15 min, doubling, at most a day. */
+/**
+ * When a store that failed `attempts` times is tried again: 5 minutes (one tick), doubling, at most
+ * an hour (TASK-231, ADR-060 E5: it was 15 minutes doubling to a day, past the erasure's 24-hour
+ * deadline).
+ */
 export function externalRetryAt(attempts: number, now: number = Date.now()): string {
-  const minutes = Math.min(24 * 60, 15 * 2 ** Math.max(0, attempts - 1));
+  const minutes = Math.min(60, 5 * 2 ** Math.max(0, attempts - 1));
   return new Date(now + minutes * 60_000).toISOString();
 }
 

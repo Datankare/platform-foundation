@@ -11,6 +11,7 @@
  *                   concurrent reducers serialise on the row lock and none is lost
  *
  * Table: app_sessions — id / state jsonb / version int / produced_by / meta jsonb (029, 049).
+ * State and meta are stored through storedFreeJson: no address is kept in them (ADR-060 E4).
  *
  * @module platform/app-framework
  */
@@ -23,6 +24,7 @@ import {
 import type { CommitResult, SessionMeta, VersionedState } from "./types";
 import { DataUnavailableError, withTenantTx } from "@/platform/data";
 import { TenantContextError } from "@/platform/tenancy/context";
+import { storedFreeJson } from "@/platform/auth/stored-free-text";
 
 interface Row {
   state: unknown;
@@ -47,7 +49,7 @@ export class PostgresActivityStateStore<TState> implements ActivityStateStore<TS
         tx.query(
           `insert into app_sessions (id, state, version, meta)
            values ($1, $2::jsonb, 1, '{}'::jsonb)`,
-          [sessionId, JSON.stringify(initialState)]
+          [sessionId, JSON.stringify(storedFreeJson(initialState))]
         )
       );
     } catch (err) {
@@ -60,7 +62,8 @@ export class PostgresActivityStateStore<TState> implements ActivityStateStore<TS
         { cause: err }
       );
     }
-    return { sessionId, state: initialState, version: 1 };
+    // As stored: any address in it replaced (ADR-060 E4).
+    return { sessionId, state: storedFreeJson(initialState), version: 1 };
   }
 
   async load(sessionId: string): Promise<VersionedState<TState> | null> {
@@ -94,7 +97,7 @@ export class PostgresActivityStateStore<TState> implements ActivityStateStore<TS
             set state = $3::jsonb, version = version + 1, produced_by = $4, updated_at = now()
           where id = $1 and version = $2::int
           returning state, version, produced_by`,
-        [sessionId, expectedVersion, JSON.stringify(newState), producedBy]
+        [sessionId, expectedVersion, JSON.stringify(storedFreeJson(newState)), producedBy]
       );
       if (updated.rows.length) return { ok: true as const, row: updated.rows[0] };
       // Zero rows: someone else moved the version (or there is no such session). Read the
@@ -138,7 +141,7 @@ export class PostgresActivityStateStore<TState> implements ActivityStateStore<TS
             set state = $2::jsonb, version = version + 1, produced_by = $3, updated_at = now()
           where id = $1
           returning state, version, produced_by`,
-        [sessionId, JSON.stringify(next), producedBy]
+        [sessionId, JSON.stringify(storedFreeJson(next)), producedBy]
       );
       return updated.rows[0];
     });
@@ -156,7 +159,7 @@ export class PostgresActivityStateStore<TState> implements ActivityStateStore<TS
     await withTenantTx((tx) =>
       tx.query(
         "update app_sessions set meta = $2::jsonb, updated_at = now() where id = $1",
-        [sessionId, JSON.stringify(meta)]
+        [sessionId, JSON.stringify(storedFreeJson(meta))]
       )
     );
   }

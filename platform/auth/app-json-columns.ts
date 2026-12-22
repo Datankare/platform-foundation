@@ -18,3 +18,11 @@
 import type { JsonColumn } from "@/platform/errors/json-columns";
 
 export const APP_JSON_COLUMNS: readonly JsonColumn[] = [];
+
+/**
+ * The app's json and jsonb columns that cannot hold an account's id, each with why (platform
+ * TASK-231, review M-1), read with JSON_COLUMNS_WITHOUT_ACCOUNT_IDS
+ * (platform/auth/json-id-fields.ts). Every other json column of the app is claimed by an entry of
+ * the app's deletion module, or `__tests__/db/json-id-erasure.db.test.ts` (@guard) fails.
+ */
+export const APP_JSON_COLUMNS_WITHOUT_ACCOUNT_IDS: Readonly<Record<string, string>> = {};

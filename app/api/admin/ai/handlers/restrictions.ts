@@ -10,6 +10,7 @@
  * only this tenant's row.
  */
 
+import { storedFreeText } from "@/platform/auth/stored-free-text";
 import { shown } from "@/platform/errors/shown-text";
 import { withTenantTx } from "@/platform/data";
 import {
@@ -100,7 +101,8 @@ export async function handleBlockUserFeature(
              values ($1::uuid, $2, $3, $4)
              on conflict (tenant_id, user_id, feature)
              do update set reason = excluded.reason, created_by = excluded.created_by`,
-            [userId, feature, input.reason ?? null, actorId]
+            // Staff's text: no address is stored in it (TASK-231, E4).
+            [userId, feature, storedFreeText(input.reason ?? null), actorId]
           )
         );
         return {

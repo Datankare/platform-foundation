@@ -1052,3 +1052,73 @@ dbDescribe(`${SUITE} /api/admin/entitlements`, () => {
     });
   });
 });
+
+dbDescribe(
+  `${SUITE} no address is stored in what an administrator types (ADR-060 E4, review M-3)`,
+  () => {
+    const A = "Role.Person@Example.ORG";
+    it("[plant:roles.display_name] [plant:roles.description] [plant:roles.description_note] [plant:entitlement_groups.display_name] a role created, a role copied, a group created", async () => {
+      expect(
+        (
+          await shared(() =>
+            handleCreateRole(
+              {
+                name: name("addr"),
+                display_name: `Desk of ${A}`,
+                description: `ask ${A}`,
+              },
+              operator
+            )
+          )
+        ).success
+      ).toBe(true);
+      // A source role whose name was written by hand: the copy's note names it, with no address.
+      const source = `${name("src")}-${A}`;
+      await q(
+        "insert into roles (name, display_name, description, is_default, sort_order) values ($1, 'Src', '', false, 900)",
+        [source]
+      );
+      expect(
+        (
+          await shared(() =>
+            handleDuplicateRole(
+              {
+                source_role: source,
+                new_name: name("addr2"),
+                new_display_name: `Copy ${A}`,
+              },
+              operator
+            )
+          )
+        ).success
+      ).toBe(true);
+      expect(
+        (
+          await shared(() =>
+            handleCreateEntitlementGroup(
+              { code: name("addrg"), display_name: `Group ${A}` },
+              operator
+            )
+          )
+        ).success
+      ).toBe(true);
+      const roles = await q<Record<string, unknown>>(
+        "select display_name, description, description_note from roles where name = any($1::text[]) order by name",
+        [[name("addr"), name("addr2")]]
+      );
+      expect(roles[0]).toMatchObject({
+        display_name: "Desk of [address]",
+        description: "ask [address]",
+      });
+      expect(roles[1]).toMatchObject({ display_name: "Copy [address]" });
+      expect(JSON.stringify(roles[1].description_note)).toContain("[address]");
+      const groups = await q<{ display_name: string }>(
+        "select display_name from entitlement_groups where code = $1",
+        [name("addrg")]
+      );
+      expect(groups[0].display_name).toBe("Group [address]");
+      expect(JSON.stringify([roles, groups])).not.toMatch(/example\.org/i);
+      await q("delete from roles where name = $1", [source]);
+    });
+  }
+);

@@ -64,11 +64,7 @@ import {
   runtimeToolFor,
 } from "@/app/api/admin/ai/command-bar";
 import { makeTenantAdmin } from "@/platform/tenancy/admin";
-import {
-  eraseMentionsInOtherTenants,
-  hardPurgeUser,
-  softDeleteUser,
-} from "@/platform/auth/gdpr-deletion";
+import { eraseAccount } from "@/platform/auth/gdpr-deletion";
 import { recordAudit } from "@/platform/auth/audit";
 import { grantConsent } from "@/platform/auth/consent";
 import { registerDevice } from "@/platform/auth/devices";
@@ -321,10 +317,9 @@ dbDescribe("canary erasure: nothing of the person is left anywhere (TASK-193)", 
     );
     await home.run(() => registerDevice(user, `dev-${RUN}`, S.device));
 
-    // Erased: the soft delete, the purge, and the job's pass over the other tenants.
-    expect((await home.run(() => softDeleteUser(user, admin.userId))).success).toBe(true);
-    expect((await home.run(() => hardPurgeUser(user))).success).toBe(true);
-    await home.run(() => eraseMentionsInOtherTenants(100));
+    // Erased in one call (ADR-060 E1): closed, purged, and its mentions in every tenant erased.
+    const erased = await home.run(() => eraseAccount(user, admin.userId));
+    expect(erased).toMatchObject({ recorded: true, purged: true, mentionsErased: true });
 
     // Every column of every table, in every tenant.
     const { rows: tables } = await owner<{ table_name: string; column_name: string }>(

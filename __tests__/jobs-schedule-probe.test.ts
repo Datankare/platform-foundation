@@ -59,16 +59,21 @@ describe("the stale-schedule probe", () => {
   it("is healthy once a tick takes every slot, and names a duty two intervals late", async () => {
     const p = probe();
     await tick();
+    // The erasure duty runs every 5 minutes (TASK-231): a tick at 10 minutes takes its slot only.
+    clock = T0 + 10 * 60_000;
+    await tick();
     clock = T0 + STALE_SCHEDULE_GRACE_MS + 1;
     expect((await p.check()).status).toBe("healthy");
-    // The escalation reaper runs every 15 minutes: 31 minutes without a slot is two intervals.
+    // The escalation reaper runs every 15 minutes: 31 minutes without a slot is two intervals; the
+    // erasure duty, past its 15-minute floor, is named too; a daily duty is not.
     clock = T0 + 31 * 60_000;
     const r = await p.check();
     expect(r.status).toBe("degraded");
     expect(r.detail).toContain(
       "moderation.escalation-reaper last ran 31 min ago (every 15 min)"
     );
-    expect(r.detail).not.toContain("gdpr.retention-purge");
+    expect(r.detail).toContain("gdpr.retention-purge last ran 21 min ago (every 5 min)");
+    expect(r.detail).not.toContain("data.retention");
   });
 
   it("never names a schedule that is turned off; one turned on gets the grace period again", async () => {

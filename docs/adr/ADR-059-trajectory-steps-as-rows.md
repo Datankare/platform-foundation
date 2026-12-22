@@ -42,6 +42,12 @@ _Round 2 (2026-11-20, before 076 was applied anywhere)._ Round 1 moved the count
 - **The window.** From 076 until the new build is deployed, the build before it cannot create, read or append to a run (every statement naming `steps` fails); its soft delete fails whole and its purge backs off. 076 is pasted only with the release ready; if the push slips past the hour, the rollback is the action (`docs/MIGRATION_v5_to_v6.md`). A new build on a database without 076 refuses every erasure up front (its gate reads `trajectory_steps_missing()` lines 1–3) and readiness `json-bound` reports 076 missing.
 - **074's `json_bound_limit` is left as 074 made it.** Its one exception (`agent_trajectories.steps`, depth only) names a column that no longer exists, so every remaining column gets the whole bound; replacing the function would make 074's readiness name it (it is fingerprinted: ADR-058 D3), and the rollback needs the exception again. (The design had 076 replace it; built otherwise, with this reason.)
 - **What batch 3c keeps.** Every statement that updates `agent_trajectory_steps` locks the runs it touches first, in key order (D5), or meets 55P03. A step is ≤ 8 MiB of printed text; a segment ≤ 16 MiB by appends, ≤ 128 MiB in the worst case. **`app_tenant` keeps UPDATE on the `step` column**, bounded by the step trigger (128 MiB per segment): today's soft delete and purge run as `app_tenant` and rewrite steps. Whether that right is revoked when 3c-1's sweep (as the owner) replaces those statements is **3c-1's decision** — recorded in its design's interface notes (review S-1). 3c-1 retires `stepUpdateLockingTrajectories`, the five step statements, `erasure-steps.db.test.ts` and the gate's `trajectory_steps_missing()` lines; the table, its triggers, `continued`, the readers, retention, the rollback and the readiness stay.
+- **Note, 2026-12-22 (batch 56e-3c-1 v2, review L-5).** The retirements foreseen above did not
+  happen: 3c-1 v2 has no owner sweep, so `stepUpdateLockingTrajectories`, the four purge statements
+  on steps (`heldAboutStepNotes`, `stepFreeText`, `sessionMoveText`, `trajectorySteps`),
+  `erasure-steps.db.test.ts` and readiness's `trajectory_steps_missing()` lines stay. The soft
+  delete's step rewrite is gone (078: no address is stored in a step). `app_tenant` keeps UPDATE on
+  `step`: the decision and its reason are in ADR-060 §3.
 
 ## 4. Sources and credits
 

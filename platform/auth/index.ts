@@ -124,8 +124,7 @@ export type { AgeVerificationResult, ParentalConsentStatus } from "@/platform/au
 export {
   registerDeletionModule,
   getDeletionModules,
-  softDeleteUser,
-  hardPurgeUser,
+  eraseAccount,
 } from "@/platform/auth/gdpr-deletion";
 export type { DeletionModule } from "@/platform/auth/gdpr-deletion";
 

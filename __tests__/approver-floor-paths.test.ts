@@ -254,12 +254,18 @@ describe("the purge pipeline carries a handler's coded refusal (R4-A Nit-2)", ()
     let handler: { execute: (u: string, d: boolean) => Promise<number> } | undefined;
     jest.isolateModules(() => {
       jest.doMock("@/platform/auth/gdpr-deletion", () => ({
-        softDeleteUser: async () => ({
-          success: false,
-          errors: ["users: refused: last erasure approvers"],
-          floor: { left: 1, counted: "tenant", workspace: "own" },
+        // The one call (TASK-231): refused where it closes the account, nothing recorded.
+        eraseAccount: async () => ({
+          closed: {
+            success: false,
+            errors: ["users: refused: last erasure approvers"],
+            floor: { left: 1, counted: "tenant", workspace: "own" },
+          },
+          recorded: false,
+          purged: false,
+          mentionsErased: false,
+          pending: [],
         }),
-        hardPurgeUser: jest.fn(),
       }));
       const { AccountErasureHandler } = jest.requireActual(
         "@/platform/gdpr/account-erasure"

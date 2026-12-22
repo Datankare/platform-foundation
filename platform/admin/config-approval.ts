@@ -26,6 +26,7 @@
  * @module platform/admin
  */
 
+import { storedFreeJson, storedFreeText } from "@/platform/auth/stored-free-text";
 import {
   alertWaitingUndecided,
   approvalExpiryDays,
@@ -272,8 +273,9 @@ export async function requestApproval(params: {
           JSON.stringify(params.currentValue ?? null),
           JSON.stringify(params.proposedValue ?? null),
           params.requestedBy,
-          comment.text ?? "",
-          comment.shown ? JSON.stringify(comment.shown) : null,
+          // What an administrator wrote: no address is stored in it (TASK-231, E4).
+          storedFreeText(comment.text ?? ""),
+          comment.shown ? JSON.stringify(storedFreeJson(comment.shown)) : null,
           scope,
           params.action ?? "set",
         ]
@@ -485,16 +487,18 @@ async function withdrawUnapplied(
           // The system's record, a catalog key and values (TASK-209: it was English): why, and
           // who had approved it and when.
           JSON.stringify(
-            configWithdrawn(
-              code === "jobs.schedule_required"
-                ? requiredJob(record.configKey)
-                : shown(
-                    reason === "stale"
-                      ? "screens.records.config_stale"
-                      : "screens.records.config_refused",
-                    { key: record.configKey }
-                  ),
-              { by: record.reviewedBy, at: record.reviewedAt }
+            storedFreeJson(
+              configWithdrawn(
+                code === "jobs.schedule_required"
+                  ? requiredJob(record.configKey)
+                  : shown(
+                      reason === "stale"
+                        ? "screens.records.config_stale"
+                        : "screens.records.config_refused",
+                      { key: record.configKey }
+                    ),
+                { by: record.reviewedBy, at: record.reviewedAt }
+              )
             )
           ),
         ]
@@ -617,10 +621,13 @@ export async function recoverUnappliedApprovals(
      audit as (
        insert into audit_log (tenant_id, action, details)
        select r.tenant_id, 'admin_action'::audit_action,
-              jsonb_build_object('type', 'approval_apply_recovered', 'holdId', r.id,
-                                 'source', 'config-approval', 'key', r.config_key,
-                                 'status', case when r.applied then 'applied' else 'reopened' end,
-                                 'agent', $2::text, 'outcome', 'succeeded')
+              -- Through the stored-text rule (078's public.stored_free_json, TASK-231 E4): every
+              -- direct audit_log insert goes through recordAudit or the rule.
+              public.stored_free_json(
+                jsonb_build_object('type', 'approval_apply_recovered', 'holdId', r.id,
+                                   'source', 'config-approval', 'key', r.config_key,
+                                   'status', case when r.applied then 'applied' else 'reopened' end,
+                                   'agent', $2::text, 'outcome', 'succeeded'))
          from recovered r
         where r.tenant_id is not null
      )
@@ -694,7 +701,7 @@ export async function withdrawPendingApprovalsForKey(
         [
           configKey,
           isUser ? actorId : null,
-          JSON.stringify(note),
+          JSON.stringify(storedFreeJson(note)),
           scope,
           APPROVAL_WITHDRAWAL_BATCH,
         ]
@@ -706,7 +713,7 @@ export async function withdrawPendingApprovalsForKey(
           details: {
             type: "approval_withdrawn",
             reason: "superseded",
-            cause: cause.slice(0, 500),
+            cause: storedFreeText(cause).slice(0, 500),
             holdIds: rows.map((r) => r.id),
             source: "config-approval",
             key: configKey,
@@ -810,7 +817,7 @@ async function reviewChange(
                 review_comment = $4, reviewed_at = now()
           where id = $1::uuid and status = 'pending'
           returning id, config_key, current_value, proposed_value, requested_by, change_comment, impact_summary, status, reviewed_by, review_comment, change_shown, review_shown, reviewed_at, expires_at, created_at, scope, action`,
-        [approvalId, newStatus, reviewerId, reviewComment]
+        [approvalId, newStatus, reviewerId, storedFreeText(reviewComment)]
       );
       if (!updated.rows[0]) {
         return {

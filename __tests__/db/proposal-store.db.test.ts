@@ -16,6 +16,7 @@ import { PostgresTrajectoryStore } from "@/platform/agents/postgres-trajectory-s
 import { withOwnerTx, withTenantTx } from "@/platform/data";
 import {
   expireLapsedApprovedHolds,
+  expireUndecidedHolds,
   HOLD_EXPIRY_ACTOR,
   recoverStaleRuns,
 } from "@/platform/admin/hold-expiry";
@@ -297,3 +298,120 @@ dbDescribe("PostgresProposalStore", () => {
     ...proposalIsolation(),
   });
 });
+
+dbDescribe(
+  "PostgresProposalStore: no address is stored in what is typed (ADR-060 E4, review M-3)",
+  () => {
+    beforeAll(connectTestDatabase);
+    afterAll(async () => {
+      await dropTestTenants();
+      await disconnectTestDatabase();
+    });
+    const A = "Held.Person@Example.ORG";
+    const read = (tenant: TestTenant, id: string) =>
+      tenant.run(() =>
+        withTenantTx(async (tx) => {
+          const { rows } = await tx.query<Record<string, unknown>>(
+            "select label, payload, effects, decision_note, decision_shown, last_run_error from proposals where id = $1::uuid",
+            [id]
+          );
+          return rows[0];
+        })
+      );
+    const shownNote = { key: "screens.records.config_refused", params: { key: A } };
+
+    it("[plant:proposals.label] [plant:proposals.payload] [plant:proposals.effects] [plant:proposals.decision_note] [plant:proposals.decision_shown] [plant:proposals.last_run_error] through each writer", async () => {
+      const tenant = await createTestTenant();
+      const store = inTenant(new PostgresProposalStore(), tenant);
+      const p = await store.create({
+        ...base,
+        operationId: `op-${randomUUID()}`,
+        label: `publish for ${A}`,
+        effects: ["stateWrite", `mail ${A}`] as never,
+        // A text key is funnelled; an operand that runs as typed (a setting's value) is kept.
+        payload: { reason: `asked by ${A}`, display_name: A, value: A },
+      });
+      const created = await read(tenant, p.proposalId);
+      expect(created).toMatchObject({
+        label: "publish for [address]",
+        effects: ["stateWrite", "mail [address]"],
+        payload: { reason: "asked by [address]", display_name: "[address]", value: A },
+      });
+      await store.decide(p.proposalId, "approved", "alice", `fine, ${A}`);
+      expect(await read(tenant, p.proposalId)).toMatchObject({
+        decision_note: "fine, [address]",
+      });
+      const claimed = await store.claim(p.proposalId);
+      // A code cut by its bound (1000): funnelled first, so no part of the address is kept (N-2).
+      await store.release(p.proposalId, `${"c".repeat(990)} ${A}`, claimed!.runToken!);
+      expect((await read(tenant, p.proposalId)).last_run_error).toBe(
+        `${"c".repeat(990)} [address]`
+      );
+
+      const q = await store.create({ ...base, operationId: `op-${randomUUID()}` });
+      await store.decide(q.proposalId, "rejected", "alice", shownNote);
+      expect(JSON.stringify((await read(tenant, q.proposalId)).decision_shown)).toContain(
+        "[address]"
+      );
+
+      const w = await store.create({ ...base, operationId: `op-${randomUUID()}` });
+      await store.decide(w.proposalId, "approved", "alice");
+      await store.withdraw(w.proposalId, "alice", `gone, ${A}`);
+      const s = await store.create({ ...base, operationId: `op-${randomUUID()}` });
+      await store.supersede([s.proposalId], "alice", shownNote);
+      const i = await store.create({ ...base, operationId: `op-${randomUUID()}` });
+      await store.decide(i.proposalId, "approved", "alice");
+      await store.claim(i.proposalId);
+      await tenant.run(() =>
+        withTenantTx((tx) =>
+          tx.query("update proposals set status = 'indeterminate' where id = $1::uuid", [
+            i.proposalId,
+          ])
+        )
+      );
+      await store.resolveIndeterminate(i.proposalId, "rejected", "bob", `checked, ${A}`);
+      const all = await Promise.all([w, s, i].map((x) => read(tenant, x.proposalId)));
+      expect(all[0].decision_note).toBe("gone, [address]");
+      expect(JSON.stringify(all[1].decision_shown)).toContain("[address]");
+      expect(all[2].decision_note).toBe("checked, [address]");
+      expect(JSON.stringify(all)).not.toMatch(/example\.org/i);
+    });
+
+    it("[hostile] a label written by hand (not through the store) reaches no audit record of the expiry and recovery jobs (078's SQL twin)", async () => {
+      const tenant = await createTestTenant();
+      const store = inTenant(new PostgresProposalStore(), tenant);
+      const ids: string[] = [];
+      for (const status of ["approved", "proposed", "executing"]) {
+        const p = await store.create({ ...base, operationId: `op-${randomUUID()}` });
+        ids.push(p.proposalId);
+        await withOwnerTx("platform-job", (tx) =>
+          tx.query(
+            `update proposals set label = $2, status = $3, decided_by = 'alice',
+                  decided_at = now() - interval '9 days', created_at = now() - interval '9 days',
+                  updated_at = now() - interval '9 days', run_token = gen_random_uuid()
+            where id = $1::uuid`,
+            [p.proposalId, `by hand ${A}`, status]
+          )
+        );
+      }
+      await withOwnerTx("platform-job", async (tx) => {
+        expect(await expireLapsedApprovedHolds(tx, 1, { tenantIds: [tenant.id] })).toBe(
+          1
+        );
+        expect(await expireUndecidedHolds(tx, 1, { tenantIds: [tenant.id] })).toBe(1);
+        expect(
+          await recoverStaleRuns(tx, 60, { tenantIds: [tenant.id] })
+        ).toBeGreaterThan(0);
+      });
+      const audit = await withOwnerTx("platform-job", (tx) =>
+        tx.query<{ details: unknown }>(
+          "select details from audit_log where tenant_id = $1::uuid and details->>'holdId' = any($2::text[])",
+          [tenant.id, ids]
+        )
+      );
+      expect(audit.rows.length).toBeGreaterThanOrEqual(3);
+      expect(JSON.stringify(audit.rows)).not.toMatch(/example\.org/i);
+      expect(JSON.stringify(audit.rows)).toContain("[address]");
+    });
+  }
+);

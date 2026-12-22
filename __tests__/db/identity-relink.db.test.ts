@@ -448,7 +448,7 @@ dbDescribe("re-linking an account to its identity in a new pool (Postgres)", () 
     });
 
     const erased = await a.run(() => softDeleteUser(id, id));
-    expect(erased).toEqual({ success: true, errors: [] });
+    expect(erased).toEqual({ success: true, errors: [], recorded: true });
     const recorded = await withOwnerTx("operator", (tx) =>
       tx.query(
         "select user_id, cognito_sub from user_deletions where user_id = $1::uuid",

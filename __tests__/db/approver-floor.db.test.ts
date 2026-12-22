@@ -37,20 +37,33 @@ jest.mock("@/lib/logger", () => ({
 }));
 /**
  * Holds an erasure inside its transaction once the floor has passed — its attempt recorded, the
- * account's row not yet locked: at the erasure's schema check, the step that comes next.
+ * account's row not yet locked: right after the erasure's record of its attempt (the gate that
+ * stood here before is retired: TASK-231, ADR-060).
  */
 const mockHold: { gate?: Promise<void>; arrived: number } = { arrived: 0 };
-jest.mock("@/platform/auth/erasure-schema", () => {
-  const actual = jest.requireActual("@/platform/auth/erasure-schema");
+jest.mock("@/platform/auth/audit", () => {
+  const actual = jest.requireActual("@/platform/auth/audit");
   return {
     ...actual,
-    requireErasureFunctions: async (...a: unknown[]) => {
-      if (mockHold.gate) {
-        mockHold.arrived++;
-        await mockHold.gate;
-      }
-      return actual.requireErasureFunctions(...a);
-    },
+    audited: (
+      entry: { action?: string },
+      act: (attempt: () => Promise<void>) => Promise<unknown>,
+      options?: unknown
+    ) =>
+      actual.audited(
+        entry,
+        entry.action === "account_deleted"
+          ? (attempt: () => Promise<void>) =>
+              act(async () => {
+                await attempt();
+                if (mockHold.gate) {
+                  mockHold.arrived++;
+                  await mockHold.gate;
+                }
+              })
+          : act,
+        options
+      ),
   };
 });
 

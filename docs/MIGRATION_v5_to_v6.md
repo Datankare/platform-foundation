@@ -1197,6 +1197,75 @@ select exists (select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid whe
        (select count(*) from pg_indexes where schemaname = 'public' and tablename = 'user_entitlements' and indexname = 'idx_user_entitlements_group') as floor_index;
 ```
 
+#### 078 — an account's erasure in one stage; no address in free text (platform TASK-231, ADR-060)
+
+An account is erased in one call (`eraseAccount`): there is no 30-day period between closing an
+account and erasing it, and what a call could not finish is retried by `gdpr.retention-purge`, now
+every 5 minutes, which also watches the deadline (`gdpr.erasure_overdue` at 24 hours, escalated
+at 72). Paste it as `postgres`, after 077, **before** the build that comes with it is deployed: that
+build reads `user_deletions.requested_at` and `settled_at` and calls `stored_free_json`; without
+them an erasure and the deadline check fail (alerted, retried) and a held approval's expiry cannot
+write its record. playform-dev first; staging and production at promotion.
+
+What it changes: `user_deletions` gains `requested_at` (null on the rows before it: those are
+retried, never counted overdue — review N-6), `settled_at` and `close_pending` (a close that failed,
+recorded and retried — review L-4), `purge_after` defaults to now and every waiting erasure is made
+due now (converted, never cleared: the next run of either build purges it); the deletion manifest's
+platform row names the nine tables whose attribution the register now erases; the duty's interval
+becomes 5 minutes (bounds 5–60; a value other than the old default 1440 is kept within them); 074's
+interim gate answers no row (readiness line 8 retired, as ADR-058 foresaw; refused if 074's
+`jsonb_erase_id_text` is missing); `erasure_functions_changed()` is made, readiness's check of the
+functions the erasure calls (review L-4); `stored_free_text` and `stored_free_json` — the build's
+address rule, the same text — are made, owned by the role that pastes 078 and run by it and
+`app_tenant` only; and every column of the free-text register (`platform/auth/free-text-columns.ts`)
+is converted once: an address-shaped part becomes `[address]`, a row is written only where one is
+replaced. Pre-launch, so the data converted is test data. One statement: it applies whole or not at
+all; `lock_timeout` 5 s (a busy table fails it whole, nothing changed: paste it again). The build
+before it keeps working against it (it writes its own `purge_after`; the defaults are not read). The
+optional rollback (`supabase/optional/078_rollback.sql`; refused while a close is pending) removes
+078's record, columns, index and functions and restores the 30-day default, the interval's seed and
+the manifest row; the conversion is not undone.
+
+**Step 0 — the state check (read-only, one row).** Expected:
+`recorded_077 1 | recorded_078 0 | sees_every_row t | new_columns 0 | rule_functions 0` and
+`waiting` (erasures not yet purged, made due by 078) as it is: keep it.
+
+```sql
+select (select count(*) from public.applied_migrations where filename = '077_account_deletion_request_action.sql') as recorded_077,
+       (select count(*) from public.applied_migrations where filename = '078_account_erasure_one_stage.sql') as recorded_078,
+       (select rolsuper or rolbypassrls from pg_roles where rolname = current_user) as sees_every_row,
+       (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'user_deletions' and column_name in ('requested_at', 'settled_at', 'close_pending')) as new_columns,
+       (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('stored_free_text', 'stored_free_json')) as rule_functions,
+       (select count(*) from public.user_deletions where purged_at is null) as waiting;
+```
+
+**Step 1 — 078.** Answers `DO`. Pasted again it changes nothing.
+
+```bash
+pbcopy < supabase/migrations/078_account_erasure_one_stage.sql
+```
+
+**Step 2 — the check (read-only, one row).** Expected:
+`recorded_078 1 | checksum_matches t | new_columns 3 | rule_functions 2 | acl_exact t |`
+`gate_rows 0 | functions_changed 0 | interval_ok t | rule_works t | not_due 0`.
+
+```sql
+select (select count(*) from public.applied_migrations where filename = '078_account_erasure_one_stage.sql') as recorded_078,
+       (select checksum = 'sha256:5eb9fdd9142705830d228f1173db3558568d981d92fa1c825614c98e5e58c4af' from public.applied_migrations where filename = '078_account_erasure_one_stage.sql') as checksum_matches,
+       (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'user_deletions' and column_name in ('requested_at', 'settled_at', 'close_pending')) as new_columns,
+       (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('stored_free_text', 'stored_free_json')) as rule_functions,
+       (select bool_and((select count(*) = 2 and count(distinct a.grantee) = 2 and bool_and(a.privilege_type = 'EXECUTE' and (a.grantee = p.proowner or a.grantee = 'app_tenant'::regrole)) from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a)) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('stored_free_text', 'stored_free_json')) as acl_exact,
+       (select count(*) from public.erasure_functions_missing()) as gate_rows,
+       (select count(*) from public.erasure_functions_changed()) as functions_changed,
+       (select (value #>> '{}')::numeric between 5 and 60 from public.platform_config where key = 'jobs.gdpr.retention-purge.interval_minutes') as interval_ok,
+       public.stored_free_text('write to ann@example.com') = 'write to [address]' as rule_works,
+       (select count(*) from public.user_deletions where purged_at is null and purge_after > now()) as not_due;
+```
+
+`waiting` from step 0 is purged by the next run of the duty (within 5 minutes of this release's
+deploy; the build before it purges them too, on its own schedule). An erasure the runs cannot finish
+raises `gdpr.erasure_overdue` 24 hours after it was asked for: `docs/runbooks/jobs.md` §6.
+
 Every one is idempotent: one already applied (046 on a database on v5.1.x) changes nothing when
 run again. An app's own migrations go in between, by name (`052a_<app>_…` after 052 — §1b).
 
@@ -1290,23 +1359,11 @@ email_hash_scheme is null` for the Wave 2 build's unkeyed SHA-256 (the retention
    names them); put it back, if that was not intended, as a change to `config.dual_control_keys`
    in the admin console (itself always dual-controlled: two operators, recorded in its history).
 
-7. **Accounts erased before v6.0.0** (review 8 L1). Since v6.0.0 the soft delete replaces an
-   account's address with its id wherever a held action or a run names the account by it, so
-   the purge finds every mention. An account soft-deleted by v5 had its address nulled without
-   that, and the address is recorded nowhere, so its mentions outlive the purge. Check whether
-   there are any:
-
-   ```sql
-   select tenant_id, count(*) from public.users where deleted_at is not null group by 1;
-   ```
-
-   None: skip this. Otherwise run `supabase/optional/redact_orphan_addresses.sql` as the
-   database owner, in two parts: step 1 (`-- @step list`) lists every address held as a whole
-   string — a value or an object key — that is no live account's — review it, and put any address of a person whose account
-   you know of but who has not signed in yet into step 2's `keep` list; then step 2
-   (`-- @step redact`) replaces each listed address with `erased`, as a whole string only, in
-   its own tenant. It is idempotent; step 1 lists nothing afterwards. An address inside free text
-   is not reached ("What erasure does not reach", §3).
+7. **Accounts erased before v6.0.0** (review 8 L1). An account soft-deleted by v5 had its address
+   nulled without its mentions being rewritten. Since 078 (platform TASK-231, ADR-060) no free text
+   holds an address: 078 converted every column of the free-text register once, and every write
+   passes the same rule. The old `redact_orphan_addresses.sql` is retired with it; nothing is left
+   to run here.
 
 ### Step 3 — Environment variables, in Vercel, per environment
 
@@ -1605,13 +1662,13 @@ TENANCY_OPERATIONS §6.6 for each address — `email_verified` is `true` for bot
 
 ### What erasure does not reach
 
-The soft delete replaces an erased account's address wherever a whole JSON string equals it —
-as a value or as an object key, at any depth — in held actions, runs, audit details, review
-cases and session state, so the purge then finds every mention by the account's id. An address
-written **inside free text** — a note, a message, a moderator's comment quoting it — is not found
-or replaced, in the erasure or in the export: free text is another person's writing (rewriting it
-would change what they wrote), and finding an address in prose means guessing — a near miss
-(`joann@` for `ann@`) is another person. Delete such a record itself when a request requires it.
+Since TASK-231 (ADR-060 E4) no address is stored in free text: every write to a column or text key
+of the free-text register (`platform/auth/free-text-columns.ts`) passes `storedFreeText`, which
+replaces every address-shaped part with `[address]`, and 078 converted what was written before. The
+rule can reach further than an address (a URL's `user@host` part): it is one rule, the same in the
+build and in SQL. A whole document's ids are rewritten by the register's statements, as before; the
+audit log's `actor_id` and `target_id` stay (Art. 17(3)(e)). An erased account stays in the database
+backups until they expire (7 days, daily, on Supabase; `platform/jobs/retention.ts`).
 
 What the erased account itself wrote does not stay (TASK-215): its moderation decisions keep no
 hash of the screened text and no model words; its own moves in a session it shared with others keep

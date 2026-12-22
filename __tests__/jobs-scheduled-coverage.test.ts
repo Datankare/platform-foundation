@@ -85,16 +85,27 @@ function migrations(): string {
   const dir = join(ROOT, "supabase", "migrations");
   return readdirSync(dir)
     .filter((f) => f.endsWith(".sql"))
+    .sort()
     .map((f) => readFileSync(join(dir, f), "utf-8"))
     .join("\n");
 }
 
-/** The seed row for a key: its value, default, min and max as written. */
+/**
+ * The seed row for a key: its value, default, min and max as written — the LAST seed in migration
+ * order, which is what a replayed database holds (078 reseeds the erasure duty's interval,
+ * TASK-231).
+ */
 function seed(sql: string, key: string): string[] | null {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m = new RegExp(
-    `\\(\\s*'${escaped}'\\s*,\\s*'([^']*)'\\s*,\\s*'([^']*)'\\s*,[\\s\\S]*?'jobs'\\s*,\\s*'(\\w+)'\\s*,\\s*(null|'[^']*')\\s*,\\s*(null|'[^']*')`
-  ).exec(sql);
+  const all = [
+    ...sql.matchAll(
+      new RegExp(
+        `\\(\\s*'${escaped}'\\s*,\\s*'([^']*)'\\s*,\\s*'([^']*)'\\s*,[\\s\\S]*?'jobs'\\s*,\\s*'(\\w+)'\\s*,\\s*(null|'[^']*')\\s*,\\s*(null|'[^']*')`,
+        "g"
+      )
+    ),
+  ];
+  const m = all.at(-1);
   return m ? [m[1], m[2], m[3], m[4], m[5]] : null;
 }
 

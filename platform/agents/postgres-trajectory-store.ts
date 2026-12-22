@@ -65,6 +65,7 @@ import { generateUuid } from "./utils";
 import { withTenantTx, type Tx } from "@/platform/data";
 import type { AbandonedTrajectories, WorkflowAbandonment } from "@/platform/kernel/types";
 import { REAPED_ACTION } from "./trajectory-store";
+import { storedFreeJson } from "@/platform/auth/stored-free-text";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -294,7 +295,8 @@ export class PostgresTrajectoryStore implements TrajectoryStore {
     if (!UUID_RE.test(trajectoryId)) return undefined;
     // Read before the transaction (cached): the cap on segments a rollover may reach.
     const maxSegments = options.rollover ? await resolveTrajectoryMaxSegments() : 0;
-    const text = JSON.stringify(step);
+    // A step's free text is stored with any address in it replaced (ADR-060 E4).
+    const text = JSON.stringify(storedFreeJson(step));
     return withTenantTx(async (tx) => {
       // One transaction: the chain's tail is locked, and a full one is continued — in a new
       // segment — with the append (review 11 H-2). Always the tail (review 12 M1): a step is
@@ -584,6 +586,7 @@ export class PostgresTrajectoryStore implements TrajectoryStore {
         // The closing step, where it fits (confirmation CB3-3); the step trigger checks the place
         // and the limits again under the row lock this transaction already holds.
         await tx.query(
+          // free-text-writer: the reaper's closing step holds a catalog key, a status and a time
           `insert into agent_trajectory_steps (trajectory_id, seq, step)
            select t.id, t.step_count, x.step
              from unnest($1::uuid[], $2::text[], $3::text[]) as c(id, was, until)

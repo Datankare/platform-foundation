@@ -41,7 +41,7 @@ jest.mock("@/lib/logger", () => ({
 import { Client, Pool } from "pg";
 import { withOwnerTx } from "@/platform/data";
 import { setDataPoolFactory } from "@/platform/data/pool";
-import { softDeleteUser } from "@/platform/auth/gdpr-deletion";
+import { eraseAccount, softDeleteUser } from "@/platform/auth/gdpr-deletion";
 import { recordDeletionRequest } from "@/platform/auth/deletion-request";
 import { PARENTAL_CONSENT_EXPIRY_ACTOR } from "@/platform/auth/coppa";
 import { AccountErasureHandler } from "@/platform/gdpr";
@@ -241,19 +241,18 @@ dbDescribe("an account deletion takes one request connection (R4-A M-1, R4-B M1)
     expect(await live(m)).toBe(0);
   }, 60_000);
 
-  it("a pool of one: a consent's expiry (the system's erasure, purged at once)", async () => {
+  it("a pool of one: a consent's expiry (the system's erasure in one call: eraseAccount)", async () => {
     const child = await t.user("child");
     await pools(1);
     expect(
       await as(() =>
-        softDeleteUser(child, PARENTAL_CONSENT_EXPIRY_ACTOR, {
+        eraseAccount(child, PARENTAL_CONSENT_EXPIRY_ACTOR, {
           system: true,
-          purgeAfterDays: 0,
           trigger: "parental_consent_expired",
         })
       )
-    ).toMatchObject({ success: true });
-    expect(await closed(child)).toBe(true);
+    ).toMatchObject({ recorded: true, purged: true });
+    expect(await live(child)).toBe(0);
   }, 60_000);
 
   it("three deletions at once on a pool of three: none starves (each needs one connection)", async () => {

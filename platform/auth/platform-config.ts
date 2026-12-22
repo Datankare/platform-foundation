@@ -69,6 +69,7 @@ import type {
 } from "@/platform/admin/types";
 import { recogniseAcrossCopies } from "@/platform/kernel/identity";
 import { getSingleton } from "@/platform/kernel/singleton";
+import { storedFreeJson, storedFreeText } from "./stored-free-text";
 
 // ── Re-export original ConfigEntry for backward compatibility ───────
 
@@ -1035,8 +1036,8 @@ export async function setConfigWithHistory(
         JSON.stringify(previousValue ?? null),
         JSON.stringify(value ?? null),
         uuidOrNull(actorId),
-        comment.text ?? "",
-        comment.shown ? JSON.stringify(comment.shown) : null,
+        storedFreeText(comment.text ?? ""),
+        comment.shown ? JSON.stringify(storedFreeJson(comment.shown)) : null,
         changeSource,
         target.scope,
         historyTenant,
@@ -1183,8 +1184,8 @@ export async function clearTenantConfig(
         JSON.stringify(entry.value ?? null),
         JSON.stringify(entry.platformValue ?? null),
         uuidOrNull(actorId),
-        comment.text ?? "",
-        comment.shown ? JSON.stringify(comment.shown) : null,
+        storedFreeText(comment.text ?? ""),
+        comment.shown ? JSON.stringify(storedFreeJson(comment.shown)) : null,
         tenant.tenantId,
       ]
     );

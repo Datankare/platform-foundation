@@ -164,6 +164,7 @@
       "components": [],
       "tests": [
         "__tests__/content-type-conformance.test.ts",
+        "__tests__/db/social-free-text.db.test.ts",
         "__tests__/db/social-store.db.test.ts",
         "__tests__/helpers/social-isolation-fixtures.ts",
         "__tests__/modules/social.module.test.ts",

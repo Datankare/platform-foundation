@@ -62,7 +62,14 @@ jest.mock("@/platform/auth/middleware", () => {
 });
 const mockSoftDelete = jest.fn();
 jest.mock("@/platform/auth/gdpr-deletion", () => ({
-  softDeleteUser: (...a: unknown[]) => mockSoftDelete(...a),
+  // One call (TASK-231): the close's answer is what the route reads.
+  eraseAccount: async (...a: unknown[]) => ({
+    closed: await mockSoftDelete(...a),
+    recorded: true,
+    purged: true,
+    mentionsErased: true,
+    pending: [],
+  }),
 }));
 const mockConfirm = jest.fn();
 jest.mock("@/platform/auth/config", () => ({
